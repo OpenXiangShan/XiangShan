@@ -3,7 +3,7 @@ module frontend_icache_permission_funcov (
   input logic accept, flush, deliver,
   input logic demand_miss_fire, backend_exception,
   input logic [2:0] itlb_exception, delivered_exception,
-  input logic pmp_fault, pmp_mmio,
+  input logic pmp_fault, pmp_mmio, pmp_mmio_expected,
   input logic [1:0] pbmt,
   input logic first_line_hit,
   input logic [56:0] request_identity, delivered_identity,
@@ -42,6 +42,8 @@ module frontend_icache_permission_funcov (
   wire gpf_metadata_matches = delivered_exception != GPF ||
     (delivered_gpa == accepted_translation.gpa && delivered_nonleaf == accepted_translation.nonleaf);
   wire expected_fault = traced_delivery && matching_exception && gpf_metadata_matches;
+  wire matching_attribute = pbmt == accepted_translation.memory_type &&
+    pmp_mmio == pmp_mmio_expected;
   wire uncache_attribute = pbmt == 2'd1 || pbmt == 2'd2 || pmp_mmio;
   wire known_itlb_fault = itlb_exception inside {PF, GPF, AF};
 
@@ -140,7 +142,7 @@ module frontend_icache_permission_funcov (
     option.per_instance = 1;
     uncache_attribute_cp: coverpoint {pmp_mmio, pbmt, first_line_hit}
       iff (traced_delivery && matching_exception && delivered_exception == NONE &&
-           pbmt == accepted_translation.memory_type) {
+           matching_attribute) {
       bins noncacheable_miss = {4'b0010};
       bins noncacheable_hit = {4'b0011};
       bins io_miss = {4'b0100};
@@ -156,15 +158,101 @@ module frontend_icache_permission_funcov (
 
   covergroup icache_permission_fault_attribute_priority_cg @(posedge clock);
     option.per_instance = 1;
+    // Require the attribute, fault provenance and delivery to be observed together.
     uncache_fault_cp: coverpoint {first_line_hit, accepted_translation.tlb_fault,
-      pmp_fault, pmp_mmio, pbmt}
-      iff (expected_fault && uncache_attribute && !backend_exception && delivered_exception != NONE) {
-      wildcard bins miss_itlb_only[] = {8'b00010???, 8'b00100???, 8'b00110???};
-      wildcard bins miss_pmp_only[] = {8'b00001???};
-      wildcard bins miss_itlb_and_pmp[] = {8'b00011???, 8'b00101???, 8'b00111???};
-      wildcard bins hit_itlb_only[] = {8'b10010???, 8'b10100???, 8'b10110???};
-      wildcard bins hit_pmp_only[] = {8'b10001???};
-      wildcard bins hit_itlb_and_pmp[] = {8'b10011???, 8'b10101???, 8'b10111???};
+      delivered_nonleaf, pmp_fault, pmp_mmio, pbmt}
+      iff (expected_fault && matching_attribute && uncache_attribute &&
+           !backend_exception && delivered_exception != NONE) {
+      wildcard bins miss_itlb_only_nc_pf = {9'b0001?0001};
+      bins miss_itlb_only_nc_target_gpf = {9'b001000001};
+      bins miss_itlb_only_nc_guest_walk_gpf = {9'b001010001};
+      wildcard bins miss_itlb_only_nc_af = {9'b0011?0001};
+      wildcard bins miss_itlb_only_io_pf = {9'b0001?0010};
+      bins miss_itlb_only_io_target_gpf = {9'b001000010};
+      bins miss_itlb_only_io_guest_walk_gpf = {9'b001010010};
+      wildcard bins miss_itlb_only_io_af = {9'b0011?0010};
+      wildcard bins miss_itlb_only_pmp_mmio_pf = {9'b0001?0100};
+      bins miss_itlb_only_pmp_mmio_target_gpf = {9'b001000100};
+      bins miss_itlb_only_pmp_mmio_guest_walk_gpf = {9'b001010100};
+      wildcard bins miss_itlb_only_pmp_mmio_af = {9'b0011?0100};
+      wildcard bins miss_itlb_only_nc_mmio_pf = {9'b0001?0101};
+      bins miss_itlb_only_nc_mmio_target_gpf = {9'b001000101};
+      bins miss_itlb_only_nc_mmio_guest_walk_gpf = {9'b001010101};
+      wildcard bins miss_itlb_only_nc_mmio_af = {9'b0011?0101};
+      wildcard bins miss_itlb_only_io_mmio_pf = {9'b0001?0110};
+      bins miss_itlb_only_io_mmio_target_gpf = {9'b001000110};
+      bins miss_itlb_only_io_mmio_guest_walk_gpf = {9'b001010110};
+      wildcard bins miss_itlb_only_io_mmio_af = {9'b0011?0110};
+      wildcard bins miss_pmp_only_nc_af = {9'b0000?1001};
+      wildcard bins miss_pmp_only_io_af = {9'b0000?1010};
+      wildcard bins miss_pmp_only_pmp_mmio_af = {9'b0000?1100};
+      wildcard bins miss_pmp_only_nc_mmio_af = {9'b0000?1101};
+      wildcard bins miss_pmp_only_io_mmio_af = {9'b0000?1110};
+      wildcard bins miss_itlb_and_pmp_nc_pf = {9'b0001?1001};
+      bins miss_itlb_and_pmp_nc_target_gpf = {9'b001001001};
+      bins miss_itlb_and_pmp_nc_guest_walk_gpf = {9'b001011001};
+      wildcard bins miss_itlb_and_pmp_nc_af = {9'b0011?1001};
+      wildcard bins miss_itlb_and_pmp_io_pf = {9'b0001?1010};
+      bins miss_itlb_and_pmp_io_target_gpf = {9'b001001010};
+      bins miss_itlb_and_pmp_io_guest_walk_gpf = {9'b001011010};
+      wildcard bins miss_itlb_and_pmp_io_af = {9'b0011?1010};
+      wildcard bins miss_itlb_and_pmp_pmp_mmio_pf = {9'b0001?1100};
+      bins miss_itlb_and_pmp_pmp_mmio_target_gpf = {9'b001001100};
+      bins miss_itlb_and_pmp_pmp_mmio_guest_walk_gpf = {9'b001011100};
+      wildcard bins miss_itlb_and_pmp_pmp_mmio_af = {9'b0011?1100};
+      wildcard bins miss_itlb_and_pmp_nc_mmio_pf = {9'b0001?1101};
+      bins miss_itlb_and_pmp_nc_mmio_target_gpf = {9'b001001101};
+      bins miss_itlb_and_pmp_nc_mmio_guest_walk_gpf = {9'b001011101};
+      wildcard bins miss_itlb_and_pmp_nc_mmio_af = {9'b0011?1101};
+      wildcard bins miss_itlb_and_pmp_io_mmio_pf = {9'b0001?1110};
+      bins miss_itlb_and_pmp_io_mmio_target_gpf = {9'b001001110};
+      bins miss_itlb_and_pmp_io_mmio_guest_walk_gpf = {9'b001011110};
+      wildcard bins miss_itlb_and_pmp_io_mmio_af = {9'b0011?1110};
+      wildcard bins hit_itlb_only_nc_pf = {9'b1001?0001};
+      bins hit_itlb_only_nc_target_gpf = {9'b101000001};
+      bins hit_itlb_only_nc_guest_walk_gpf = {9'b101010001};
+      wildcard bins hit_itlb_only_nc_af = {9'b1011?0001};
+      wildcard bins hit_itlb_only_io_pf = {9'b1001?0010};
+      bins hit_itlb_only_io_target_gpf = {9'b101000010};
+      bins hit_itlb_only_io_guest_walk_gpf = {9'b101010010};
+      wildcard bins hit_itlb_only_io_af = {9'b1011?0010};
+      wildcard bins hit_itlb_only_pmp_mmio_pf = {9'b1001?0100};
+      bins hit_itlb_only_pmp_mmio_target_gpf = {9'b101000100};
+      bins hit_itlb_only_pmp_mmio_guest_walk_gpf = {9'b101010100};
+      wildcard bins hit_itlb_only_pmp_mmio_af = {9'b1011?0100};
+      wildcard bins hit_itlb_only_nc_mmio_pf = {9'b1001?0101};
+      bins hit_itlb_only_nc_mmio_target_gpf = {9'b101000101};
+      bins hit_itlb_only_nc_mmio_guest_walk_gpf = {9'b101010101};
+      wildcard bins hit_itlb_only_nc_mmio_af = {9'b1011?0101};
+      wildcard bins hit_itlb_only_io_mmio_pf = {9'b1001?0110};
+      bins hit_itlb_only_io_mmio_target_gpf = {9'b101000110};
+      bins hit_itlb_only_io_mmio_guest_walk_gpf = {9'b101010110};
+      wildcard bins hit_itlb_only_io_mmio_af = {9'b1011?0110};
+      wildcard bins hit_pmp_only_nc_af = {9'b1000?1001};
+      wildcard bins hit_pmp_only_io_af = {9'b1000?1010};
+      wildcard bins hit_pmp_only_pmp_mmio_af = {9'b1000?1100};
+      wildcard bins hit_pmp_only_nc_mmio_af = {9'b1000?1101};
+      wildcard bins hit_pmp_only_io_mmio_af = {9'b1000?1110};
+      wildcard bins hit_itlb_and_pmp_nc_pf = {9'b1001?1001};
+      bins hit_itlb_and_pmp_nc_target_gpf = {9'b101001001};
+      bins hit_itlb_and_pmp_nc_guest_walk_gpf = {9'b101011001};
+      wildcard bins hit_itlb_and_pmp_nc_af = {9'b1011?1001};
+      wildcard bins hit_itlb_and_pmp_io_pf = {9'b1001?1010};
+      bins hit_itlb_and_pmp_io_target_gpf = {9'b101001010};
+      bins hit_itlb_and_pmp_io_guest_walk_gpf = {9'b101011010};
+      wildcard bins hit_itlb_and_pmp_io_af = {9'b1011?1010};
+      wildcard bins hit_itlb_and_pmp_pmp_mmio_pf = {9'b1001?1100};
+      bins hit_itlb_and_pmp_pmp_mmio_target_gpf = {9'b101001100};
+      bins hit_itlb_and_pmp_pmp_mmio_guest_walk_gpf = {9'b101011100};
+      wildcard bins hit_itlb_and_pmp_pmp_mmio_af = {9'b1011?1100};
+      wildcard bins hit_itlb_and_pmp_nc_mmio_pf = {9'b1001?1101};
+      bins hit_itlb_and_pmp_nc_mmio_target_gpf = {9'b101001101};
+      bins hit_itlb_and_pmp_nc_mmio_guest_walk_gpf = {9'b101011101};
+      wildcard bins hit_itlb_and_pmp_nc_mmio_af = {9'b1011?1101};
+      wildcard bins hit_itlb_and_pmp_io_mmio_pf = {9'b1001?1110};
+      bins hit_itlb_and_pmp_io_mmio_target_gpf = {9'b101001110};
+      bins hit_itlb_and_pmp_io_mmio_guest_walk_gpf = {9'b101011110};
+      wildcard bins hit_itlb_and_pmp_io_mmio_af = {9'b1011?1110};
     }
     exception_with_uncache_cp: coverpoint {delivered_exception, pmp_mmio, pbmt}
       iff (matching_delivery && no_fetch_miss &&

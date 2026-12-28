@@ -250,6 +250,7 @@ module frontend_icache_prefetchpipe_funcov (
 
   wire hardware_complete = clean_complete && !completed_software[0] &&
     (completed_layout == 0 || !completed_software[1]);
+  wire overlap2_complete = hardware_complete && scenario_layout == HARDWARE_SECOND_OVERLAP;
   wire software_complete = clean_complete && completed_software[0] &&
     (completed_layout == 0 || completed_software[1]);
   wire mixed_complete = clean_complete && completed_layout != 0 &&
@@ -560,14 +561,34 @@ endmodule
 module frontend_icache_prefetch_range_funcov (
   input logic clock, reset, fencei, s1_flush, flush,
   input logic accept, advance, complete,
+  input logic overlap2_complete,
+  input logic [1:0] completed_hits,
   input logic [1:0] hardware_slot, ftq_matches, cross_line,
   input logic [1:0][49:0] start_pc,
   input logic [1:0][4:0] end_position
 );
   logic [1:0] s1_valid, s2_valid;
   logic [1:0][6:0] s1_range, s2_range;
-  logic [1:0][7:0] s1_banks, s2_banks;
-  wire bank_overlap = |(s2_banks[0] & s2_banks[1]);
+  logic [1:0][44:0] s1_start_line, s2_start_line;
+  logic [1:0][1:0][7:0] s1_banks, s2_banks;
+  wire [44:0] first_line = s2_start_line[0];
+  wire [44:0] second_line = s2_start_line[1];
+  wire bank_overlap =
+    (first_line == second_line && |(s2_banks[0][0] & s2_banks[1][0])) ||
+    (first_line + 45'd1 == second_line && |(s2_banks[0][1] & s2_banks[1][0])) ||
+    (second_line + 45'd1 == first_line && |(s2_banks[0][0] & s2_banks[1][1])) ||
+    (first_line == second_line && |(s2_banks[0][1] & s2_banks[1][1]));
+  wire overlap2_range_sample = !reset && !fencei && !flush && complete && overlap2_complete &&
+    (&s2_valid) && second_line + 45'd1 == first_line &&
+    s2_banks[0][1] == 0 && s2_banks[1][1] != 0;
+  wire [2:0] r0_start = s2_range[0][5:3], r0_end = s2_range[0][2:0];
+  wire [1:0] r1_start_in_upper_half = s2_range[1][4:3], r1_end_in_lower_half = s2_range[1][1:0];
+  // Number the 36 legal R0 intervals in start/end order, followed by the 16
+  // R1 intervals and the two parities of the starting set of R1.
+  wire [31:0] r0_interval = (int'(r0_start) * (17 - int'(r0_start))) / 2 +
+    int'(r0_end) - int'(r0_start);
+  wire [10:0] overlap2_range = 11'(int'(second_line[0]) * 576 + int'(r0_interval) * 16 +
+    int'(r1_start_in_upper_half) * 4 + int'(r1_end_in_lower_half));
 
   always_ff @(posedge clock) begin
     if (reset || fencei || s1_flush)
@@ -581,19 +602,22 @@ module frontend_icache_prefetch_range_funcov (
           end_offset[5] == cross_line[slot] &&
           (!cross_line[slot] || start_pc[slot][10:5] != 6'h3f);
         s1_range[slot] <= {start_pc[slot][5:2], end_offset[4:2]};
-        for (int bank = 0; bank < 8; bank++)
-          s1_banks[slot][bank] <= end_offset[5]
-            ? bank >= int'(start_pc[slot][4:2]) || bank <= int'(end_offset[4:2])
-            : bank >= int'(start_pc[slot][4:2]) && bank <= int'(end_offset[4:2]);
+        s1_start_line[slot] <= start_pc[slot][49:5];
+        for (int bank = 0; bank < 8; bank++) begin
+          s1_banks[slot][0][bank] <= bank >= int'(start_pc[slot][4:2]) &&
+            (end_offset[5] || bank <= int'(end_offset[4:2]));
+          s1_banks[slot][1][bank] <= end_offset[5] && bank <= int'(end_offset[4:2]);
+        end
       end
     end else if (advance)
       s1_valid <= '0;
 
     if (reset || fencei || flush)
       s2_valid <= '0;
-    else if (advance) begin
+    else if (advance && !s1_flush) begin
       s2_valid <= s1_valid;
       s2_range <= s1_range;
+      s2_start_line <= s1_start_line;
       s2_banks <= s1_banks;
     end else if (complete)
       s2_valid <= '0;
@@ -620,6 +644,32 @@ module frontend_icache_prefetch_range_funcov (
     pair_relation_cp: coverpoint {s2_range[0][6] == s2_range[1][6], bank_overlap}
       iff (complete && (&s2_valid)) {
       bins relation[] = {[0:3]};
+    }
+    overlap2_shared_bank_cp: coverpoint {completed_hits, bank_overlap} iff (overlap2_range_sample) {
+      bins hh_disjoint = {3'b110};
+      bins hh_overlap = {3'b111};
+      bins hm_disjoint = {3'b010};
+      bins hm_overlap = {3'b011};
+      bins mh_disjoint = {3'b100};
+      bins mh_overlap = {3'b101};
+      bins mm_disjoint = {3'b000};
+      bins mm_overlap = {3'b001};
+    }
+    overlap2_hh_range_cp: coverpoint overlap2_range iff (overlap2_range_sample && completed_hits == 2'b11) {
+      bins even_address_parameters[] = {[0:575]};
+      bins odd_address_parameters[] = {[576:1151]};
+    }
+    overlap2_hm_range_cp: coverpoint overlap2_range iff (overlap2_range_sample && completed_hits == 2'b01) {
+      bins even_address_parameters[] = {[0:575]};
+      bins odd_address_parameters[] = {[576:1151]};
+    }
+    overlap2_mh_range_cp: coverpoint overlap2_range iff (overlap2_range_sample && completed_hits == 2'b10) {
+      bins even_address_parameters[] = {[0:575]};
+      bins odd_address_parameters[] = {[576:1151]};
+    }
+    overlap2_mm_range_cp: coverpoint overlap2_range iff (overlap2_range_sample && completed_hits == 2'b00) {
+      bins even_address_parameters[] = {[0:575]};
+      bins odd_address_parameters[] = {[576:1151]};
     }
   endgroup
   icache_prefetch_ftq_range_cg ftq_range = new;

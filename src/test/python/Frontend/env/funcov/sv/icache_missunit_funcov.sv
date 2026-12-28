@@ -51,7 +51,10 @@ module frontend_icache_missunit_funcov #(
   input logic main_delivery_valid, main_delivery_fire,
   input logic [511:0] main_delivery_data,
   input logic [95:0] main_delivery_ranges,
-  input logic prefetch_fifo_pop, prefetch_fifo_empty
+  input logic prefetch_fifo_pop, prefetch_fifo_empty,
+  input logic [NUM_MSHRS-1:0] slot_issue,
+  input logic hit_touch,
+  input logic [49:0] hit_touch_key
 );
   typedef enum logic [1:0] {NO_ERROR, HARDWARE_ERROR, ACCESS_FAULT} response_kind_t;
   typedef enum logic [2:0] {NO_REQUEST, ALLOCATE, MERGE, WAIT_FOR_SLOT,
@@ -71,6 +74,9 @@ module frontend_icache_missunit_funcov #(
   logic acquire_held, acquire_stable;
   logic [7:0] hold_cycles;
   logic [NUM_MSHRS-1:0] stalled_sources;
+  logic [NUM_MSHRS-1:0] unsent_victim_ok, acquire_victim_ok;
+  logic [NUM_MSHRS-1:0][1:0] unsent_way;
+  logic completing_preissue_victim, completed_preissue_victim;
   logic completed_with_gap;
   logic [NUM_MSHRS-1:0] observed_gap;
   logic completed_response_ok, completed_bad_response, completed_stall, completing_stall;
@@ -262,6 +268,10 @@ module frontend_icache_missunit_funcov #(
       acquire_stable <= 1'b0;
       hold_cycles <= '0;
       stalled_sources <= '0;
+      unsent_victim_ok <= '0;
+      acquire_victim_ok <= '0;
+      completing_preissue_victim <= 1'b0;
+      completed_preissue_victim <= 1'b0;
       observed_gap <= '0;
       completed_response_ok <= 1'b0;
       completed_bad_response <= 1'b0;
@@ -284,6 +294,7 @@ module frontend_icache_missunit_funcov #(
           expected_response <= {grant_payload, first_beat_payload[grant_source]};
           completed_with_gap <= observed_gap[grant_source];
           completing_stall <= stalled_sources[grant_source];
+          completing_preissue_victim <= acquire_victim_ok[grant_source];
           completing_victim <= acquired_way[grant_source] != 0;
           completing_latched_victim <= victim_stays_latched[grant_source] &&
             slot_key[grant_source] == {acquired_block[grant_source], acquired_set[grant_source]} &&
@@ -300,6 +311,14 @@ module frontend_icache_missunit_funcov #(
         end
       end
       for (int source = 0; source < NUM_MSHRS; source++) begin
+        if (slot_alloc[source]) begin
+          unsent_way[source] <= latched_slot_way[source];
+          unsent_victim_ok[source] <= normal_context && !bpu_flush &&
+            (!victim_selected || acquire_fire);
+        end else if (!normal_context || bpu_flush || !slot_live[source] || acquired[source] ||
+                     (victim_selected && !acquire_fire) || latched_slot_way[source] != unsent_way[source]) begin
+          unsent_victim_ok[source] <= 1'b0;
+        end
         if (acquired[source])
           victim_stays_latched[source] <= victim_stays_latched[source] && slot_live[source] &&
             slot_key[source] == {acquired_block[source], acquired_set[source]} &&
@@ -315,6 +334,7 @@ module frontend_icache_missunit_funcov #(
         response_denied == completed_denied && !meta_write && !data_write;
       completed_clean <= normal_context && clean_writeback;
       completed_stall <= completing_stall;
+      completed_preissue_victim <= completing_preissue_victim;
       completed_victim <= completing_victim;
       completed_latched_victim <= completing_latched_victim;
       if (response_matches) begin
@@ -326,6 +346,8 @@ module frontend_icache_missunit_funcov #(
       end
       if (acquire_fire && int'(acquire_source) < NUM_MSHRS) begin
         acquired[acquire_source] <= 1'b1;
+        acquire_victim_ok[acquire_source] <= unsent_victim_ok[acquire_source] &&
+          latched_slot_way[acquire_source] == unsent_way[acquire_source];
         acquired_block[acquire_source] <= acquire_address[47:6];
         acquired_set[acquire_source] <= slot_key[acquire_source][7:0];
         victim_stays_latched[acquire_source] <= normal_context && slot_live[acquire_source] &&
@@ -356,6 +378,77 @@ module frontend_icache_missunit_funcov #(
       end
     end
   end
+  // Observe the entire allocation-to-release interval for MSHR-019/020.
+  logic [NUM_MSHRS-1:0] retention_ok, retention_waited, retention_software, retention_touched;
+  logic check_other_ways;
+  logic [NUM_MSHRS-1:0] other_live;
+  logic [NUM_MSHRS-1:0][1:0] other_ways;
+  logic [SOURCE_WIDTH-1:0] retention_source;
+  logic retained_candidate, retained_completed;
+  wire retained_other_ways_ok = !check_other_ways ||
+    other_ways_match(other_live & slot_live, other_ways);
+  function automatic bit other_ways_match(
+    input logic [NUM_MSHRS-1:0] mask,
+    input logic [NUM_MSHRS-1:0][1:0] original
+  );
+    bit ok = 1'b1;
+    for (int source = 0; source < NUM_MSHRS; source++)
+      if (mask[source] && latched_slot_way[source] != original[source])
+        ok = 1'b0;
+    return ok;
+  endfunction
+
+  always_ff @(posedge clock) begin
+    if (reset || !normal_context || bpu_flush) begin
+      retention_ok <= '0;
+      retention_waited <= '0;
+      retention_software <= '0;
+      retention_touched <= '0;
+      check_other_ways <= 1'b0;
+      retained_candidate <= 1'b0;
+      retained_completed <= 1'b0;
+    end else begin
+      check_other_ways <= acquire_fire && int'(acquire_source) < NUM_MSHRS;
+      if (acquire_fire && int'(acquire_source) < NUM_MSHRS) begin
+        retention_source <= acquire_source;
+        other_live <= slot_live & ~(NUM_MSHRS'(1) << acquire_source);
+        other_ways <= latched_slot_way;
+      end
+      for (int source = 0; source < NUM_MSHRS; source++) begin
+        if (slot_alloc[source]) begin
+          retention_ok[source] <= !acquire_fire && !victim_selected;
+          retention_waited[source] <= 1'b0;
+          retention_software[source] <= prefetch_software_only;
+          retention_touched[source] <= 1'b0;
+        end else if (!slot_live[source] ||
+                     (acquire_fire && int'(acquire_source) != source) ||
+                     (victim_selected && !acquire_fire) ||
+                     (slot_issue[source] != acquired[source]) ||
+                     (check_other_ways && int'(retention_source) == source && !retained_other_ways_ok)) begin
+          retention_ok[source] <= 1'b0;
+        end
+        if (slot_live[source] && !acquired[source] && acquire_valid && !acquire_ready &&
+            int'(acquire_source) == source)
+          retention_waited[source] <= 1'b1;
+        if (acquired[source] && hit_touch && hit_touch_key[7:0] == acquired_set[source] &&
+            hit_touch_key[49:8] != acquired_block[source])
+          retention_touched[source] <= 1'b1;
+      end
+      if (last_beat_now) begin
+        retained_candidate <= retention_ok[grant_source] && retention_waited[grant_source] &&
+          slot_issue[grant_source] && acquired[grant_source] &&
+          !acquire_fire && !victim_selected &&
+          (int'(grant_source) < FETCH_MSHRS ||
+           (retention_software[grant_source] &&
+            (retention_touched[grant_source] ||
+             (hit_touch && hit_touch_key[7:0] == acquired_set[grant_source] &&
+              hit_touch_key[49:8] != acquired_block[grant_source])))) &&
+          (!check_other_ways || retention_source != grant_source || retained_other_ways_ok);
+      end
+      retained_completed <= response_matches && retained_candidate && !acquire_fire && !victim_selected;
+    end
+  end
+
   wire released = !reset && normal_context && completed_response_ok &&
     !slot_valid[release_source] && !slot_finish[release_source];
 
@@ -380,12 +473,17 @@ module frontend_icache_missunit_funcov #(
      response_payload == expected_response));
   logic previous_tail, valid_predecessor, pair_first_beat;
   logic [SOURCE_WIDTH-1:0] previous_tail_source, pair_source;
+  logic predecessor_release_pending, predecessor_released;
+  logic pair_release_pending, pair_predecessor_released;
+  logic [SOURCE_WIDTH-1:0] pair_predecessor_source;
   logic [NUM_MSHRS-1:0] inflight_at_tail;
   logic [1:0] d_gap, pair_gap, completed_pair_gap;
   logic [49:0] previous_key, pair_key;
   logic [511:0] previous_payload, pair_payload;
   response_kind_t previous_kind, pair_kind, completed_pair_first, completed_pair_second;
   logic completed_pair;
+  wire predecessor_releases_now = predecessor_release_pending && released &&
+    release_source == previous_tail_source;
   wire pair_first_now = grant_data && !grant_last && int'(grant_source) < NUM_MSHRS &&
     (previous_tail ? (checked_response && uniform_response(completed_errors)) : valid_predecessor) &&
     inflight_at_tail[grant_source] && grant_source != previous_tail_source && acquired[grant_source];
@@ -394,6 +492,10 @@ module frontend_icache_missunit_funcov #(
       previous_tail <= 1'b0;
       valid_predecessor <= 1'b0;
       pair_first_beat <= 1'b0;
+      predecessor_release_pending <= 1'b0;
+      predecessor_released <= 1'b0;
+      pair_release_pending <= 1'b0;
+      pair_predecessor_released <= 1'b0;
       completed_pair <= 1'b0;
       d_gap <= '0;
     end else begin
@@ -408,23 +510,37 @@ module frontend_icache_missunit_funcov #(
 
       if (previous_tail) begin
         valid_predecessor <= checked_response && uniform_response(completed_errors) && !grant_data;
+        predecessor_release_pending <= checked_response && uniform_response(completed_errors);
+        predecessor_released <= 1'b0;
         previous_key <= {response_block, response_set};
         previous_payload <= response_payload;
         previous_kind <= response_kind(completed_errors);
       end else if (grant_data) begin
         valid_predecessor <= 1'b0;
       end
+      // The former request must leave its slot on the edge after its finish
+      // indication. The next first beat may already be in flight on that edge.
+      if (!previous_tail && predecessor_release_pending) begin
+        predecessor_release_pending <= 1'b0;
+        predecessor_released <= predecessor_releases_now;
+      end
 
       if (grant_data && !grant_last) begin
         pair_first_beat <= pair_first_now && (!pair_first_beat || previous_tail);
+        pair_release_pending <= pair_first_now && previous_tail;
+        pair_predecessor_source <= previous_tail_source;
+        pair_predecessor_released <= !previous_tail && (predecessor_released || predecessor_releases_now);
         pair_source <= grant_source;
         pair_gap <= d_gap;
         pair_key <= previous_tail ? {response_block, response_set} : previous_key;
         pair_payload <= previous_tail ? response_payload : previous_payload;
         pair_kind <= previous_tail ? response_kind(completed_errors) : previous_kind;
+      end else if (pair_release_pending) begin
+        pair_release_pending <= 1'b0;
+        pair_predecessor_released <= released && release_source == pair_predecessor_source;
       end
       if (previous_tail) begin
-        completed_pair <= pair_first_beat && pair_source == response_source &&
+        completed_pair <= pair_first_beat && pair_predecessor_released && pair_source == response_source &&
           checked_response && uniform_response(completed_errors) &&
           pair_key != {response_block, response_set} && pair_payload != response_payload;
         completed_pair_gap <= pair_gap;
@@ -446,7 +562,10 @@ module frontend_icache_missunit_funcov #(
   logic fence_seen, redirect_seen;
   cancelled_pool_t cancelled_pool;
   logic [NUM_MSHRS-1:0] fence_inflight, fence_complete;
+  logic fence_first_prefetch;
   redirect_window_t redirected [NUM_MSHRS], completed_redirect;
+  logic [NUM_MSHRS-1:0] redirect_had_first_beat;
+  logic redirect_partial_return;
   logic redirect_refill_completed, redirect_response_checked, redirect_source_prefetch;
   logic [SOURCE_WIDTH-1:0] redirect_release_source;
   logic fence_group_clean;
@@ -455,8 +574,9 @@ module frontend_icache_missunit_funcov #(
     int'(grant_source) < NUM_MSHRS && live_inflight[grant_source]);
   wire [NUM_MSHRS-1:0] fence_released = fence_complete & ~slot_valid;
   wire all_fence_released = fence_inflight != 0 && fence_released == fence_inflight &&
-    fence_group_clean;
-  wire finishing_source = response_sample && int'(response_source) < NUM_MSHRS &&
+    !(|(slot_finish & fence_inflight)) && fence_group_clean;
+  wire finishing_source = response_sample && response_source == response_sample_source &&
+    int'(response_source) < NUM_MSHRS &&
     slot_finish == finish_mask;
   wire clean_tail = completed_errors == 0;
   wire no_write = !meta_write && !data_write;
@@ -473,6 +593,13 @@ module frontend_icache_missunit_funcov #(
     int'(acquire_source) < FETCH_MSHRS && unsent_slots[acquire_source] &&
     acquire_held && acquire_stable && acquire_payload == saved_acquire;
 
+  // Each cancelled source remains occupied and invisible to matching until
+  // its own checked finish. A still occupied source must not be allocated again.
+  wire [NUM_MSHRS-1:0] fence_pending_release = fence_inflight & ~fence_complete;
+  wire fence_sources_ok = (slot_valid & fence_pending_release) == fence_pending_release &&
+    !(|(slot_live & fence_inflight)) && slot_finish == (finishing_source ? finish_mask : '0) &&
+    !(|(slot_alloc & fence_inflight));
+
   always_ff @(posedge clock) begin
     if (reset) begin
       fence_seen <= 1'b0;
@@ -482,6 +609,7 @@ module frontend_icache_missunit_funcov #(
       fence_group_clean <= 1'b0;
       cancelled_pool <= NO_CANCEL;
       redirected <= '{default: NO_REDIRECT};
+      redirect_had_first_beat <= '0;
       redirect_response_checked <= 1'b0;
       redirect_refill_completed <= 1'b0;
       cancelled_unsent <= '0;
@@ -508,11 +636,18 @@ module frontend_icache_missunit_funcov #(
           cancelled_pool <= $onehot(live_inflight) ? ONE_PREFETCH : MULTI_PREFETCH;
         else
           cancelled_pool <= NO_CANCEL;
-      end else if (response_sample && int'(response_source) < NUM_MSHRS &&
-          fence_inflight[response_source]) begin
-        fence_group_clean <= fence_group_clean && finishing_source && clean_tail &&
-          no_write && !response_valid && !fence_complete[response_source];
-        fence_complete[response_source] <= 1'b1;
+      end else if (fence_inflight != 0 && !all_fence_released) begin
+        fence_group_clean <= fence_group_clean && fence_sources_ok && !redirect && !wfi;
+        if (response_sample && fence_inflight[response_sample_source]) begin
+          fence_group_clean <= fence_group_clean && fence_sources_ok && !redirect && !wfi &&
+            finishing_source && clean_tail && no_write && !response_valid &&
+            !fence_complete[response_sample_source] &&
+            slot_key[response_sample_source] ==
+              {acquired_block[response_sample_source], acquired_set[response_sample_source]};
+          fence_complete[response_sample_source] <= 1'b1;
+          if (fence_complete == 0)
+            fence_first_prefetch <= int'(response_sample_source) >= FETCH_MSHRS;
+        end
       end
 
       if ((fencei && !fence_seen) || (redirect && !redirect_seen && !fencei)) begin
@@ -539,11 +674,14 @@ module frontend_icache_missunit_funcov #(
       end
 
       for (int source = 0; source < NUM_MSHRS; source++) begin
-        if (fencei || slot_alloc[source] || !slot_valid[source])
+        if (fencei || slot_alloc[source] || !slot_valid[source]) begin
           redirected[source] <= NO_REDIRECT;
-        else if (redirect && !redirect_seen && acquired[source] && slot_live[source])
+          redirect_had_first_beat[source] <= 1'b0;
+        end else if (redirect && !redirect_seen && acquired[source] && slot_live[source]) begin
           redirected[source] <= last_beat_now && int'(grant_source) == source
             ? REDIRECT_ON_LAST_BEAT : BEFORE_LAST_BEAT;
+          redirect_had_first_beat[source] <= saw_first_beat[source];
+        end
       end
       if (finishing_source && !fencei && clean_tail &&
           (redirected[response_source] != NO_REDIRECT ||
@@ -551,6 +689,7 @@ module frontend_icache_missunit_funcov #(
         completed_redirect <= redirect && !redirect_seen && slot_live[response_source]
           ? IN_REFILL_WINDOW : redirected[response_source];
         redirect_source_prefetch <= int'(response_source) >= FETCH_MSHRS;
+        redirect_partial_return <= redirect_had_first_beat[response_source];
         redirect_release_source <= response_source;
         redirect_response_checked <= 1'b1;
         if (!redirect && int'(response_source) < FETCH_MSHRS) begin
@@ -964,6 +1103,11 @@ module frontend_icache_missunit_funcov #(
       bins multiple_prefetch = {MULTI_PREFETCH};
       bins mixed = {MIXED_POOL};
     }
+    fence_mixed_completion_cp: coverpoint fence_first_prefetch
+      iff (!reset && all_fence_released && cancelled_pool == MIXED_POOL && fence_sources_ok) {
+      bins fetch_first = {0};
+      bins prefetch_first = {1};
+    }
     fence_unsent_fetch_cp: coverpoint unsent_fetch_full
       iff (cancelled_slots_released && !unsent_cancel_redirect && |(cancelled_unsent & FETCH_SOURCES)) {
       bins nonfull = {0};
@@ -1022,9 +1166,18 @@ module frontend_icache_missunit_funcov #(
       bins prefetch_write_suppressed = {{IN_REFILL_WINDOW, 2'b10}};
       bins fetch_write_suppressed = {{IN_REFILL_WINDOW, 2'b00}};
     }
+    redirect_early_progress_cp: coverpoint {redirect_source_prefetch, redirect_partial_return}
+      iff (!reset && !redirect && !fencei && redirect_response_checked &&
+        completed_redirect == BEFORE_LAST_BEAT && !slot_valid[redirect_release_source] &&
+        !slot_finish[redirect_release_source]) {
+      bins fetch_before_first = {2'b00};
+      bins fetch_after_first = {2'b01};
+      bins prefetch_before_first = {2'b10};
+      bins prefetch_after_first = {2'b11};
+    }
     reused_source_victim_cp: coverpoint {released_prefetch, completed_reuse_gap, completed_stall}
       iff (released && completed_clean && completed_reused_source && completed_latched_victim &&
-        reused_changed_way && (reused_sent_immediately || completed_stall)) {
+        completed_preissue_victim && reused_changed_way && (reused_sent_immediately || completed_stall)) {
       bins fetch_d0_immediate = {4'b0000};
       bins fetch_d0_stalled = {4'b0001};
       bins fetch_d1_immediate = {4'b0010};
@@ -1049,7 +1202,8 @@ module frontend_icache_missunit_funcov #(
       bins prefetch_d2 = {3'b110};
     }
     retained_victim_cp: coverpoint released_prefetch
-      iff (released && completed_clean && completed_latched_victim) {
+      iff (released && completed_clean && completed_latched_victim &&
+        completed_preissue_victim && retained_completed && !acquire_fire && !victim_selected) {
       bins fetch = {0};
       bins prefetch = {1};
     }

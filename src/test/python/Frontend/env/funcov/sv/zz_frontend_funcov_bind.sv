@@ -5284,6 +5284,8 @@ bind Frontend frontend_icache_prefetch_range_funcov u_icache_prefetch_range_func
   .advance(`ICACHE_PREF_RANGE_PIPE.s1_realFire),
   .complete(!`ICACHE_PREF_RANGE_PIPE.io_flush &&
     (`ICACHE_PREF_RANGE_COV.hardware_complete || `ICACHE_PREF_RANGE_COV.mixed_complete)),
+  .overlap2_complete(`ICACHE_PREF_RANGE_COV.overlap2_complete),
+  .completed_hits(`ICACHE_PREF_RANGE_COV.scenario_hits),
   .hardware_slot({
     `ICACHE_PREF_RANGE_PIPE.io_fromFtq_bits_twoPrefetchCase_value != 0 &&
       !`ICACHE_PREF_RANGE_PIPE.io_fromFtq_bits_req_1_source_value,
@@ -5689,6 +5691,27 @@ bind ICache frontend_icache_missunit_funcov #(
       missUnit.allMshr_2.io_finish,
       missUnit.allMshr_1.io_finish,
       missUnit.allMshr_0.io_finish}),
+    .slot_issue({missUnit.allMshr_13.issue,
+      missUnit.allMshr_12.issue,
+      missUnit.allMshr_11.issue,
+      missUnit.allMshr_10.issue,
+      missUnit.allMshr_9.issue,
+      missUnit.allMshr_8.issue,
+      missUnit.allMshr_7.issue,
+      missUnit.allMshr_6.issue,
+      missUnit.allMshr_5.issue,
+      missUnit.allMshr_4.issue,
+      missUnit.allMshr_3.issue,
+      missUnit.allMshr_2.issue,
+      missUnit.allMshr_1.issue,
+      missUnit.allMshr_0.issue}),
+    .hit_touch(mainPipe.s1_fire && !u_icache_mainpipe_funcov.out_second &&
+      mainPipe.io_replacerTouch_req_0_0_valid && replacer.io_touch_req_0_0_valid &&
+      mainPipe.io_replacerTouch_req_0_0_bits_vSetIdx == replacer.io_touch_req_0_0_bits_vSetIdx &&
+      mainPipe.io_replacerTouch_req_0_0_bits_way == replacer.io_touch_req_0_0_bits_way &&
+      u_icache_mainpipe_funcov.out_cacheable),
+    .hit_touch_key({mainPipe.s1_wayLookupEntry_0_pTag,
+      mainPipe.s1_req_0_vAddr_0_addr[10:5], mainPipe.s1_req_0_vSetIdx_0}),
     .slot_key({{missUnit._allMshr_13_io_info_bits_blkPAddr, missUnit._allMshr_13_io_info_bits_vSetIdx},
       {missUnit._allMshr_12_io_info_bits_blkPAddr, missUnit._allMshr_12_io_info_bits_vSetIdx},
       {missUnit._allMshr_11_io_info_bits_blkPAddr, missUnit._allMshr_11_io_info_bits_vSetIdx},
@@ -5817,7 +5840,9 @@ bind ICache frontend_icache_sram_residency u_icache_sram_residency (
   .valid_sets()
 );
 
-bind ICache frontend_icache_sram_funcov
+bind ICache frontend_icache_sram_funcov #(
+  .SOURCE_WIDTH($bits(missUnit.io_memAcquire_bits_source))
+)
   u_icache_sram_funcov (
     .clock(clock),
     .reset(reset),
@@ -5844,6 +5869,29 @@ bind ICache frontend_icache_sram_funcov
       int'(u_icache_missunit_funcov.grant_source) < u_icache_missunit_funcov.NUM_MSHRS &&
       u_icache_missunit_funcov.acquired[u_icache_missunit_funcov.grant_source] &&
       u_icache_missunit_funcov.slot_live[u_icache_missunit_funcov.grant_source]),
+    .final_grant_source(u_icache_missunit_funcov.grant_source),
+    .miss_live(u_icache_missunit_funcov.slot_live),
+    .miss_valid(u_icache_missunit_funcov.slot_valid),
+    .miss_finish(u_icache_missunit_funcov.slot_finish),
+    .miss_key(u_icache_missunit_funcov.slot_key),
+    .clean_writeback(u_icache_missunit_funcov.clean_writeback),
+    .first_read_way(dataArray.io_read_req_bits_0_bits_waymask_0),
+    .data_write_payload({dataArray.io_write_req_bits_entries_7_data,
+      dataArray.io_write_req_bits_entries_6_data,
+      dataArray.io_write_req_bits_entries_5_data,
+      dataArray.io_write_req_bits_entries_4_data,
+      dataArray.io_write_req_bits_entries_3_data,
+      dataArray.io_write_req_bits_entries_2_data,
+      dataArray.io_write_req_bits_entries_1_data,
+      dataArray.io_write_req_bits_entries_0_data}),
+    .first_read_payload({dataArray.io_read_resp_0_datas_7,
+      dataArray.io_read_resp_0_datas_6,
+      dataArray.io_read_resp_0_datas_5,
+      dataArray.io_read_resp_0_datas_4,
+      dataArray.io_read_resp_0_datas_3,
+      dataArray.io_read_resp_0_datas_2,
+      dataArray.io_read_resp_0_datas_1,
+      dataArray.io_read_resp_0_datas_0}),
     .data_delivery_checked(u_icache_mainpipe_funcov.checked_delivery),
     .meta_read_tag(prefetcher.s1_pTag),
     .data_read_tag(mainPipe.io_fromWayLookup_bits_wayLookupInfo_0_bits_entry_pTag),
@@ -6196,6 +6244,7 @@ bind ICache frontend_icache_permission_funcov
     .delivered_exception(mainPipe.io_toIfu_req_bits_info_0_icacheMeta_exception_value),
     .pmp_fault(mainPipe.io_pmp_resp_instr),
     .pmp_mmio(mainPipe.io_toIfu_req_bits_info_0_icacheMeta_pmpMmio),
+    .pmp_mmio_expected(mainPipe.io_pmp_resp_mmio),
     .pbmt(mainPipe.io_toIfu_req_bits_info_0_icacheMeta_itlbPbmt),
     .first_line_hit(|mainPipe.s1_wayLookupEntry_0_waymask_0),
     .request_identity({mainPipe.io_fromFtq_bits_req_0_ftqIdx_flag, mainPipe.io_fromFtq_bits_req_0_ftqIdx_value,

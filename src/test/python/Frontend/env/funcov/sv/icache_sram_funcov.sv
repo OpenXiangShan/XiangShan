@@ -1,4 +1,8 @@
-module frontend_icache_sram_funcov (
+module frontend_icache_sram_funcov #(
+  parameter int NUM_MSHRS = 14,
+  parameter int FETCH_MSHRS = 4,
+  parameter int SOURCE_WIDTH = 4
+) (
   input logic clock, reset,
   input logic meta_valid, meta_ready, meta_double,
   input logic [7:0] meta_set0, meta_set1,
@@ -12,6 +16,12 @@ module frontend_icache_sram_funcov (
   input logic [3:0][7:0] candidate_sets,
   input logic [255:0][3:0] resident_ways,
   input logic final_grant_clean, redirect,
+  input logic [SOURCE_WIDTH-1:0] final_grant_source,
+  input logic [NUM_MSHRS-1:0] miss_live, miss_valid, miss_finish,
+  input logic [NUM_MSHRS-1:0][49:0] miss_key,
+  input logic clean_writeback,
+  input logic [511:0] data_write_payload, first_read_payload,
+  input logic [3:0] first_read_way,
   input logic [56:0] meta_request_id, meta_lookup_id, data_request_id, data_delivery_id,
   input logic meta_retry, meta_translated, meta_lookup_checked, data_delivery_checked,
   input logic prefetch_flush, final_grant, final_grant_live,
@@ -90,11 +100,109 @@ module frontend_icache_sram_funcov (
     warmed_meta_line[meta_set0] == meta_request_id[49:6] &&
     (resident_ways[meta_set0] & warmed_meta_way[meta_set0]) != 0;
   wire fence_meta_no_refill = !prior_final_grant && !refill;
-  // fence.i masks the normal response valid. Use the prior clean live final
-  // D handshake to identify the write candidate before the fence gate.
+  // The prior clean live final D handshake identifies the write candidate
+  // before the fence gate. MissUnit may still broadcast its response.
   wire clean_refill_at_fence = fencei && !fence_seen && !redirect && !prefetch_flush &&
-    prior_clean_live_grant && !final_grant && !refill && write_blocked &&
+    prior_clean_live_grant && !final_grant && write_blocked &&
     meta_write_ready && data_write_ready;
+  logic [SOURCE_WIDTH-1:0] last_grant_source;
+  logic [49:0] last_grant_key;
+  logic prior_grant_known;
+  logic fence_last_finish, fence_last_release;
+  logic [SOURCE_WIDTH-1:0] fence_last_source;
+  logic [49:0] fence_last_key;
+  wire fence_last_candidate = !reset && !redirect && fencei && !fence_seen &&
+    final_grant_clean && final_grant_live && int'(final_grant_source) < NUM_MSHRS &&
+    !refill && !meta_valid && !data_valid && write_blocked &&
+    !prior_final_grant && !miss_finish[final_grant_source];
+  wire fence_last_finish_ok = fence_last_finish && !reset && !redirect &&
+    !refill && write_blocked && miss_finish == ({{(NUM_MSHRS-1){1'b0}}, 1'b1} << fence_last_source) &&
+    miss_valid[fence_last_source] && !miss_live[fence_last_source] && miss_key[fence_last_source] == fence_last_key;
+  wire fence_last_completed = fence_last_release && !reset && !redirect &&
+    !miss_finish[fence_last_source] && !miss_valid[fence_last_source] &&
+    !miss_live[fence_last_source];
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      prior_grant_known <= 1'b0;
+      fence_last_finish <= 1'b0;
+      fence_last_release <= 1'b0;
+    end else begin
+      prior_grant_known <= final_grant_clean && final_grant_live &&
+        int'(final_grant_source) < NUM_MSHRS;
+      if (final_grant && int'(final_grant_source) < NUM_MSHRS) begin
+        last_grant_source <= final_grant_source;
+        last_grant_key <= miss_key[final_grant_source];
+      end
+      fence_last_finish <= fence_last_candidate;
+      fence_last_release <= fence_last_finish_ok;
+      if (fence_last_candidate) begin
+        fence_last_source <= final_grant_source;
+        fence_last_key <= miss_key[final_grant_source];
+      end
+    end
+  end
+
+  // DataArray retains its physical contents after fence.i. Record the data
+  // written by a checked refill and compare the selected banks at read return.
+  logic [255:0][3:0] known_data;
+  logic [511:0] stored_data [256][4];
+  logic [35:0] stored_data_tag [256][4];
+  logic [511:0] expected_fence_data;
+  logic [7:0] fence_data_banks;
+  logic fence_data_pending, fence_data_refill;
+  logic [511:0] chosen_data;
+  logic chosen_data_known;
+  logic fence_data_matches;
+  always_comb begin
+    chosen_data_known = 1'b0;
+    chosen_data = '0;
+    for (int way = 0; way < 4; way++) begin
+      if (first_read_way == (4'b0001 << way) && known_data[data_sets[0]][way] &&
+          resident_ways[data_sets[0]][way] &&
+          stored_data_tag[data_sets[0]][way] == data_read_tag) begin
+        chosen_data_known = 1'b1;
+        chosen_data = stored_data[data_sets[0]][way];
+      end
+    end
+    fence_data_matches = 1'b1;
+    for (int bank = 0; bank < 8; bank++)
+      if (fence_data_banks[bank])
+        fence_data_matches &= first_read_payload[bank * 64 +: 64] == expected_fence_data[bank * 64 +: 64];
+  end
+  wire fence_data_candidate = !reset && !redirect && fencei && !fence_seen &&
+    data_valid && data_ready && main_accept && !data_dual && !first_crosses &&
+    !meta_valid && !final_grant && write_blocked && (|data_banks[0]) && chosen_data_known;
+  wire fence_data_has_refill = prior_grant_known &&
+    last_grant_key[7:0] != data_sets[0] && int'(last_grant_source) < NUM_MSHRS &&
+    miss_live[last_grant_source] && miss_finish[last_grant_source] &&
+    meta_write_ready && data_write_ready;
+  wire fence_data_completed = fence_data_pending && !reset && !redirect &&
+    resident_sets == 0 && fence_data_matches;
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      known_data <= '0;
+      fence_data_pending <= 1'b0;
+    end else begin
+      if (data_write_valid && data_write_ready) begin
+        for (int way = 0; way < 4; way++) begin
+          if (data_write_way[way]) begin
+            known_data[data_write_set][way] <= clean_writeback;
+            if (clean_writeback) begin
+              stored_data[data_write_set][way] <= data_write_payload;
+              stored_data_tag[data_write_set][way] <= refill_tag;
+            end
+          end
+        end
+      end
+      fence_data_pending <= fence_data_candidate &&
+        (fence_data_has_refill || (!prior_final_grant && !refill));
+      if (fence_data_candidate) begin
+        fence_data_refill <= fence_data_has_refill;
+        expected_fence_data <= chosen_data;
+        fence_data_banks <= data_banks[0];
+      end
+    end
+  end
   wire fence_meta_other_refill = clean_refill_at_fence && refill_set != meta_set0;
   logic check_fence_refill_no_reader;
   wire fence_refill_no_reader_completed = check_fence_refill_no_reader &&
@@ -345,9 +453,9 @@ module frontend_icache_sram_funcov (
       iff (!reset && fencei && !corrupt && write_blocked) {
       wildcard bins refill_no_reader = {5'b100??};
       wildcard bins refill_meta_blocked = {5'b1100?};
-      wildcard bins refill_with_data_read = {5'b101??};
+      wildcard bins refill_with_data_read = {5'b101?1};
       wildcard bins no_refill_meta_blocked = {5'b0100?};
-      wildcard bins no_refill_with_data_read = {5'b001??};
+      wildcard bins no_refill_with_data_read = {5'b001?1};
     }
     fence_meta_read_recovery_cp: coverpoint fence_meta_refill iff (fence_meta_completed) {
       bins without_refill = {0};
@@ -356,9 +464,14 @@ module frontend_icache_sram_funcov (
     fence_refill_no_reader_cp: coverpoint fence_refill_no_reader_completed {
       bins valid_bits_cleared_without_writeback = {1};
     }
-    last_grant_fencei_cp: coverpoint final_grant_clean
-      iff (!reset && fencei && !refill && !meta_valid && !data_valid) {
-      bins same_cycle = {1};
+    fence_data_read_response_cp: coverpoint fence_data_refill iff (fence_data_completed) {
+      bins with_unrelated_refill = {1};
+      bins without_refill = {0};
+    }
+    last_grant_fencei_cp: coverpoint (int'(fence_last_source) >= FETCH_MSHRS)
+      iff (fence_last_completed) {
+      bins fetch = {0};
+      bins prefetch = {1};
     }
     clean_refill_cp: coverpoint {meta_valid, data_valid, read_matches_refill}
       iff (!reset && refill && !corrupt && !fencei && matched_write) {
