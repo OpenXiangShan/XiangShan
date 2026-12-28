@@ -131,15 +131,6 @@ JVM_XSS ?= 256m
 
 # mill arguments for build.sc
 MILL_BUILD_ARGS = -Djvm-xmx=$(JVM_XMX) -Djvm-xss=$(JVM_XSS)
-JAVA_BIN := $(shell command -v java 2>/dev/null)
-JAVA_HOME_VALID := $(shell if [ -n "$(JAVA_HOME)" ] && [ -x "$(JAVA_HOME)/bin/java" ]; then echo yes; fi)
-ifeq ($(JAVA_HOME_VALID),yes)
-RESOLVED_JAVA_HOME := $(JAVA_HOME)
-else
-RESOLVED_JAVA_HOME := $(shell if [ -n "$(JAVA_BIN)" ]; then dirname "$$(dirname "$$(readlink -f "$(JAVA_BIN)")")"; fi)
-endif
-MILL_ENV = $(if $(strip $(RESOLVED_JAVA_HOME)),JAVA_HOME=$(RESOLVED_JAVA_HOME))
-MILL = $(MILL_ENV) mill
 
 # NOTE: ccache is intentionally disabled by default, as:
 #   1. it does not help XiangShan's build performance in most cases, as slight change in chisel result in significant change in cpp code
@@ -363,29 +354,29 @@ endif
 .DEFAULT_GOAL = verilog
 
 help:
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) --help
+	mill -i 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) --help
 
 version:
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) --version
+	mill -i 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) --version
 
 jar:
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].assembly'
+	mill -i 'xiangshan[$(CHISEL_VERSION)].assembly'
 
 $(JAR): FORCE
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].test.assembly'
+	mill -i 'xiangshan[$(CHISEL_VERSION)].test.assembly'
 	@mkdir -p $(@D); \
-	JAR_REF=$(shell $(MILL) -i show 'xiangshan[$(CHISEL_VERSION)].test.assembly' 2> /dev/null); \
+	JAR_REF=$(shell mill -i show 'xiangshan[$(CHISEL_VERSION)].test.assembly' 2> /dev/null); \
 	[ ! -z $${JAR_REF} ] && echo $${JAR_REF} | sed 's/"//g' | awk -F: '{print $$4}' \
 		| xargs -I{} cp {} $@
 test-jar: $(call docker-deps,$(JAR))
 
 comp:
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].compile'
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].test.compile'
+	mill -i 'xiangshan[$(CHISEL_VERSION)].compile'
+	mill -i 'xiangshan[$(CHISEL_VERSION)].test.compile'
 
 $(TOP_V): $(SCALA_FILE)
-	mkdir -p $(@D) $(dir $(TIMELOG))
-	$(MILL_ENV) $(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) \
+	mkdir -p $(@D)
+	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
 		--num-cores $(NUM_CORES) $(TOPMAIN_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
@@ -633,7 +624,7 @@ $(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
-	$(MILL_ENV) $(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].test.runMain' $(SIMTOP) \
+	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].test.runMain' $(SIMTOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
 		--num-cores $(NUM_CORES) $(SIM_ARGS) --full-stacktrace
 ifeq ($(CHISEL_TARGET),systemverilog)
@@ -678,20 +669,20 @@ bump:
 	git submodule foreach "git fetch origin&&git checkout master&&git reset --hard origin/master"
 
 deps:
-	$(MILL) -i __.prepareOffline
-	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].resolveFirtoolDeps'
+	mill -i __.prepareOffline
+	mill -i 'xiangshan[$(CHISEL_VERSION)].resolveFirtoolDeps'
 
 bsp:
-	$(MILL) -i mill.bsp.BSP/install
+	mill -i mill.bsp.BSP/install
 
 idea:
-	$(MILL) -i mill.idea.GenIdea/idea
+	mill -i mill.idea.GenIdea/idea
 
 check-format:
-	$(MILL) 'xiangshan[$(CHISEL_VERSION)].checkFormat'
+	mill 'xiangshan[$(CHISEL_VERSION)].checkFormat'
 
 reformat:
-	$(MILL) 'xiangshan[$(CHISEL_VERSION)].reformat'
+	mill 'xiangshan[$(CHISEL_VERSION)].reformat'
 
 # verilator and gsim simulation
 ifeq ($(WITH_MCSIM),1)
