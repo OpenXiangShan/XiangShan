@@ -68,6 +68,7 @@ class IssueQueueIO()(implicit p: Parameters, params: IssueBlockParams) extends X
   val og1Cancel = Input(ExuVec())
   val ldCancel = Vec(backendParams.LduCnt + backendParams.HyuCnt, Flipped(new LoadCancelIO))
   val replaceRCIdx = Option.when(params.needWriteRegCache)(Vec(params.numDeq, Input(UInt(RegCacheIdxWidth.W))))
+  val storeHeadGuard = Option.when(params.hasStoreAddrGuard)(Flipped(ValidIO(new RobPtr)))
 
   // Outputs
   val wakeupToIQ: MixedVec[ValidIO[IssueQueueIQWakeUpBundle]] = params.genIQWakeUpSourceValidBundle
@@ -445,12 +446,32 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
     merge := mergeVlWbBusy
   }
 
+  val storeHeadAllowMask: UInt = if (params.hasStoreAddrGuard) {
+    val guard = io.storeHeadGuard.get
+    RegNext(VecInit((0 until params.numEntries).map { j =>
+      val fu = fuTypeVec(j)
+      val isGuardedStore = FuType.isStore(fu) || FuType.isVStore(fu)
+      !guard.valid || !isGuardedStore || (entries.io.robIdx.get(j) === guard.bits)
+    }).asUInt, ((BigInt(1) << params.numEntries) - 1).U(params.numEntries.W))
+  } else {
+    Fill(params.numEntries, true.B)
+  }
+
   deqCanIssue.zipWithIndex.foreach { case (req, i) =>
-    req := canIssueMergeAllBusy(i) & VecInit(deqCanAcceptVec(i)).asUInt
+    val base = canIssueMergeAllBusy(i) & VecInit(deqCanAcceptVec(i)).asUInt
+    val exu = params.exuBlockParams(i)
+    if (params.hasStoreAddrGuard && (exu.hasStoreAddrExu || exu.hasVStoreFu)) {
+      req := base & storeHeadAllowMask
+    } else {
+      req := base
+    }
   }
   dontTouch(fuTypeVec)
   dontTouch(canIssueMergeAllBusy)
   dontTouch(deqCanIssue)
+  if (params.hasStoreAddrGuard && backendParams.debugEn) {
+    dontTouch(storeHeadAllowMask)
+  }
 
   if (params.numDeq == 2) {
     require(params.deqFuSame || params.deqFuDiff, "The 2 deq ports need to be identical or completely different")
@@ -458,13 +479,14 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
 
   if (params.numDeq == 2 && params.deqFuSame) {
     val subDeqPolicy = Module(new DeqPolicy())
+    val canIssueForDeq = if (params.hasStoreAddrGuard) canIssueVec.asUInt & storeHeadAllowMask else canIssueVec.asUInt
 
     enqEntryOldestSel := DontCare
 
     if (params.isAllComp || params.isAllSimp) {
       othersEntryOldestSel(0) := AgeDetector(numEntries = params.numEntries - params.numEnq,
         enq = othersEntryEnqSelVec.get,
-        canIssue = canIssueVec.asUInt(params.numEntries-1, params.numEnq)
+        canIssue = canIssueForDeq(params.numEntries-1, params.numEnq)
       )
       othersEntryOldestSel(1) := DontCare
 
@@ -473,7 +495,7 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
       subDeqSelOHVec.get := subDeqPolicy.io.deqSelOHVec.map(oh => oh.bits)
     }
     else {
-      simpAgeDetectRequest.get(0) := canIssueVec.asUInt(params.numEnq + params.numSimp - 1, params.numEnq)
+      simpAgeDetectRequest.get(0) := canIssueForDeq(params.numEnq + params.numSimp - 1, params.numEnq)
       simpAgeDetectRequest.get(1) := DontCare
       simpAgeDetectRequest.get(params.numDeq) := VecInit(requestForTrans.drop(params.numEnq).take(params.numSimp)).asUInt
       if (params.numEnq == 2) {
@@ -487,7 +509,7 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
 
       compEntryOldestSel.get(0) := AgeDetector(numEntries = params.numComp,
         enq = compEntryEnqSelVec.get,
-        canIssue = canIssueVec.asUInt(params.numEntries - 1, params.numEnq + params.numSimp)
+        canIssue = canIssueForDeq(params.numEntries - 1, params.numEnq + params.numSimp)
       )
       compEntryOldestSel.get(1) := DontCare
 
@@ -503,7 +525,7 @@ class IssueQueueImp(override val wrapper: IssueQueue)(implicit p: Parameters, va
       subDeqSelOHVec.get := subDeqPolicy.io.deqSelOHVec.map(oh => Reverse(oh.bits))
     }
 
-    subDeqRequest.get := canIssueVec.asUInt & ~Cat(othersEntryOldestSel(0).bits, 0.U((params.numEnq).W))
+    subDeqRequest.get := canIssueForDeq & ~Cat(othersEntryOldestSel(0).bits, 0.U((params.numEnq).W))
 
     deqSelValidVec(0) := othersEntryOldestSel(0).valid || subDeqSelValidVec.get(1)
     deqSelValidVec(1) := subDeqSelValidVec.get(0)

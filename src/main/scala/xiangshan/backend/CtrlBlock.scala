@@ -802,6 +802,7 @@ class CtrlBlockImp(
   rob.io.debugInstrAddrTransType := io.fromCSR.instrAddrTransType
 
   io.robio.robDeqPtr := rob.io.robDeqPtr
+  io.robio.robHeadStoreValid := rob.io.robHeadStoreValid
 
   io.robio.storeDebugInfo <> rob.io.storeDebugInfo
 
@@ -951,6 +952,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val debug_ls = Input(new DebugLSIO())
     val robHeadLsIssue = Input(Bool())
     val robDeqPtr = Output(new RobPtr)
+    val robHeadStoreValid = Output(Bool())
     val commitVType = new Bundle {
       val vtype = Output(ValidIO(VType()))
       val hasVsetvl = Output(Bool())
