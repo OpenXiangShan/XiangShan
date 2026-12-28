@@ -126,6 +126,40 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // Bpu writes one resolve meta per lookup, at the entry that lookup started from. A group's later blocks are
   // enqueued without one, so they must not be trained from whatever the index happened to hold before.
   private val metaQueueResolveValid = RegInit(VecInit.fill(FtqSize)(false.B))
+  // Remember which branch the IFU supplied, so training can distinguish the original BPU miss.
+  private val residualCorrections = RegInit(0.U.asTypeOf(Vec(FtqSize, Valid(new ResidualCorrection))))
+
+  // IFU queries both blocks at predecode, after the original fetch request. Never wait for a missing meta.
+  private val residualEvents = io.fromIfu.residualReq.zip(io.toIfu.residual).map { case (req, resp) =>
+    val idx       = req.bits.value
+    val entry     = entryQueue(idx)
+    val meta      = metaQueueResolve(idx)
+    val metaValid = passedPnr(req.bits) && metaQueueResolveValid(idx)
+    val tage      = meta.tage.standalone
+    val ittage    = meta.ittage.standalone
+    val taken     = req.valid && metaValid && tage.firstTakenValid
+    val uncovered = taken && !tage.mbtbHit
+    val inRange   = uncovered && (tage.firstTakenPos < entry.endPosition ||
+      (!entry.taken && tage.firstTakenPos === entry.endPosition))
+    val hit = req.valid && metaValid && ittage.hit
+
+    resp.brTakenPos.valid := inRange && tage.confidence.isSaturatePositive
+    resp.brTakenPos.bits  := tage.firstTakenPos
+    resp.jalrTarget.valid := hit && ittage.confidence.isSaturatePositive
+    resp.jalrTarget.bits  := ittage.target
+
+    Seq(
+      "residual_requests"         -> req.valid,
+      "residual_meta_unavailable" -> (req.valid && !metaValid),
+      "residual_tage_valid"       -> taken,
+      "residual_tage_mbtb_miss"   -> uncovered,
+      "residual_tage_in_range"    -> inRange,
+      "residual_tage_high_conf"   -> resp.brTakenPos.valid,
+      "residual_ittage_hit"       -> hit,
+      "residual_ittage_high_conf" -> resp.jalrTarget.valid
+    )
+  }
+  residualEvents.transpose.foreach(events => XSPerfAccumulate(events.head._1, PopCount(events.map(_._2))))
 
   // resolveQueue caches branch resolve information from backend.
   private val resolveQueue = Module(new ResolveQueue)
@@ -153,6 +187,18 @@ class Ftq(implicit p: Parameters) extends FtqModule
   )
 
   private val redirect = Mux(backendRedirect.valid, backendRedirect, ifuRedirect)
+  private val residualRedirect = ifuRedirect.valid && !backendRedirect.valid &&
+    RegNext(io.fromIfu.wbRedirect.bits.residual, false.B)
+  when(residualRedirect) {
+    val ptr = ifuRedirect.bits.ftqIdx
+    val correction = residualCorrections(ptr.value)
+    correction.valid         := true.B
+    correction.bits.flag     := ptr.flag
+    correction.bits.position := getAlignedPosition(entryQueue(ptr.value).startPc, ifuRedirect.bits.ftqOffset)._1
+    correction.bits.isBr     := ifuRedirect.bits.attribute.isConditional
+  }
+  XSPerfAccumulate("residual_br_redirect", residualRedirect && ifuRedirect.bits.attribute.isConditional)
+  XSPerfAccumulate("residual_jalr_target_used", residualRedirect && ifuRedirect.bits.attribute.needIttage)
 
   // Instruction page fault, guest page fault, and access fault are checked by backend and sent with redirect requests.
   private val backendException = RegInit(ExceptionType.None)
@@ -231,6 +277,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
     predictionBlocks.zip(predictionPtrVec.ptrs).foreach { case (block, ptr) =>
       when(block.valid) {
         metaQueueResolveValid(ptr.value)  := false.B
+        residualCorrections(ptr.value).valid := false.B
         entryQueue(ptr.value).startPc     := block.bits.startPc
         entryQueue(ptr.value).taken       := block.bits.taken
         entryQueue(ptr.value).endPosition := block.bits.endPosition
@@ -459,12 +506,19 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val flushTrainCache =
     backendRedirect.valid && trainCache.valid && trainIndexCache > backendRedirect.bits.ftqIdx
 
+  private val trainPtr           = resolveQueue.io.bpuTrain.bits.ftqIdx
+  private val trainCorrection    = residualCorrections(trainPtr.value)
+  private val correctedBlock     = trainCorrection.valid && trainCorrection.bits.flag === trainPtr.flag
   private val trainBranches      = resolveQueue.io.bpuTrain.bits.branches
   private val trainCompareMatrix = CompareMatrix(VecInit(trainBranches.map(_.bits.cfiPosition)))
   // All branches after the first mispredicted branch must not update the predictors.
   private val trainFirstMispredictMask = trainCompareMatrix.getLowerElementMask(
     VecInit(trainBranches.map(b => b.valid && b.bits.mispredict))
   )
+  // The IFU terminated the block at the correction, even when no backend redirect was needed.
+  private val trainValidMask = trainBranches.zip(trainFirstMispredictMask).map { case (branch, onPath) =>
+    branch.valid && onPath && (!correctedBlock || branch.bits.cfiPosition <= trainCorrection.bits.position)
+  }
 
   when(flushTrainCache) {
     trainCache.valid := false.B
@@ -482,7 +536,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
       if (MaxPredictionNum == 1) true.B
       else metaQueueResolveValid(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
 
-    trainCache.valid     := !needFlush && trainHasMeta
+    trainCache.valid     := !needFlush && trainHasMeta && trainValidMask.reduce(_ || _)
     trainCache.bits.meta := metaQueueResolve(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
     trainCache.bits.startPcVec.foreach { dup =>
       dup.zipWithIndex.foreach { case (startPc, i) =>
@@ -492,10 +546,15 @@ class Ftq(implicit p: Parameters) extends FtqModule
           startPc := getAlignedPc(resolveQueue.io.bpuTrain.bits.startPc + (i << FetchBlockAlignWidth).U)
       }
     }
-    trainCache.bits.branches.zip(trainBranches).zip(trainFirstMispredictMask).foreach {
+    // Keep backend mispredictions intact through path filtering. At a residual correction the BPU
+    // originally fell through this position, so only a real taken outcome is a BPU miss.
+    trainCache.bits.branches.zip(trainBranches).zip(trainValidMask).foreach {
       case ((cachedBranch, branch), mask) =>
         cachedBranch.bits  := branch.bits
-        cachedBranch.valid := branch.valid && mask
+        cachedBranch.valid := mask
+        when(mask && correctedBlock && trainCorrection.bits.matches(branch.bits)) {
+          cachedBranch.bits.mispredict := branch.bits.taken
+        }
     }
     trainCache.bits.perfMeta     := perfQueue(resolveQueue.io.bpuTrain.bits.ftqIdx.value).bpuPerf
     trainCache.bits.debug_source := resolveQueue.io.bpuTrain.bits.debug_source
@@ -506,6 +565,10 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   io.toBpu.train.valid := trainCache.valid && !flushTrainCache
   io.toBpu.train.bits  := trainCache.bits
+  XSError(
+    io.toBpu.train.fire && PopCount(trainCache.bits.branches.map(b => b.valid && b.bits.mispredict)) > 1.U,
+    "Multiple BPU training misses in one FTQ block\n"
+  )
 
   // default next state receives s3 prediction meta
   perfQueue := s3PerfQueue
@@ -611,6 +674,24 @@ class Ftq(implicit p: Parameters) extends FtqModule
   )
 
   private val commitPerfMeta = perfQueue(commitPtr(0).value)
+
+  // Count only corrections reached on the committed path. perfQueue uses the backend's
+  // actual direction/target check, independently of the BPU training bit above.
+  private val committedCorrection = residualCorrections(commitPtr(0).value)
+  private val correctionPos = committedCorrection.bits.position
+  private val correctionReached = commit && committedCorrection.valid &&
+    committedCorrection.bits.flag === commitPtr(0).flag && commitPerfMeta.isCfi(correctionPos) &&
+    (!commitPerfMeta.nonCfiInfo.hasRedirect || commitPerfMeta.nonCfiInfo.cfiPosition > correctionPos) &&
+    (!commitPerfMeta.mispredict || commitPerfMeta.mispredictBranchInfo.cfiPosition >= correctionPos)
+  private val correctionWrong = commitPerfMeta.mispredict &&
+    commitPerfMeta.mispredictBranchInfo.cfiPosition === correctionPos
+  private val correctionAttr = commitPerfMeta.cfiAttr(correctionPos)
+  private val verifiedBr = correctionReached && committedCorrection.bits.isBr && correctionAttr.isConditional
+  private val verifiedJalr = correctionReached && !committedCorrection.bits.isBr && correctionAttr.needIttage
+  XSPerfAccumulate("residual_br_correct", verifiedBr && !correctionWrong)
+  XSPerfAccumulate("residual_br_wrong", verifiedBr && correctionWrong)
+  XSPerfAccumulate("residual_jalr_correct", verifiedJalr && !correctionWrong)
+  XSPerfAccumulate("residual_jalr_wrong", verifiedJalr && correctionWrong)
 
   // Topdown analysis
   io.topdownOverride.valid := backendRedirect.valid || ifuRedirect.valid
