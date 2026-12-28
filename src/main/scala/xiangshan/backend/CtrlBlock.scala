@@ -125,6 +125,11 @@ class CtrlBlockImp(
   // TODO: implement banking to support consecutive write painlessly
   private val pcMem = Module(new SyncDataModuleTemplate(GuardedPc(), FtqSize, numPcMemRead, numPcMemWrite, "BackendPC", hasRen = hasRen))
   private val rob = wrapper.rob.module
+  private[backend] def topdownRobSample = rob.topdownSample
+  private[backend] def topdownRenameSample = rename.topdownSample
+  private[backend] def topdownDispatchSample = dispatch.topdownSample
+  private[backend] def renameModule = rename
+  private[backend] def dispatchModule = dispatch
 
   if (params.basicDebugEn) VerificationLayers.diff {
     RenameTableDiff.emitDiffRat(rename, rob, io.fromTop.hartId)
@@ -474,9 +479,6 @@ class CtrlBlockImp(
   /** Valid receiving signals of instructions to be decoded, Registers in vector of DecodeWidth */
   val decodeBufValid = RegInit(VecInit(Seq.fill(DecodeWidth)(false.B)))
 
-  /** Reasons for the empty slots following the instructions held in the decode buffer. */
-  val decodeBufReason = Reg(chiselTypeOf(io.frontend.stallReason.reason))
-
   /** Insts input from frontend, in vector of DecodeWidth */
   val decodeFromFrontend = io.frontend.cfVec
 
@@ -535,21 +537,6 @@ class CtrlBlockImp(
       decodeBufBits(i).connectCtrlFlow(decodeFromFrontend(i.U + decodeFromFrontendAcceptNum).bits)
     }
   }
-  for (i <- 0 until DecodeWidth) {
-    when(decodeBufValid(0) && decodeBufNotAccept.asUInt.orR) {
-      decodeBufReason(i) := Mux(
-        decodeBufAcceptNum + i.U < DecodeWidth.U,
-        decodeBufReason(decodeBufAcceptNum + i.U),
-        BackendOtherCoreStall.id.U
-      )
-    }.elsewhen(!decodeBufValid(0) && decodeFromFrontendNotAccept.asUInt.orR) {
-      decodeBufReason(i) := Mux(
-        decodeFromFrontendAcceptNum + i.U < DecodeWidth.U,
-        io.frontend.stallReason.reason(decodeFromFrontendAcceptNum + i.U),
-        BackendOtherCoreStall.id.U
-      )
-    }
-  }
   /** Insts input from frontend, in vector of DecodeWidth */
   val decodeConnectFromFrontend = Wire(Vec(DecodeWidth, new DecodeInUop))
   decodeConnectFromFrontend.zip(decodeFromFrontend).map(x => x._1.connectCtrlFlow(x._2.bits))
@@ -603,7 +590,6 @@ class CtrlBlockImp(
   }
 
   decode.in.fusion := 0.U.asTypeOf(decode.in.fusion) // Todo
-  decode.stallReason.in.reason := Mux(decodeBufValid(0), decodeBufReason, io.frontend.stallReason.reason)
 
   // snapshot check
   class CFIRobIdx extends Bundle {
@@ -725,7 +711,6 @@ class CtrlBlockImp(
   // dispatch.io.lfst.resp := 0.U.asTypeOf(dispatch.io.lfst.resp)
   // rename.io.waittable := 0.U.asTypeOf(rename.io.waittable)
   // rename.io.ssit := 0.U.asTypeOf(rename.io.ssit)
-  rename.io.stallReason.in <> decode.stallReason.out
   rename.io.snpt.snptEnq := DontCare
   rename.io.snpt.snptDeq := snpt.io.deq
   rename.io.snpt.useSnpt := useSnpt
@@ -734,12 +719,25 @@ class CtrlBlockImp(
   rename.io.snpt.flushVec := flushVecNext
   rename.io.snptLastEnq.valid := !isEmpty(snpt.io.enqPtr, snpt.io.deqPtr)
   rename.io.snptLastEnq.bits := snpt.io.snapshots((snpt.io.enqPtr - 1.U).value).robIdx.head
-  rename.io.debugDispatchAllFire.foreach(_ := dispatch.io.toRenameAllFire)
 
-  for (i <- 0 until RenameWidth - 1) {
-    when (fusionDecoder.io.out(i).valid) {
-      // Topdown fusion bubble
-      rename.io.stallReason.in.reason(i + 1) := TopDownCounters.FusionBubble.id.U
+  private[backend] val topdownDecodeSample = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(new TopdownDecodeSample, utility.VerificationLayers.Debug) { s =>
+      s.frontendReason := io.frontend.stallReason.reason
+      s.decodeBufValid0 := decodeBufValid(0)
+      s.decodeBufHasNotAccept := decodeBufNotAccept.asUInt.orR
+      s.decodeBufAcceptNum := decodeBufAcceptNum
+      s.decodeFromFrontendHasNotAccept := decodeFromFrontendNotAccept.asUInt.orR
+      s.decodeFromFrontendAcceptNum := decodeFromFrontendAcceptNum
+      s.inValid := decode.in.mop.map(_.valid)
+      s.inReady := decode.in.mop.map(_.ready)
+      s.outValid := decode.out.uop.map(_.valid)
+      s.outReady := decode.out.uop.map(_.ready)
+      s.toRenameValid := decode.in.toRenameValid
+      s.redirectValid := decode.in.redirect.valid
+      s.redirectIsCtrl := decode.in.redirect.bits.debugIsCtrl
+      s.redirectIsMemVio := decode.in.redirect.bits.debugIsMemVio
+      s.isResumeVType := decode.in.isResumeVType
+      s.fusionValid := fusionDecoder.io.out.map(_.valid)
     }
   }
 
@@ -759,9 +757,6 @@ class CtrlBlockImp(
 
   // pipeline between rename and dispatch
   PipeGroupConnect(renameOut, dispatch.io.fromRename, s1_s3_redirect.valid, dispatch.io.toRenameAllFire, "renamePipeDispatch")
-
-  rename.io.debugOutValidVec.foreach(_ := dispatch.io.fromRename.map(_.valid))
-
 
   dispatch.io.redirect := s1_s3_redirect
   val enqRob = Wire(chiselTypeOf(rob.in.enq))
@@ -788,7 +783,6 @@ class CtrlBlockImp(
   // RegNext for better timing. So ibuffer empty should have one more cycle 'false'.
   io.frontend.backendEmpty := RegNext(!preRobBusy && rob.in.enq.isEmpty && !redirectPending)
 
-  dispatch.io.stallReason <> rename.io.stallReason.out
   dispatch.io.wakeUpAll.wakeUpInt := io.toDispatch.wakeUpInt
   dispatch.io.wakeUpFp  := io.toDispatch.wakeUpFp
   dispatch.io.wakeUpVec := io.toDispatch.wakeUpVec
@@ -821,11 +815,6 @@ class CtrlBlockImp(
   dispatch.io.fromLsqEnqCtrl.sqStall.foreach(_ := lsqEnqCtrl.io.sqStall.get)
   io.toMem.lsqEnqIO <> lsqEnqCtrl.io.enqLsq
 
-  dispatch.io.debugBlockBackward.foreach(_ := rob.out.debugBlockBackward.get)
-  dispatch.io.debugWaitForward.foreach(_ := rob.out.debugWaitForward.get)
-  dispatch.io.debugIQValidNumVec.foreach(_ := io.toDispatch.debugIQValidNumVec.get)
-  dispatch.io.debugIQEnqHasIssuedVec.foreach(_ := io.toDispatch.debugIQEnqHasIssuedVec.get)
-  dispatch.io.debugRobHeadStall.foreach(_ := rob.out.debugRobHeadStall.get)
   val toIssueBlockUops = Seq(io.toIssueBlock.intUops, io.toIssueBlock.fpUops, io.toIssueBlock.vfUops).flatten
   println(s"[CtrlBlock] toIssueBlockUops.size = ${toIssueBlockUops.size}")
   println(s"[CtrlBlock] io.toIssueBlock.intUops.size = ${io.toIssueBlock.intUops.size}")
@@ -884,7 +873,6 @@ class CtrlBlockImp(
   rob.in.lsTopdownInfo := io.robio.lsTopdownInfo
   rob.in.debugEnqLsq := io.debugEnqLsq
   rob.in.debugInstrAddrTransType := io.fromCSR.instrAddrTransType
-  rob.in.topdownIQInfoVec.foreach(_ := io.robio.topdownIQInfoVec.get)
 
   io.robio.robDeqPtr := rob.out.robDeqPtr
 
@@ -904,8 +892,6 @@ class CtrlBlockImp(
   io.debugTopDown.fromRob := rob.out.debugTopDown.toCore
   rob.in.debugTopDown.fromCore := io.debugTopDown.fromCore
   io.debugRolling := rob.out.debugRolling
-  dispatch.io.debugRobTrueCommit.foreach(_ := rob.out.debugTopDown.toDispatch.robTrueCommit)
-  rename.io.debugRobHeadStall.foreach(_ := rob.out.debugRobHeadStall.get)
 
   val perfEvents = Seq(decode, rename, dispatch, rob).flatMap(_.getPerfEvents)
   generatePerfEvent()
@@ -975,8 +961,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val vlWriteBackInfo = new Bundle {
       val vlFromIntIsVlmax = Input(Bool())
     }
-    val debugIQValidNumVec = Option.when(backendParams.debugEn)(Vec(IQNum, Input(UInt(maxIQSize.U.getWidth.W))))
-    val debugIQEnqHasIssuedVec = Option.when(backendParams.debugEn)(Vec(IQNum, Input(Bool())))
   }
   val toDataPath = new Bundle {
     val flush = ValidIO(new Redirect)
@@ -1015,7 +999,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
       val vtype = Output(ValidIO(VType()))
       val hasVsetvl = Output(Bool())
     }
-    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))
   }
 
   val toDecode = new Bundle {

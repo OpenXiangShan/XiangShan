@@ -257,25 +257,3 @@ class RobEntryDebugBundle(implicit p: Parameters) extends XSBundle {
     }
   }
 }
-
-// Temporary split of ROB TopDown state while RobEntryDebugBundle lives in Verification.Debug;
-// only instantiated under `backendParams.debugEn` (unused in `make verilog`) and removed in follow-up #7490.
-class RobTopdownDebugBundle(implicit p: Parameters) extends XSBundle {
-  val debug_fuType = FuType()
-  val topdownIssued = Bool()
-  val topdownCanceled = Bool()
-  val topdownRobHead = Bool()
-  val topdownIdealIssue = Bool()
-  val topdownIssueTime = UInt(XLEN.W)
-  val topdownLastIssueTime = UInt(XLEN.W)
-  val topdownRobHeadTime = UInt(XLEN.W)
-  val topdownIdealIssueTime = UInt(XLEN.W)
-  val topdownCancelSource = IQCancelSource()
-  val topdownCancelTimeVec = Vec(IQCancelSource.num, UInt(XLEN.W))
-  val topdownCancelTimeFixVec = Vec(IQCancelSource.num, UInt(XLEN.W))
-
-  def connectEnq(robEnq: EnqRobUop): Unit = {
-    this := 0.U.asTypeOf(this)
-    this.debug_fuType := robEnq.fuType
-  }
-}

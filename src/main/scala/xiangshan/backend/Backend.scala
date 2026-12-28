@@ -248,10 +248,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
     s"vec(${vecRegion.out.toDispatch.IQValidNumVec.size})"
   )
   ctrlBlock.io.toDispatch.IQValidNumVec := intRegion.io.IQValidNumVec ++ fpRegion.out.toDispatch.IQValidNumVec ++ vecRegion.out.toDispatch.IQValidNumVec
-  ctrlBlock.io.toDispatch.debugIQValidNumVec.foreach(_ := intRegion.io.debugIQValidNumVec.get ++
-    fpRegion.out.toDispatch.debugIQValidNumVec.get ++ vecRegion.out.toDispatch.debug.get.IQValidNumVec)
-  ctrlBlock.io.toDispatch.debugIQEnqHasIssuedVec.foreach(_ := intRegion.io.debugIQEnqHasIssuedVec.get ++
-    fpRegion.out.toDispatch.debugIQEnqHasIssuedVec.get ++ vecRegion.out.toDispatch.debug.get.IQEnqHasIssuedVec)
   ctrlBlock.io.toDispatch.ldCancel := io.mem.ldCancel
   // Todo: when add cross domain wake up, it is necessary to add assertions that fp and vec do not have 0 lat fu.
   ctrlBlock.io.toDispatch.og0Cancel := intRegion.io.og0Cancel
@@ -633,10 +629,18 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.robio.robHeadLsIssue := io.mem.intIssue.flatten.map(deq =>
     deq.fire && deq.bits.robIdx === ctrlBlock.io.robio.robDeqPtr
   ).reduce(_ || _)
-  ctrlBlock.io.robio.topdownIQInfoVec.foreach { iqInfo =>
-    val source = intRegion.io.topdownIQInfoVec.get ++ fpRegion.out.topdownIQInfoVec.get
-    require(iqInfo.size == source.size, s"ROB TopDown IQ entries: ${iqInfo.size}, Int + FP entries: ${source.size}")
-    iqInfo := source
+
+  if (backendParams.debugEn) utility.VerificationLayers.debug {
+    withClockAndReset(ctrlBlock.clock, ctrlBlock.reset) {
+      BackendTopdown(
+        intRegion = intRegion,
+        fpRegion = fpRegion,
+        vecRegion = vecRegion,
+        ctrlBlock = ctrlBlock,
+        clock = ctrlBlock.clock,
+        reset = ctrlBlock.reset,
+      )
+    }
   }
 
   // mem io
