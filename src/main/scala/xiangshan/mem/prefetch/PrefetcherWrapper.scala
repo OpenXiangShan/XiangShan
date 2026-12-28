@@ -93,13 +93,11 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     val fromDCache = Flipped(new DCacheToPrefetchIO)
     val fromOOO = Flipped(new OOOToPrefetchIO)
     val software = Input(new SoftwarePrefetchInput)
-    val fallbackTlb = Option.when(!HasStreamStride)(new TlbRequestIO(nRespDups = 2))
-    val fallbackPmp = Option.when(!HasStreamStride)(Flipped(new PMPRespBundle))
     // train
     val trainSource = Flipped(new TrainSourceIO)
     // tlb
-    val tlb_req = Vec(prefetcherNum, new TlbRequestIO(nRespDups = 2))
-    val pmp_resp = Vec(prefetcherNum, Flipped(new PMPRespBundle()))
+    val tlb_req = Vec(prefetchTlbPorts.size, new TlbRequestIO(nRespDups = 2))
+    val pmp_resp = Vec(prefetchTlbPorts.size, Flipped(new PMPRespBundle()))
     // prefetch req sender
     val l1_pf_to_l1 = DecoupledIO(new L1PrefetchReq())
     val l1_pf_to_l2 = Output(new xscache.coupledL2.L2PrefetchRecv())
@@ -221,7 +219,6 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   val streamStrideOpt: Option[L1Prefetcher] = if(HasStreamStride) Some(Module(new L1Prefetcher())) else None
   streamStrideOpt.foreach(pf => {
-    pf.software := io.software
     val enableL1StreamPrefetcher = Constantin.createRecord(s"pf_enableL1StreamPrefetcher$hartId", initValue = true)
     val enableL1StridePrefetcher = Constantin.createRecord(s"pf_enableL1StridePrefetcher$hartId", initValue = true)
     // constantinCtrl && master switch csrCtrl && single switch csrCtrl
@@ -261,7 +258,6 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
       pf.io.st_in(i).bits := DontCare
     }
 
-    io.tlb_req(IdxStreamStride) <> pf.io.tlb_req
     pf.io.pmp_resp := io.pmp_resp(IdxStreamStride)
 
     l1_pf_arb.io.in(IdxStreamStride) <> pf.io.l1_req
@@ -318,17 +314,17 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
    * stride
    */
   val hardwareReq = Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
-  val softwareReq = streamStrideOpt.map(_.softwareReq).getOrElse {
-    // Without StreamStride, use the existing L2 prefetch translation port.
-    val pf = Module(new SoftwarePrefetcher)
-    pf.io.in := io.software
-    pf.io.tlb <> io.fallbackTlb.get
-    pf.io.pmp := io.fallbackPmp.get
-    pf.io.out
+  val softwarePrefetcher = Module(new SoftwarePrefetcher)
+  softwarePrefetcher.io.in := io.software
+  softwarePrefetcher.io.pmp := io.pmp_resp(l1PrefetchTlbIndex)
+  val l1Tlb = io.tlb_req(l1PrefetchTlbIndex)
+  streamStrideOpt match {
+    case Some(pf) => SoftwarePrefetcher.shareTlb(pf.io.tlb_req, softwarePrefetcher.io.tlb, l1Tlb)
+    case None => l1Tlb <> softwarePrefetcher.io.tlb
   }
   val l1Arb = Module(new Arbiter(new L1PrefetchReq, 2))
   l1Arb.io.in(0) <> hardwareReq
-  l1Arb.io.in(1) <> softwareReq
+  l1Arb.io.in(1) <> softwarePrefetcher.io.out
   io.l1_pf_to_l1 <> l1Arb.io.out
 
   /** load/store prefetch to l2 cache

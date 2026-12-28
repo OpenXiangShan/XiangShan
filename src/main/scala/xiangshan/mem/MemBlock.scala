@@ -47,7 +47,7 @@ import xiangshan.backend.vector.VecIssueQueue
 import xiangshan.cache._
 import xiangshan.cache.mmu._
 import xiangshan.frontend.instruncache.HasInstrUncacheConst
-import xiangshan.mem.prefetch.{PrefetcherWrapper, SoftwarePrefetcher, TLBPlace}
+import xiangshan.mem.prefetch.{PrefetcherWrapper, TLBPlace}
 import xiangshan.tracertl.TraceRTLChoose
 
 trait HasMemBlockParameters extends HasXSParameter {
@@ -633,18 +633,18 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   var pf2tlbIndexMap: Seq[Int] = Seq()
   var tmp_pf_num_in_dtlb_ld: Int = 0
   var tmp_pf_num_in_dtlb_pf: Int = 1 // 1 for l2 prefetch
-  prefetcherSeq foreach { x =>
-    if(x.tlbPlace == TLBPlace.dtlb_ld){
+  prefetchTlbPorts foreach { case (_, place) =>
+    if (place == TLBPlace.dtlb_ld) {
       pf2tlbIndexMap = pf2tlbIndexMap :+ (LduCnt + tmp_pf_num_in_dtlb_ld)
       tmp_pf_num_in_dtlb_ld += 1
-    }else if(x.tlbPlace == TLBPlace.dtlb_pf){
+    } else if (place == TLBPlace.dtlb_pf) {
       // 1 for l2 prefetch
       pf2tlbIndexMap = pf2tlbIndexMap :+ (LduCnt + PfNumInDtlbLD + StaCnt + tmp_pf_num_in_dtlb_pf)
       tmp_pf_num_in_dtlb_pf += 1
     }
   }
   val (dtlb_ld_idx, dtlb_st_idx, dtlb_pf_idx) = (0, 1, 2)
-  val TlbSubSizeVec = Seq(LduCnt + PfNumInDtlbLD, StaCnt, PfNumInDtlbPF) // (load + hyu + stream pf, store, sms+l2bop)
+  val TlbSubSizeVec = Seq(LduCnt + PfNumInDtlbLD, StaCnt, PfNumInDtlbPF)
   val DTlbSize = TlbSubSizeVec.sum
   val TlbStartVec = TlbSubSizeVec.scanLeft(0)(_ + _).dropRight(1)
   val TlbEndVec = TlbSubSizeVec.scanLeft(0)(_ + _).drop(1)
@@ -655,8 +655,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   println(f"  TlbStartVec = ${TlbStartVec}")
   println(f"  TlbEndVec = ${TlbEndVec}")
   println(f"TLB for Prefetcher:")
-  prefetcherSeq zip pf2tlbIndexMap foreach { case (pf, idx) =>
-    println(f"  TLB #$idx%-2d => ${pf.name}")
+  prefetchTlbPorts zip pf2tlbIndexMap foreach { case ((name, _), idx) =>
+    println(f"  TLB #$idx%-2d => $name")
   }
   println(f"  TLB #$L2toL1DTLBPortIndex%-2d => L2Prefetcher")
 
@@ -806,12 +806,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   prefetcher.io.trainSource.s1_storeFireHint := storeUnits.map(_.io.prefetchTrainHintS1)
   prefetcher.io.trainSource.s2_storeFireHint := storeUnits.map(_.io.prefetchTrainHintS2)
   prefetcher.io.trainSource.s3_store <> storeUnits.map(_.io.prefetchTrain)
-  (0 until prefetcherNum).foreach { i => //NOTE lyq: prefetcherNum minimum is 1 for simpler code generation, which is ugly
-    prefetcher.io.tlb_req(i).req.ready := false.B
-    prefetcher.io.tlb_req(i).resp.valid := false.B
-    prefetcher.io.tlb_req(i).resp.bits := DontCare
-    prefetcher.io.pmp_resp(i) := DontCare
-  }
   pf2tlbIndexMap.zipWithIndex.foreach{ case (k, i) =>
     dtlb_reqs(k) <> prefetcher.io.tlb_req(i)
     prefetcher.io.pmp_resp(i) := pmp_check(k).resp
@@ -852,13 +846,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   swPf.req.bits.addr := swPfAddr
   swPf.req.bits.write := PriorityMux(swPfValid, issueLda.map(_.bits.fuOpType === LSUOpType.prefetch_w))
 
-  val l2Tlb = dtlb_reqs(L2toL1DTLBPortIndex)
-  prefetcher.io.fallbackTlb match {
-    case Some(swTlb) =>
-      SoftwarePrefetcher.shareTlb(io.l2_tlb_req, swTlb, l2Tlb)
-      prefetcher.io.fallbackPmp.get := pmp_check(L2toL1DTLBPortIndex).resp
-    case None => l2Tlb <> io.l2_tlb_req
-  }
+  dtlb_reqs(L2toL1DTLBPortIndex) <> io.l2_tlb_req
   io.l2_pmp_resp := pmp_check(L2toL1DTLBPortIndex).resp
   l1_pf_req <> prefetcher.io.l1_pf_to_l1
   XSPerfAccumulate("sw_prefetch_fire_l1", l1_pf_req.fire && l1_pf_req.bits.is_software)
