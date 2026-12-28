@@ -14,7 +14,13 @@ from env.sequences import LoadProgramSequence
 from env.runtime.frontend_init import FrontendInitConfig, initialize_frontend
 from env.support import fold_pc, record_scenario, scenario_rng
 from tests.py.support.bin_trace import run_bin_trace
-from tests.py.vtype.support import make_vtype_followup_program, make_vtype_stream_program, vtype_entry
+from tests.py.vtype.support import (
+    FocusAcceptTracker,
+    make_vtype_followup_program,
+    make_vtype_stream_program,
+    validate_focus_accept_binding,
+    vtype_entry,
+)
 
 
 pytestmark = pytest.mark.parametrize(
@@ -338,12 +344,22 @@ def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
     base_seed, scenario_seed, rng = scenario_rng(scenario_label)
     base = vtype_entry(env, f"instruction_order/{sequence}/{spacing}")
     nop = 0x00000013
-    state_a = VTypeState(False, True, True, 2, 0)
-    state_b = VTypeState(False, False, True, 1, 1)
-    state_c = VTypeState(False, True, False, 3, 2)
-    initial_vset = _encode_vsetvli(1, 0, 0xD0)
-    vset_b = _encode_vsetivli(1, 4, 0x49)
-    vset_c = _encode_vsetvli(1, 2, 0x9A)
+    if sequence == "multiple_imm" and spacing == 0:
+        # 006: legal 0x10 -> 0x50 -> 0xd0 changes only vta/vma.
+        state_a = VTypeState(False, False, False, 2, 0)
+        state_b = VTypeState(False, False, True, 2, 0)
+        state_c = VTypeState(False, True, True, 2, 0)
+        initial_vset = _encode_vsetvli(1, 0, 0x10)
+        vset_b = _encode_vsetivli(1, 4, 0x50)
+        vset_c = _encode_vsetvli(1, 2, 0xD0)
+    else:
+        # 007 and order controls: legal D0 -> 49 -> 9A.
+        state_a = VTypeState(False, True, True, 2, 0)
+        state_b = VTypeState(False, False, True, 1, 1)
+        state_c = VTypeState(False, True, False, 3, 2)
+        initial_vset = _encode_vsetvli(1, 0, 0xD0)
+        vset_b = _encode_vsetivli(1, 4, 0x49)
+        vset_c = _encode_vsetvli(1, 2, 0x9A)
     vsetvl = _encode_vsetvl()
     cases = {
         "plain_vsetvl_plain": [(nop, state_a, state_a), (vsetvl, state_a, state_a), (nop, state_a, state_a)],
@@ -385,7 +401,41 @@ def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
     )
     finish_stress = _load_vtype_stress_program(env, program, cases[sequence][-1][2], base)
 
+    focus_entries = [(pc, expected[pc][0]) for pc in focus_pcs]
+    accepted_tracker = FocusAcceptTracker()
+    focus_accept_events = []
+
+    def observe_focus_accept(cycle: int, active_env) -> None:
+        cycle_snapshot = active_env.monitor.cycle_snapshot
+        assert cycle_snapshot is not None
+        cfvec = cycle_snapshot.cfvec
+        redirect = bool(int(cycle_snapshot.redirect.get("valid", 0)))
+        flush_signal = active_env.dut.GetInternalSignal(
+            "Frontend_top.Frontend.inner_needFlush"
+        )
+        assert flush_signal is not None, "missing Frontend.inner_needFlush for VType accept binding"
+        flush = bool(int(flush_signal.value))
+        entries = []
+        for slot in cfvec.slots:
+            if not slot.valid:
+                continue
+            pc = int(active_env.observed_cfvec_pc(slot.slot))
+            if pc in expected:
+                entries.append((pc, slot))
+        focus_accept_events.extend(
+            accepted_tracker.observe_cycle(
+                cycle,
+                accept_enabled=bool(cfvec.decode_can_accept and not cfvec.resuming_vtype),
+                flush=flush,
+                epoch_boundary=bool(redirect or flush),
+                entries=entries,
+            )
+        )
+
+    env.register_cycle_observer(observe_focus_accept)
+
     observed = {}
+    first_metadata = {}
     for _ in range(1200):
         env.step(1)
         snapshot = env.monitor.cycle_snapshot.cfvec
@@ -400,6 +450,9 @@ def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
             assert _slot_vtype(slot, "specvtype") == before, f"wrong specvtype at 0x{pc:x}"
             assert _slot_vtype(slot, "vtype") == after, f"wrong vtype at 0x{pc:x}"
             observed[pc] = int(snapshot.cycle)
+            identity = accepted_tracker.current_identities.get(pc)
+            assert identity is not None, f"missing focus identity for first-seen pc=0x{pc:x}"
+            first_metadata[pc] = identity
         if len(observed) == len(expected):
             break
     assert set(observed) == set(expected), f"missing cfVec PCs: {set(expected) - set(observed)}"
@@ -410,6 +463,13 @@ def _run_vtype_instruction_order_case(env, sequence: str, spacing: int) -> None:
     else:
         assert len({observed[pc] for pc in focus_pcs}) == 1
     finish_stress()
+    env.step(1)
+    validate_focus_accept_binding(
+        focus_entries,
+        observed,
+        first_metadata,
+        focus_accept_events,
+    )
     assert not env.get_errors()
 
 
