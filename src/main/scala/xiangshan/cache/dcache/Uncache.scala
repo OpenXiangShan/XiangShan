@@ -275,8 +275,9 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   }
 
   def canMergeSecondary(eid: UInt): Bool = {
-    // old entry is not inflight and senting
-    states(eid).canMerge() && !(mem_acquire.fire && q0_canSentIdx === eid)
+    val isNCLoad = entries(eid).nc && entries(eid).cmd === MemoryOpConstants.M_XRD
+    // Allow NC loads to merge until the resp arrives.
+    isNCLoad || (states(eid).canMerge() && !(mem_acquire.fire && q0_canSentIdx === eid))
   }
 
   /******************************************************************
