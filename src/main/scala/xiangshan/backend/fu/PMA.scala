@@ -257,10 +257,21 @@ trait PMACheckMethod extends PMPConst {
 
     match_vec(num) := true.B
     cfg_vec(num) := pmaDefault
-    if (leaveHitMux) {
+    val selected = if (leaveHitMux) {
       ParallelPriorityMux(match_vec.map(RegEnable(_, false.B, valid)), RegEnable(cfg_vec, valid))
     } else {
       ParallelPriorityMux(match_vec, cfg_vec)
     }
+
+    val allowDebugAccess = if (leaveHitMux) {
+      RegEnable(debugModuleAccess(addr, size, debug), false.B, valid)
+    } else {
+      debugModuleAccess(addr, size, debug)
+    }
+    val result = WireInit(selected)
+    result.cfg.r := selected.cfg.r || allowDebugAccess
+    result.cfg.w := selected.cfg.w || allowDebugAccess
+    result.cfg.x := selected.cfg.x || allowDebugAccess
+    result
   }
 }
