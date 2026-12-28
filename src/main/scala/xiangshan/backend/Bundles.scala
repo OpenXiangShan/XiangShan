@@ -1770,6 +1770,7 @@ object Bundles {
     val isFetchMalAddr = Bool()
     val gpaddr = UInt(XLEN.W)
     val crossPageIPFFix = Bool()
+    val isEnqExcp = Bool()
     val interruptState = new InterruptState
     val isHls = Bool()
     val vls = Bool()
