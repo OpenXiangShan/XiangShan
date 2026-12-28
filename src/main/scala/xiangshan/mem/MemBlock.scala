@@ -48,6 +48,7 @@ import xiangshan.cache._
 import xiangshan.cache.mmu._
 import xiangshan.frontend.instruncache.HasInstrUncacheConst
 import xiangshan.mem.prefetch.{PrefetcherWrapper, TLBPlace}
+import xiangshan.tracertl.TraceRTLChoose
 
 trait HasMemBlockParameters extends HasXSParameter {
   val intSchdParams = backendParams.intSchdParams.get
@@ -815,7 +816,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     dtlb_reqs(k) <> prefetcher.io.tlb_req(i)
     prefetcher.io.pmp_resp(i) := pmp_check(k).resp
   }
-  l1_pf_req <> prefetcher.io.l1_pf_to_l1
   val l2ReadPrefetch = if (coreParams.prefetcher.nonEmpty) prefetcher.io.l1_pf_to_l2
     else 0.U.asTypeOf(new L2PrefetchRecv)
   outer.l2_pf_sender_opt.foreach { sender =>
@@ -831,32 +831,71 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l3.addr)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l3.pf_source)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l3.pf_en)
-  XSPerfAccumulate("prefetch_fire_l1", l1_pf_req.fire)
+  XSPerfAccumulate("prefetch_fire_l1", prefetcher.io.l1_pf_to_l1.fire)
   XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.isDefined.B && l2ReadPrefetch.addr_valid)
   XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
 
-  /** prefetcher site in L2 */
-  dtlb_reqs(L2toL1DTLBPortIndex) <> io.l2_tlb_req
-  dtlb_reqs(L2toL1DTLBPortIndex).resp.ready := true.B
-  io.l2_pmp_resp := pmp_check(L2toL1DTLBPortIndex).resp
-
-  /** prefetch to l1 req */
-  // Stream's confidence is always 1
-  // NOTE lx:
-  // loadUnits(0) has higher bank conflict and miss queue arb priority than loadUnits(1) and loadUnits(2)
-  // when loadUnits(1)/loadUnits(2) stage 0 is busy, hw prefetch will never use that pipeline
-  // NOTE lyq:
-  // Because all the unfairness between ldu0 and ldu1/2, such as bank conflicts and lower entry priority in MissQueue,
-  // belong to the replay channel, whose priority is higher than prefetch channel in loadunit.
-  // Therefore, there is no need to distinguish among ldu0, ldu1, and ldu2 if **prefetch-request outstanding <= 1**.
-
-  // move hw prefetch from newLoadUnits to mainPipe, but keep the interface incase further considering
-  val canAcceptPrefetch = newLoadUnits.map(i => false.B)
-
-  val toPrefetchValidVec = (0 until LduCnt + HyuCnt).map{ case i =>
-    if(i==0) l1_pf_req.valid
-    else l1_pf_req.valid && !canAcceptPrefetch.take(i).reduce(_ || _)
+  val isDataPrefetch = issueLda.map { issue =>
+    val op = issue.bits.fuOpType
+    op === LSUOpType.prefetch_r || op === LSUOpType.prefetch_w
   }
+  val swPfValid = issueLda.zip(isDataPrefetch).map { case (issue, hint) => issue.valid && hint }
+  val swPfBase = PriorityMux(swPfValid, issueLda.map(_.bits.src(0)))
+  val swPfOffset = PriorityMux(swPfValid, issueLda.map(_.bits.imm(11, 0)))
+  val swPfAddr = TraceRTLChoose(
+    swPfBase + SignExt(swPfOffset, XLEN),
+    SignExt(PriorityMux(swPfValid, issueLda.map(_.bits.toDynInst().tracertlInfo.get.memoryAddrVA)), XLEN)
+  )
+  val swPfFlush = redirect.valid || tlbcsr.isMmuFlush(sfence) || lsq.io.specialMode
+  val swPfQueue = Module(new Queue(new TlbReq, 2, hasFlush = true))
+  swPfQueue.io.flush.get := swPfFlush
+  val swPfEnq = swPfQueue.io.enq
+  swPfEnq.valid := swPfValid.reduce(_ || _) && !swPfFlush
+  swPfEnq.bits := 0.U.asTypeOf(new TlbReq)
+  swPfEnq.bits.vaddr := swPfAddr(VAddrBits - 1, 0)
+  swPfEnq.bits.fullva := swPfAddr
+  swPfEnq.bits.checkfullva := true.B
+  swPfEnq.bits.fromHwPrefetch := true.B
+  val swPfWrite = PriorityMux(swPfValid, issueLda.map(_.bits.fuOpType === LSUOpType.prefetch_w))
+  swPfEnq.bits.cmd := Mux(swPfWrite, TlbCmd.write, TlbCmd.read)
+
+  val pfTlb = dtlb_reqs(L2toL1DTLBPortIndex)
+  val pfPmp = pmp_check(L2toL1DTLBPortIndex).resp
+  val swPfReq = swPfQueue.io.deq
+  val useSwPf = !io.l2_tlb_req.req.valid && swPfReq.valid && !swPfFlush
+  pfTlb.req.valid := io.l2_tlb_req.req.valid || useSwPf
+  pfTlb.req.bits := Mux(useSwPf, swPfReq.bits, io.l2_tlb_req.req.bits)
+  swPfReq.ready := useSwPf && pfTlb.req.ready
+  io.l2_tlb_req.req.ready := pfTlb.req.ready
+  pfTlb.resp.ready := true.B
+  val swPfS1 = RegNext(swPfReq.fire, false.B)
+  val swPfWriteS1 = RegEnable(swPfReq.bits.cmd === TlbCmd.write, swPfReq.fire)
+  pfTlb.req_kill := Mux(swPfS1, swPfFlush, io.l2_tlb_req.req_kill)
+  io.l2_tlb_req.resp.valid := pfTlb.resp.valid && !swPfS1
+  io.l2_tlb_req.resp.bits := pfTlb.resp.bits
+  io.l2_pmp_resp := pfPmp
+
+  val pfResp = pfTlb.resp.bits
+  val pfExcp = pfResp.excp.head
+  val swPfFault = Mux(swPfWriteS1,
+    pfExcp.pf.st || pfExcp.gpf.st || pfExcp.af.st,
+    pfExcp.pf.ld || pfExcp.gpf.ld || pfExcp.af.ld)
+  val swPfHit = swPfS1 && pfTlb.resp.valid && !pfResp.miss && !swPfFault &&
+    !Pbmt.isUncache(pfResp.pbmt.head) && !swPfFlush
+  val swPfS2 = RegNext(swPfHit, false.B)
+  val swPfWriteS2 = RegEnable(swPfWriteS1, swPfHit)
+  val l1PfArb = Module(new Arbiter(new L1PrefetchReq, 2))
+  l1PfArb.io.in(0) <> prefetcher.io.l1_pf_to_l1
+  val swPfOut = l1PfArb.io.in(1)
+  swPfOut.valid := swPfS2 && !swPfFlush && !pfPmp.mmio && !Mux(swPfWriteS2, pfPmp.st, pfPmp.ld)
+  swPfOut.bits.paddr := RegEnable(pfResp.paddr.head, swPfHit)
+  swPfOut.bits.vaddr := RegEnable(pfResp.fullva(VAddrBits - 1, 0), swPfHit)
+  swPfOut.bits.confidence := 1.U
+  swPfOut.bits.is_store := swPfWriteS2
+  swPfOut.bits.is_software := true.B
+  swPfOut.bits.pf_source.value := L1_HW_PREFETCH_NULL
+  l1_pf_req <> l1PfArb.io.out
+  XSPerfAccumulate("sw_prefetch_fire_l1", swPfOut.fire)
 
   l1_pf_req.ready := dcache.io.prefetch_req.ready && !lsq.io.specialMode
   newLoadUnits.zipWithIndex.foreach { case(u, i) => {
@@ -927,7 +966,9 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     rrBankConflictFastReplay(i).grant := rrBankConflictFastReplayGrant(i)
 
     // get input form dispatch
-    newLoadUnits(i).io.ldin <> issueLda(i)
+    newLoadUnits(i).io.ldin.bits := issueLda(i).bits
+    newLoadUnits(i).io.ldin.valid := issueLda(i).valid && !isDataPrefetch(i)
+    issueLda(i).ready := isDataPrefetch(i) || newLoadUnits(i).io.ldin.ready
     io.mem_to_ooo.ldCancel(i).ld1Cancel := false.B
     io.mem_to_ooo.ldCancel(i).ld2Cancel := newLoadUnits(i).io.cancel
     io.mem_to_ooo.wakeup(i) := newLoadUnits(i).io.wakeup
