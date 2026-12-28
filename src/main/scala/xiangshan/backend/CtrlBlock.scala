@@ -669,7 +669,7 @@ class CtrlBlockImp(
     decodePipeRename(i).ready := rename.io.in(i).ready
     rename.io.in(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i)
     rename.io.in(i).bits := decodePipeRename(i).bits
-    dispatch.io.renameIn(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i) && !decodePipeRename(i).bits.isMove
+    dispatch.io.renameIn(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i) && !decodePipeRename(i).bits.isMove && !decodePipeRename(i).bits.isNtlHint
     dispatch.io.renameIn(i).bits := decodePipeRename(i).bits
     rename.io.validVec(i) := decodePipeRename(i).valid
     rename.io.isFusionVec(i) := false.B
@@ -916,6 +916,11 @@ class CtrlBlockImp(
 
   val criticalErrors = rob.getCriticalErrors
   generateCriticalErrors()
+  io.extRobCommit.foreach { c =>
+    c.isCommit    := rob.out.commits.isCommit
+    c.commitValid := rob.out.commits.commitValid
+    c.robIdx      := rob.out.commits.robIdx
+  }
 }
 
 class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBundle {
@@ -1053,6 +1058,9 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   }
   val debugRolling = new RobDebugRollingIO
   val debugEnqLsq = Input(new LsqEnqIO)
+  val extRobCommit = Option.when(p(xiangshan.ext.CoreExtPluginsKey).nonEmpty)(
+    Output(new xiangshan.ext.ExtRobCommitIO)
+  )
 }
 
 class NamedIndexes(namedCnt: Seq[(String, Int)]) {

@@ -90,7 +90,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     val ratOldPdest      = Output(new RatToVecExcpMod)
     val diffRatCommitRobIdx = Option.when(backendParams.basicDebugEn)(Input(Valid(new RobPtr)))
     val diffRatCommitRobIdxVec =
-      Option.when(backendParams.basicDebugEn)(Input(Vec(CommitWidth, Valid(new RobPtr))))
+      Option.when(backendParams.basicDebugEn)(Input(Vec(RobCommitWidth, Valid(new RobPtr))))
     val diff_vl_rat      = Option.when(backendParams.basicDebugEn)(Output(Vec(VlLogicRegs, UInt(PhyRegIdxWidth.W))))
     val ratSnpt = Input(new SnapshotPort)
     // perf only
@@ -414,13 +414,17 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   isMove zip io.in.map(_.bits) foreach {
     case (move, in) => move := Mux(in.exceptionVec.orR, false.B, in.isMove)
   }
+  val isNtlHint = Wire(Vec(RenameWidth, Bool()))
+  isNtlHint zip io.in.map(_.bits) foreach {
+    case (hint, in) => hint := Mux(in.exceptionVec.orR, false.B, in.isNtlHint)
+  }
   val isSoftPrefetch = Wire(Vec(RenameWidth, Bool()))
   isSoftPrefetch zip io.in.map(_.bits) foreach {
     case (prefetch, in) => prefetch := Mux(in.exceptionVec.orR, false.B, in.isSoftPrefetch)
   }
-  // Move elimination and software prefetches do not produce a writeback.
+  // Move elimination, NTL hints, and software prefetches do not produce a writeback.
   // Keep them in the ROB without adding to the expected writeback counts.
-  val noWriteback = VecInit(isMove.zip(isSoftPrefetch).map { case (move, prefetch) => move || prefetch })
+  val noWriteback = VecInit((0 until RenameWidth).map(i => isMove(i) || isSoftPrefetch(i) || isNtlHint(i)))
   val noWritebackMask = Cat(noWriteback.reverse)
   val dropMask = noWritebackMask | Cat(fusionValidVec.reverse)
   val numWBIs2Mask = Cat(io.in.map(_.bits.numWB === 2.U).reverse)
@@ -815,7 +819,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   val genSnapshot = Cat(io.out.map(out => out.fire && out.bits.snapshot)).orR
   val lastCycleCreateSnpt = RegInit(false.B)
   lastCycleCreateSnpt := genSnapshot && !io.snptIsFull
-  val sameSnptDistance = (RobCommitWidth * 4).U
+  val sameSnptDistance = (RobCommitWidth * 8).U
   // notInSameSnpt: 1.robidxHead - snapLastEnq >= sameSnptDistance 2.no snap
   // robIdxHead already registers robIdxHeadNext. Register the other operand
   // alongside it so the distance check does not extend the compression path.

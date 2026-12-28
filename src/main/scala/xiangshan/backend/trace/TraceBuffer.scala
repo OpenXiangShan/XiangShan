@@ -13,7 +13,7 @@ class TraceBuffer(implicit val p: Parameters) extends Module
   val io = IO(new Bundle {
     val in = new Bundle{
       val fromEncoder = Input(new FromEncoder)
-      val fromRob     = Flipped(new TraceBundle(hasIaddr = false, CommitWidth, IretireWidthCompressed))
+      val fromRob     = Flipped(new TraceBundle(hasIaddr = false, RobCommitWidth, IretireWidthCompressed))
     }
     val out = new Bundle { // output groups to pcMem
       val blockCommit = Output(Bool())
@@ -22,7 +22,7 @@ class TraceBuffer(implicit val p: Parameters) extends Module
   })
 
   // buffer: compress info from robCommit
-  val traceEntries = Reg(Vec(CommitWidth, ValidIO(new TraceBlock(false, IretireWidthCompressed))))
+  val traceEntries = Reg(Vec(RobCommitWidth, ValidIO(new TraceBlock(false, IretireWidthCompressed))))
   val blockCommit = RegInit(false.B) // to rob
 
   /**
@@ -30,14 +30,14 @@ class TraceBuffer(implicit val p: Parameters) extends Module
    */
   val inValidVec = VecInit(io.in.fromRob.blocks.map(_.valid))
   val inTypeIsNotNoneVec = VecInit(io.in.fromRob.blocks.map(block => Itype.isNotNone(block.bits.tracePipe.itype)))
-  val needPcVec = Wire(Vec(CommitWidth, Bool()))
-  for(i <- 0 until CommitWidth) {
-    val rightHasValid = if(i == CommitWidth - 1) false.B  else (inValidVec.asUInt(CommitWidth-1, i+1).orR)
+  val needPcVec = Wire(Vec(RobCommitWidth, Bool()))
+  for(i <- 0 until RobCommitWidth) {
+    val rightHasValid = if(i == RobCommitWidth - 1) false.B  else (inValidVec.asUInt(RobCommitWidth-1, i+1).orR)
     needPcVec(i) := inValidVec(i) & (inTypeIsNotNoneVec(i) || !rightHasValid) & !blockCommit
   }
 
   val blocksUpdate = WireInit(io.in.fromRob.blocks)
-  for(i <- 1 until CommitWidth){
+  for(i <- 1 until RobCommitWidth){
     when(!needPcVec(i-1)){
       blocksUpdate(i).bits.tracePipe.iretire := blocksUpdate(i - 1).bits.tracePipe.iretire + io.in.fromRob.blocks(i).bits.tracePipe.iretire
       blocksUpdate(i).bits.ftqOffset.get := blocksUpdate(i - 1).bits.ftqOffset.get
@@ -48,8 +48,8 @@ class TraceBuffer(implicit val p: Parameters) extends Module
   /**
    * enq to traceEntries
    */
-  val countVec = VecInit((0 until CommitWidth).map(i => PopCount(needPcVec.asUInt(i, 0))))
-  val numNeedPc = countVec(CommitWidth-1)
+  val countVec = VecInit((0 until RobCommitWidth).map(i => PopCount(needPcVec.asUInt(i, 0))))
+  val numNeedPc = countVec(RobCommitWidth-1)
 
   val enqPtr = RegInit(TracePtr(false.B, 0.U))
   val deqPtr = RegInit(TracePtr(false.B, 0.U))
@@ -65,7 +65,7 @@ class TraceBuffer(implicit val p: Parameters) extends Module
   deqPtrNext := Mux(deqPtr + TraceGroupNum.U > enqPtrNext, enqPtrNext, deqPtr + TraceGroupNum.U)
 
   val traceIdxVec = VecInit(countVec.map(count => (enqPtr + count - 1.U).value))
-  for(i <- 0 until CommitWidth){
+  for(i <- 0 until RobCommitWidth){
     when(needPcVec(i)){
       traceEntries(traceIdxVec(i)) := blocksUpdate(i)
     }
@@ -97,7 +97,7 @@ class TracePtr(entries: Int) extends CircularQueuePtr[TracePtr](
   entries
 ) with HasCircularQueuePtrHelper {
 
-  def this()(implicit p: Parameters) = this(p(XSCoreParamsKey).CommitWidth)
+  def this()(implicit p: Parameters) = this(p(XSCoreParamsKey).RobCommitWidth)
 
 }
 

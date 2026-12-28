@@ -110,7 +110,9 @@ class SimpleDecodeChannel(instSeq: Seq[InstPattern], extensions: Seq[ExtBase])(i
   val imm = LookupTree(selImm.bits, ImmUnion.immSelMap.map {
     case (sel, enum) =>
       sel -> enum.minBitsFromInstr(in.rawInst).ensuring(_.getWidth == enum.len)
-  })
+  } ++ Option.when(instSeq.exists(_.isInstanceOf[CoreExtPattern]))(
+    DecodeSelImm.LUI32 -> in.rawInst(31, 7),
+  ))
 
   val needFs = result(NeedFsField)
   val privCause = result(PrivExceptionCauseField)

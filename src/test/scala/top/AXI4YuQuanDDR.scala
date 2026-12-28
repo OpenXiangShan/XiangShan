@@ -347,7 +347,8 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
   private val yuquanAddrBits = OpenMc.AXI_PARAM.AXI_ADDRW
   private val yuquanIdBits   = OpenMc.AXI_PARAM.AXI_IDW
   private val yuquanDataBits = OpenMc.AXI_PARAM.AXI_DATAW
-  private val yuquanMapBits  = 35 // Dual-channel MAP3 dual-rank covers 32 GiB (bits [34:0])
+  private val yuquanCapacity = BigInt(1) << 35 // Dual-channel, dual-rank MAP3 covers 32 GiB.
+  private val ramBase        = outer.address.map(_.base).min
 
   require(
     outer.beatBytes * 8 == yuquanDataBits,
@@ -405,9 +406,11 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
     dst:  ReadyValidIO[OpenMc.sim.YuQuanAxiAddrBits],
     name: String
   ): Unit = {
+    // The YuQuan DFI backend binds difftest RAM at offset zero.
+    val ramOffset = src.bits.addr - ramBase.U
     gateChannel(src, dst) { (s, d) =>
       d.id    := fitTo(s.id, yuquanIdBits)
-      d.addr  := fitTo(s.addr, yuquanAddrBits)
+      d.addr  := fitTo(ramOffset, yuquanAddrBits)
       d.len   := fitTo(s.len, 8)
       d.size  := fitTo(s.size, 3)
       d.burst := fitTo(s.burst, 2)
@@ -416,12 +419,10 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
     }
     when(src.fire) {
       assert(src.bits.burst === AXI4Parameters.BURST_INCR, s"YuQuan only supports AXI INCR bursts ($name)")
-      if (src.bits.addr.getWidth > yuquanMapBits) {
-        assert(
-          src.bits.addr(src.bits.addr.getWidth - 1, yuquanMapBits) === 0.U,
-          s"YuQuan $name address exceeds 32 GiB dual-channel MAP3 range"
-        )
-      }
+      assert(
+        src.bits.addr >= ramBase.U && ramOffset < yuquanCapacity.U,
+        p"YuQuan $name physical address 0x${Hexadecimal(src.bits.addr)} is outside the 32 GiB MAP3 RAM window"
+      )
     }
   }
 

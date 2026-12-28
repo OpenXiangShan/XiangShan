@@ -1,17 +1,112 @@
-core:
-  - "!.github/ISSUE_TEMPLATE/**"
-  - "!.github/CODEOWNERS"
-  - "!.github/filters.yaml"
-  - "!.github/labeler.yml"
-  - "!.github/dependabot.yml"
-  - "!.github/workflows/logrotate.yml"
-  - "!.github/workflows/nightly.yml"
-  - "!.github/workflows/perf-template.yml"
-  - "!.github/workflows/perf-trigger.yml"
-  - "!.github/workflows/weekly.yml"
-  - "!.github/workflows/pr-labeler.yml"
-  - "!.github/workflows/nightly_perf_diff.py"
-  - "!.gitignore"
-  - "!**/*.md"
-  - "!LICENSE"
-  - "!images/**"
+##### Shared file-lists
+# build definitions, all CI should be run if these changed
+build: &build
+  - ".github/filters.yaml"
+  - ".gitmodules"
+  - ".mill-version"
+  - "build.mill"
+  - "Makefile"
+  - "Makefile.test"
+  - "scripts/Makefile.docker"
+  - "scripts/Makefile.pdb"
+  - "src/main/scala/device/standalone/standalone_device.mk"
+
+# source files, almost all CI (e.g. except check_submodules) should be run
+sources: &sources
+  - *build
+  - "src/**"
+  - "macros/**"
+  - "rocket-chip"
+  - "difftest"
+  - "XSCache"
+  - "yunsuan"
+  - "utility"
+  - "ChiselAIA"
+  - "ChiselIOPMP"
+  - "YuQuan"
+  - "ready-to-run"
+
+# running scripts used in CI
+simulation: &simulation
+  - *sources
+  - "scripts/xiangshan.py"
+  - "scripts/requirements.txt"
+
+# docker
+docker: &docker
+  - *build
+  - "Dockerfile"
+  - ".dockerignore"
+
+##### Specific targets
+# emu-basics.yaml
+emu_basics:
+  - *simulation
+  - ".github/workflows/emu-basics.yml"
+
+# emu-performance.yaml
+emu_performance:
+  - *simulation
+  - ".github/workflows/emu-performance.yml"
+  - ".github/workflows/ckpt_select.py"
+
+# emu.yaml (except check-xxx)
+emu_misc: &emu_misc
+  - *simulation
+  - ".github/workflows/emu.yml"
+
+# emu.yaml - EMU - TraceRTL
+emu_misc_tracertl:
+  - *emu_misc
+  - "TraceRTL"
+
+# emu.yaml - Check Verilog
+check_verilog:
+  - *emu_misc
+  - ".github/workflows/check_verilog.py"
+  - ".github/workflows/check-usage.sh"
+
+# emu.yaml - Check Docker
+check_docker:
+  - *sources
+  - *docker
+  - ".github/workflows/emu.yml"
+
+# emu.yaml - Check Submodules
+check_submodules:
+  - ".github/filters.yaml"
+  - ".github/workflows/emu.yml"
+  - ".gitmodules"
+  - "rocket-chip"
+  - "difftest"
+  - "ready-to-run"
+  - "utility"
+  - "yunsuan"
+  - "XSCache"
+  - "ChiselAIA"
+
+# emu.yaml - Check Format
+check_format:
+  - *build
+  - "src/**/*.scala"
+  - "macros/**/*.scala"
+  - ".scalafmt.conf"
+  - ".github/workflows/emu.yml"
+
+# release.yaml - Build Docker
+release_docker:
+  - *docker
+  - ".github/workflows/release.yml"
+
+# release.yaml - Build XSPdb
+release_xspdb:
+  - *sources
+  - "scripts/xspdb/**"
+  - "scripts/pdb-run.py"
+  - "scripts/Makefile.pdb-package"
+  - ".github/workflows/release.yml"
+
+# release.yaml - Upload artifacts
+release_artifacts:
+  - *sources
+  - ".github/workflows/release.yml"

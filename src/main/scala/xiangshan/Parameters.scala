@@ -80,8 +80,7 @@ case class XSCoreParameters
   CacheLineSize: Int = 512,
   DecodeWidth: Int = 8,
   RenameWidth: Int = 8,
-  CommitWidth: Int = 8,
-  RobCommitWidth: Int = 8,
+  RobCommitWidth: Int = 4,
   RabCommitWidth: Int = 8,
   MaxUopSize: Int = 8,
   EnableRobCompression: Boolean = true,
@@ -100,6 +99,7 @@ case class XSCoreParameters
   Vl_IDX: Int = 0,
   NRPhyRegs: Int = 192,
   VirtualLoadQueueSize: Int = 120,
+  LqCommitWidth: Int = 8, // Maximum number of VirtualLoadQueue entries reclaimed in one cycle.
   LoadQueueRARSize: Int = 96,
   LoadQueueRAWSize: Int = 56, // NOTE: make sure that LoadQueueRAWSize is power of 2.
   RollbackGroupSize: Int = 8,
@@ -119,6 +119,7 @@ case class XSCoreParameters
   IssueQueueSize: Int = 20,
   IssueQueueCompEntrySize: Int = 12,
   EnableBackendV2Config: Boolean = false,
+  HasExtExec: Boolean = false,
   EnableDispatchIQBalanceOpt: Boolean = true,
   intPreg: PregParams = IntPregParams(
     numEntries = 224,
@@ -329,7 +330,7 @@ case class XSCoreParameters
     implicit val schdType: SchedulerType = IntScheduler()
     SchdBlockParams(Seq(
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU0", Seq(AluCfg, CsrCfg, FenceCfg, LinkCfg), Seq(IntWB(port = 0, 0)), Seq(Seq(IntRD(0, 0)), Seq(IntRD(1, 0))), true, 2),
+        ExeUnitParams("ALU0", Seq(AluCfg, CsrCfg, FenceCfg, LinkCfg) ++ Option.when(HasExtExec)(ExtProxyCfg), Seq(IntWB(port = 0, 0)), Seq(Seq(IntRD(0, 0)), Seq(IntRD(1, 0))), true, 2),
         ExeUnitParams("BJU0", Seq(BrhCfg, NJmpCfg), Seq(), Seq(Seq(IntRD(1, 1)), Seq(IntRD(7, 2))))
       ), numEntries = 18, numEnq = 2, numComp = 10),
       IssueBlockParams(Seq(
@@ -743,7 +744,6 @@ trait HasXSParameter {
   def backendParams: BackendParams = coreParams.backendParams
   def DecodeWidth = coreParams.DecodeWidth
   def RenameWidth = coreParams.RenameWidth
-  def CommitWidth = coreParams.CommitWidth
   def RobCommitWidth = coreParams.RobCommitWidth
   def RabCommitWidth = coreParams.RabCommitWidth
   def MaxUopSize = coreParams.MaxUopSize
@@ -795,6 +795,7 @@ trait HasXSParameter {
   def LSQLdEnqWidth = LSQEnqWidth min backendParams.numLoadDp
   def LSQStEnqWidth = LSQEnqWidth min backendParams.numStoreDp
   def VirtualLoadQueueSize = coreParams.VirtualLoadQueueSize
+  def LqCommitWidth = coreParams.LqCommitWidth
   def LoadQueueRARSize = coreParams.LoadQueueRARSize
   def LoadQueueRAWSize = coreParams.LoadQueueRAWSize
   def RollbackGroupSize = coreParams.RollbackGroupSize
@@ -944,7 +945,7 @@ trait HasXSParameter {
   def ItypeWidth             = coreParams.traceParams.ItypeWidth
   def IretireWidthEncoded    = ((2 + RenameWidth + 1) * RenameWidth / 2).U.getWidth // 2 + 3 + ... + (RenameWidth + 1)
   def IretireWidthCommited   = (RenameWidth * 2).U.getWidth
-  def IretireWidthCompressed = (RenameWidth * CommitWidth * 2).U.getWidth
+  def IretireWidthCompressed = (RenameWidth * RobCommitWidth * 2).U.getWidth
   def IlastsizeWidth         = coreParams.traceParams.IlastsizeWidth
 
   def wfiResume              = coreParams.wfiResume

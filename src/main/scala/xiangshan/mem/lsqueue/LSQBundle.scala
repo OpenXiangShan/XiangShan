@@ -55,6 +55,7 @@ class StoreQueueEnqIO(implicit p: Parameters) extends MemBlockBundle {
     val loadWaitStrict  = Bool()
     val ssid            = UInt(SSIDWidth.W)
     val storeSetHit     = Bool() // inst has been allocated an store set
+    val ntl             = Bool() // Currently only DCache NTL is supported. So only 1 bit is needed.
     // debug signal
     val pc              = Option.when(debugEn)(UInt(VAddrBits.W))
   }
@@ -95,6 +96,9 @@ class StaUopInfo(implicit p: Parameters) extends MemBlockBundle {
   // mdp
   val isFirstIssue    = Bool()
   val isRVC           = Bool()
+
+  // Currently only DCache NTL is supported. So only 1 bit is needed.
+  val ntl             = Bool()
 
   // debug info
   val pc              = Option.when(debugEn)(UInt(VAddrBits.W))
@@ -290,7 +294,7 @@ class ROBToVirtualStoreQueueIO(implicit p: Parameters) extends XSBundle {
 class ToLsqEnqCtrl(hasStore: Boolean, hasLoad: Boolean) (implicit p: Parameters) extends XSBundle {
 
   val sqDeq              = OptionWrapper(hasStore, ValidIO(UInt(log2Ceil(EnsbufferWidth + 1).W)))
-  val lqDeq              = OptionWrapper(hasLoad, ValidIO(UInt(log2Up(CommitWidth + 1).W)))
+  val lqDeq              = OptionWrapper(hasLoad, ValidIO(UInt(log2Up(LqCommitWidth + 1).W)))
   val lqRedirectPtr      = OptionWrapper(hasLoad, ValidIO(new LqPtr))
   val sqRedirectPtr      = OptionWrapper(hasStore, ValidIO(new SqPtr))
   val lqRecoverStall     = OptionWrapper(hasLoad, Bool())

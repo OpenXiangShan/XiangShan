@@ -19,7 +19,7 @@ package xiangshan.mem
 import chisel3._
 import chisel3.util._
 import device.reri.RERIErrorInfo
-import xscache.coupledL2.{L2ToL1PfCtrl, PrefetchCtrlFromCore, PrefetchRecv}
+import xscache.coupledL2.{L2PrefetchRecv, L2ToL1PfCtrl, PrefetchCtrlFromCore, PrefetchRecv}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts.{IntSinkNode, IntSinkPortSimple}
 import freechips.rocketchip.tile.HasFPUParameters
@@ -339,8 +339,12 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   )
 
   // NOTE: we currently only use one output port to L2 and L3 prefetch sender respectively
-  val l2_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
-    Some(BundleBridgeSource(() => new PrefetchRecv)) else None
+  // The L2 prefetch sideband is part of the general L1->L2 prefetch path: it
+  // exists whenever the L2 has a prefetch receiver (hardware prefetchers or an
+  // L1D that may source sbuffer hints), independently of the hint enable knob.
+  val l2_pf_sender_opt = if (coreParams.L2CacheParamsOpt.isDefined &&
+    (coreParams.prefetcher.nonEmpty || coreParams.dcacheParametersOpt.isDefined))
+    Some(BundleBridgeSource(() => new L2PrefetchRecv)) else None
   val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
   val frontendBridge = LazyModule(new FrontendBridge)
@@ -389,6 +393,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val l2_fdbk_pf_ctrl = Input(new L2ToL1PfCtrl)
     val l2PfqBusy = Input(Bool())
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
+    val extTlb = Vec(l2tlbParams.ptwWidth - 2, Flipped(new TlbPtwIO))
     val l2_pmp_resp = new PMPRespBundle
     val l2_flush_done = Input(Bool())
 
@@ -748,6 +753,9 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val dtlbRepeater  = PTWFilter(ldtlbParams.fenceDelay, ptwio, ptw.io.tlb(1), sfence, tlbcsr, l2tlbParams.dfilterSize, isITLB = false)
   val itlbRepeater3 = PTWRepeaterNB(passReady = false, itlbParams.fenceDelay, io.fetch_to_mem.itlb, ptw.io.tlb(0), sfence, tlbcsr)
+  val extTlbRepeaters = ptw.io.tlb.drop(2).zip(io.extTlb).map { case (ptwPort, extPort) =>
+    PTWRepeaterNB(passReady = false, itlbParams.fenceDelay, extPort, ptwPort, sfence, tlbcsr)
+  }
 
   lsq.io.debugTopDown.robHeadMissInDTlb := dtlbRepeater.io.rob_head_miss_in_tlb
 
@@ -808,16 +816,23 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     prefetcher.io.pmp_resp(i) := pmp_check(k).resp
   }
   l1_pf_req <> prefetcher.io.l1_pf_to_l1
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l2.addr_valid)
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l2.addr)
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l2.pf_source)
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l2.pf_en)
+  val l2ReadPrefetch = if (coreParams.prefetcher.nonEmpty) prefetcher.io.l1_pf_to_l2
+    else 0.U.asTypeOf(new L2PrefetchRecv)
+  outer.l2_pf_sender_opt.foreach { sender =>
+    val request = sbuffer.io.earlyHint.map { hint =>
+      val sideband = Module(new SbufferEarlyHintSideband)
+      sideband.io.hint <> hint
+      sideband.io.readPrefetch := l2ReadPrefetch
+      sideband.io.out
+    }.getOrElse(l2ReadPrefetch)
+    sender.out.head._1 := request
+  }
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l3.addr_valid)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l3.addr)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l3.pf_source)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l3.pf_en)
   XSPerfAccumulate("prefetch_fire_l1", l1_pf_req.fire)
-  XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
+  XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.isDefined.B && l2ReadPrefetch.addr_valid)
   XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
 
   /** prefetcher site in L2 */

@@ -73,6 +73,8 @@ class DecodeChannels(
   })
 
   val out = IO(Output(new Bundle {
+    // Per-MOP hints are bound before uop selection and buffering in DecodeStage.
+    val ntlHints = Vec(mopWidth, ValidIO(NtlType()))
     val uops = Vec(uopWidth, ValidIO(new Bundle {
       val info = new DecodeChannelOutput
       val ctrl = new MopCtrlBundle
@@ -124,6 +126,11 @@ class DecodeChannels(
   val vsetUopOuts: Seq[ValidIO[VsetDecoder.Out]] = vsetDecodeChannels.map(_.out)
   val simUopOuts: Seq[Seq[ValidIO[SimpleDecodeChannelOutputUop]]] = simpleDecodeChannels.map(_.out.uop)
   val psdUopOuts: Seq[ValidIO[PseudoDecodeChannel.Out]] = pseudoDecodeChannels.map(_.out)
+
+  for (i <- 0 until mopWidth) {
+    out.ntlHints(i) := psdUopOuts(i).bits.ntl
+    out.ntlHints(i).valid := psdUopOuts(i).valid && psdUopOuts(i).bits.ntl.valid
+  }
 
   val vecUopNumOHs: Seq[NumUopOH.Type] = vectorDecodeChannels.map(_.out.uopNumOH)
   val simpleUopNumOHs: Seq[NumUopOH.Type] = simpleDecodeChannels.map(_.out.uopNumOH)
@@ -667,6 +674,8 @@ class MopCtrlBundle(implicit p: Parameters) extends XSBundle {
   val vtype            = VType()
   val oldVType         = VType()
   val rawInst          = UInt(32.W)
+  val isNtlHint        = Bool()
+  val ntl              = Valid(NtlType())
   val tracertlInfo        = TracertlInfo()
   val debug            = Option.when(backendParams.debugEn)(new DecodeInUopDebug())
 }

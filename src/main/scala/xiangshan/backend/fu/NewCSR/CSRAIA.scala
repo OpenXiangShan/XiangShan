@@ -200,17 +200,17 @@ object SISelectField extends ISelectField(
 )
 
 class VSISelectBundle extends CSRBundle {
-  val ALL = VSISelectField(log2Up(0xFFF), 0, null).withReset(0.U)
+  val ALL = VSISelectField(log2Up(0xFFF) - 1, 0, null).withReset(0.U)
     .withDescription("Virtual supervisor interrupt selector for indirect AIA CSR accesses.")
 }
 
 class MISelectBundle extends CSRBundle {
-  val ALL = MISelectField(log2Up(0xFF), 0, null).withReset(0.U)
+  val ALL = MISelectField(log2Up(0xFF) - 1, 0, null).withReset(0.U)
     .withDescription("Machine interrupt selector for indirect AIA CSR accesses.")
 }
 
 class SISelectBundle extends CSRBundle {
-  val ALL = SISelectField(log2Up(0xFFF), 0, null).withReset(0.U)
+  val ALL = SISelectField(log2Up(0xFFF) - 1, 0, null).withReset(0.U)
     .withDescription("Supervisor interrupt selector for indirect AIA CSR accesses.")
 }
 

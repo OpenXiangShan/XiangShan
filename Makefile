@@ -46,6 +46,9 @@ TOP_V = $(RTL_DIR)/$(TOP).$(RTL_SUFFIX)
 SIM_TOP_V = $(RTL_DIR)/$(SIM_TOP).$(RTL_SUFFIX)
 JAR = $(BUILD_DIR)/xsgen.jar
 
+# Chisel Version: xiangshan (default if empty) or upstream
+CHISEL_VERSION ?=
+
 SCALA_FILE = $(shell find ./src/main/scala -name '*.scala')
 TEST_FILE = $(shell find ./src/test/scala -name '*.scala')
 
@@ -100,6 +103,29 @@ SIM_TOP_OUT = $(SIM_TOP_V)
 endif
 
 # JVM memory configurations
+# LOW_MEM=1: aggressive preset targeting hosts with <16 GiB RAM.
+#            8G for elaboration, 4G for mill etc..
+# LOW_MEM=2: moderate preset targeting hosts with <32 GiB RAM.
+#            12G for elaboration, 6G for mill etc..
+# NOTE: these options does not affect verilator/gsim compilation, it doesn't even have a noticeable effect on JVM performance.
+# More memory or swap space might be still necessary.
+LOW_MEM ?= 0
+ifeq ($(LOW_MEM),1)
+JVM_XMX ?= 8G
+LOW_MEM_JAVA_OPTIONS = -Xmx4g -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20
+else ifeq ($(LOW_MEM),2)
+JVM_XMX ?= 12G
+LOW_MEM_JAVA_OPTIONS = -Xmx6g -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=40
+else ifneq ($(strip $(filter-out 0,$(LOW_MEM))),)
+$(error Unsupported LOW_MEM '$(LOW_MEM)': use 0 (default), 1 (aggressive), or 2 (moderate))
+endif
+
+ifneq ($(filter 1 2,$(LOW_MEM)),)
+override JAVA_TOOL_OPTIONS := $(strip $(JAVA_TOOL_OPTIONS) $(LOW_MEM_JAVA_OPTIONS)) \
+                             -XX:+UseSerialGC -XX:NewRatio=4 -XX:-ShrinkHeapInSteps
+export JAVA_TOOL_OPTIONS
+endif
+
 JVM_XMX ?= 40G
 JVM_XSS ?= 256m
 
@@ -337,29 +363,29 @@ endif
 .DEFAULT_GOAL = verilog
 
 help:
-	$(MILL) -i xiangshan.runMain $(FPGATOP) --help
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) --help
 
 version:
-	$(MILL) -i xiangshan.runMain $(FPGATOP) --version
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) --version
 
 jar:
-	$(MILL) -i xiangshan.assembly
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].assembly'
 
 $(JAR): FORCE
-	$(MILL) -i xiangshan.test.assembly
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].test.assembly'
 	@mkdir -p $(@D); \
-	JAR_REF=$(shell $(MILL) -i show xiangshan.test.assembly 2> /dev/null); \
+	JAR_REF=$(shell $(MILL) -i show 'xiangshan[$(CHISEL_VERSION)].test.assembly' 2> /dev/null); \
 	[ ! -z $${JAR_REF} ] && echo $${JAR_REF} | sed 's/"//g' | awk -F: '{print $$4}' \
 		| xargs -I{} cp {} $@
 test-jar: $(call docker-deps,$(JAR))
 
 comp:
-	$(MILL) -i xiangshan.compile
-	$(MILL) -i xiangshan.test.compile
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].compile'
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].test.compile'
 
 $(TOP_V): $(SCALA_FILE)
 	mkdir -p $(@D) $(dir $(TIMELOG))
-	$(MILL_ENV) $(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.runMain $(FPGATOP) \
+	$(MILL_ENV) $(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
 		--num-cores $(NUM_CORES) $(TOPMAIN_ARGS)
 ifeq ($(CHISEL_TARGET),systemverilog)
@@ -607,7 +633,7 @@ $(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
-	$(MILL_ENV) $(TIME_CMD) mill -i $(MILL_BUILD_ARGS) xiangshan.test.runMain $(SIMTOP) \
+	$(MILL_ENV) $(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].test.runMain' $(SIMTOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
 		--num-cores $(NUM_CORES) $(SIM_ARGS) --full-stacktrace
 ifeq ($(CHISEL_TARGET),systemverilog)
@@ -653,7 +679,7 @@ bump:
 
 deps:
 	$(MILL) -i __.prepareOffline
-	$(MILL) -i xiangshan.resolveFirtoolDeps
+	$(MILL) -i 'xiangshan[$(CHISEL_VERSION)].resolveFirtoolDeps'
 
 bsp:
 	$(MILL) -i mill.bsp.BSP/install
@@ -662,10 +688,10 @@ idea:
 	$(MILL) -i mill.idea.GenIdea/idea
 
 check-format:
-	$(MILL) xiangshan.checkFormat
+	$(MILL) 'xiangshan[$(CHISEL_VERSION)].checkFormat'
 
 reformat:
-	$(MILL) xiangshan.reformat
+	$(MILL) 'xiangshan[$(CHISEL_VERSION)].reformat'
 
 # verilator and gsim simulation
 ifeq ($(WITH_MCSIM),1)

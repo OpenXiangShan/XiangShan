@@ -17,6 +17,11 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   val miselect = Module(new CSRModule("Miselect", new MISelectBundle) with HasISelectBundle {
     private val value = reg.ALL.asUInt
     inIMSICRange := Iselect.isInImsic(value)
+    when (this.w.wen && this.w.wdata <= MISelectField.maxValue.U) {
+      reg := this.w.wdata
+    }.otherwise {
+      reg := reg
+    }
   })
     .setAddr(CSRs.miselect)
 
@@ -53,6 +58,11 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   val siselect = Module(new CSRModule("Siselect", new SISelectBundle) with HasISelectBundle {
     private val value = reg.ALL.asUInt
     inIMSICRange := Iselect.isInImsic(value)
+    when (this.w.wen && this.w.wdata <= SISelectField.maxValue.U) {
+      reg := this.w.wdata
+    }.otherwise {
+      reg := reg
+    }
   })
     .setAddr(CSRs.siselect)
 
@@ -116,6 +126,11 @@ trait CSRIND { self: NewCSR with HypervisorLevel =>
   val vsiselect = Module(new CSRModule("VSiselect", new VSISelectBundle) with HasISelectBundle {
     private val value = reg.ALL.asUInt
     inIMSICRange := Iselect.isInImsic(value)
+    when (this.w.wen && this.w.wdata <= VSISelectField.maxValue.U) {
+      reg := this.w.wdata
+    }.otherwise {
+      reg := reg
+    }
   })
     .setAddr(CSRs.vsiselect)
 

@@ -4,7 +4,7 @@ import chisel3.util.BitPat
 import freechips.rocketchip.rocket.CustomInstructions.MNRET
 import xiangshan.backend.decode.isa.Instructions._
 import xiangshan.backend.decode.isa.PseudoInstructions.PAUSE
-import xiangshan.backend.vector.Decoder.InstPattern.{InstPattern, VecInstPattern}
+import xiangshan.backend.vector.Decoder.InstPattern.{CoreExtPattern, InstPattern, VecInstPattern}
 import xiangshan.backend.vector.Decoder.util.BoolDecodeField
 import xiangshan.macros.InstanceNameMacro.getVariableNameSeq
 
@@ -15,6 +15,7 @@ object CanRobCompressField extends BoolDecodeField[InstPattern] {
     inst match {
       // all vector instruction can not apply to rob compression
       case _: VecInstPattern => n
+      case _: CoreExtPattern => n
       case _ =>
         if (falseInsts.contains(inst.name))
           n
