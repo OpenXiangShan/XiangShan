@@ -27,11 +27,15 @@ import utils.SeqUtils.prefixOr
 import xiangshan.ValidUndirectioned
 import xiangshan.frontend.GuardedPc
 import xiangshan.frontend.PreDecodeInfo
+import xiangshan.frontend.ResidualPrediction
 import xiangshan.frontend.bpu.BranchAttribute
 
 class PredChecker(implicit p: Parameters) extends IfuModule {
   class PredCheckerIO extends IfuBundle {
     class PredCheckerReq(implicit p: Parameters) extends IfuBundle {
+      val residual      = Vec(FetchPorts, new ResidualPrediction)
+      val checkResidual = Bool()
+      val brPosMatch    = Vec(IBufferEnqueueWidth, Bool())
       val instrVec:      Vec[Instruction]   = Vec(IBufferEnqueueWidth, new Instruction)
       val jumpOffsetVec: Vec[GuardedPc]     = Vec(IBufferEnqueueWidth, GuardedPc())
       val pdInfoVec:     Vec[PreDecodeInfo] = Vec(IBufferEnqueueWidth, new PreDecodeInfo)
@@ -54,6 +58,7 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
     }
     val req:  Valid[PredCheckerReq] = Flipped(ValidIO(new PredCheckerReq))
     val resp: PredCheckerResp       = Output(new PredCheckerResp)
+    val residualTaken = Output(Vec(IBufferEnqueueWidth, Bool()))
   }
 
   val io: PredCheckerIO = IO(new PredCheckerIO)
@@ -92,9 +97,20 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
     instrValid(i) && pd.notCFI && isPredTaken(i)
   })
 
+  private val hints = instrVec.map(instr => io.req.bits.residual(instr.blockSel || instr.isCrossBlockInstr))
+  private val residualBr = VecInit(instrVec.indices.map { i =>
+    hints(i).brTakenPos.valid && io.req.bits.brPosMatch(i) && pdInfoVec(i).isBr &&
+      instrValid(i) && !isPredTaken(i) && !invalidTaken(i)
+  })
+  private val residualJalr = VecInit(instrVec.indices.map { i =>
+    hints(i).jalrTarget.valid && jalrFaultVec(i) && !invalidTaken(i)
+  })
+  private val useBr   = residualBr.map(_ && ifuParameters.EnableResidualBr.B)
+  private val useJalr = VecInit(residualJalr.map(_ && ifuParameters.EnableResidualJalr.B))
+
   private val remaskFault =
     VecInit((0 until IBufferEnqueueWidth).map(i =>
-      jalFaultVec(i) || jalrFaultVec(i) || retFaultVec(i) || invalidTaken(i) || notCfiTaken(i)
+      jalFaultVec(i) || jalrFaultVec(i) || retFaultVec(i) || invalidTaken(i) || notCfiTaken(i) || useBr(i)
     ))
   // Timing optimization: prefixOr is implemented as a parallel prefix tree (recursive bisection),
   // which retains all valid instruction entries before the first fault occurs (including the fault position itself).
@@ -112,18 +128,25 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
   ))
   io.resp.stage1Out.fixedInstrValid := fixedInstrValid
 
+  // Only the earliest surviving correction changes the prediction seen by the backend.
+  io.residualTaken := instrVec.indices.map(i => fixedInstrValid(i) && (useBr(i) || useJalr(i)))
+  private val brCandidates = residualBr.asUInt & fixedInstrValid.asUInt
+  private val jalrFaults = jalrFaultVec.asUInt & fixedInstrValid.asUInt
+  private val jalrCandidates = residualJalr.asUInt & jalrFaults
+  private val checkResidual = io.req.valid && io.req.bits.checkResidual
+  XSPerfAccumulate("residual_br_cond_match", Mux(checkResidual, PopCount(residualBr), 0.U))
+  XSPerfAccumulate("residual_br_candidate", checkResidual && brCandidates.orR)
+  XSPerfAccumulate("residual_jalr_fault", checkResidual && jalrFaults.orR)
+  XSPerfAccumulate("residual_jalr_candidate", checkResidual && jalrCandidates.orR)
+
   private val fixedTakenVec = VecInit(pdInfoVec.zipWithIndex.map { case (pd, i) =>
-    pd.brAttribute.isIndirect || pd.brAttribute.isDirect || (isPredTaken(i) && !pd.notCFI)
+    pd.brAttribute.isIndirect || pd.brAttribute.isDirect || (isPredTaken(i) && !pd.notCFI) || useBr(i)
   })
   io.resp.stage1Out.fixedTaken := fixedTakenVec
 
   private val mispredIdx = WireDefault(0.U.asTypeOf(ValidUndirectioned(UInt(log2Ceil(IBufferEnqueueWidth).W))))
-  private val stage1Fault = VecInit.tabulate(IBufferEnqueueWidth)(i =>
-    jalFaultVec(i) || jalrFaultVec(i) || retFaultVec(i) || notCfiTaken(i) || invalidTaken(i)
-  )
-  dontTouch(stage1Fault.asUInt)
-  mispredIdx.valid := ParallelOR(stage1Fault)
-  mispredIdx.bits  := ParallelPriorityEncoder(stage1Fault)
+  mispredIdx.valid := ParallelOR(remaskFault)
+  mispredIdx.bits  := ParallelPriorityEncoder(remaskFault)
 
   private val seqTargets = VecInit(pdInfoVec.zipWithIndex.map { case (pd, i) =>
     instrPcVec(i) + Mux(pd.isRVC || invalidTaken(i), 2.U, 4.U)
@@ -165,10 +188,15 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
   private val finalIsCrossBlockInstrNext = RegEnable(finalIsCrossBlockInstr, io.req.valid)
   private val wbValid                    = RegNext(io.req.valid, init = false.B)
 
+  private val useJalrNext = RegEnable(useJalr(mispredIdx.bits), io.req.valid)
+  private val jalrTargetNext = RegEnable(
+    io.req.bits.residual(finalBlockSel || finalIsCrossBlockInstr).jalrTarget.bits,
+    io.req.valid
+  )
   private val fixedTarget = Mux(
-    fixedIsJumpNext,
-    jumpTargetsNext(mispredIdxNext.bits),
-    seqTargetsNext(mispredIdxNext.bits)
+    useJalrNext,
+    jalrTargetNext,
+    Mux(fixedIsJumpNext, jumpTargetsNext(mispredIdxNext.bits), seqTargetsNext(mispredIdxNext.bits))
   )
 
   io.resp.stage2Out.checkerRedirect.valid          := mispredIdxNext.valid && wbValid
@@ -190,10 +218,12 @@ class PredChecker(implicit p: Parameters) extends IfuModule {
   private val jalrFaultVecNext = RegEnable(jalrFaultVec, io.req.valid)
   private val retFaultVecNext  = RegEnable(retFaultVec, io.req.valid)
   private val notCFITakenNext  = RegEnable(notCfiTaken, io.req.valid)
+  private val residualBrNext   = RegEnable(VecInit(useBr)(mispredIdx.bits), io.req.valid)
 
   private val faultType = MuxCase(
     PreDecodeFaultType.NoFault,
     Seq(
+      residualBrNext                       -> PreDecodeFaultType.ResidualBr,
       jalFaultVecNext(mispredIdxNext.bits)  -> PreDecodeFaultType.JalFault,
       jalrFaultVecNext(mispredIdxNext.bits) -> PreDecodeFaultType.JalrFault,
       retFaultVecNext(mispredIdxNext.bits)  -> PreDecodeFaultType.RetFault,

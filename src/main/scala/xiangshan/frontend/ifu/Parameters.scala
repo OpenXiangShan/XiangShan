@@ -19,7 +19,9 @@ import chisel3.util._
 import xiangshan.frontend.HasFrontendParameters
 
 case class IfuParameters(
-    PcCutPoint: Option[Int] = None // default cut at lower VAddrBits/4
+    PcCutPoint:         Option[Int] = None, // default cut at lower VAddrBits/4
+    EnableResidualBr:   Boolean = true,
+    EnableResidualJalr: Boolean = true
 ) {}
 
 trait HasIfuParameters extends HasFrontendParameters {

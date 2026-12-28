@@ -18,6 +18,7 @@ package xiangshan.frontend.ifu
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
+import utility.DataHoldBypass
 import utility.HasCircularQueuePtrHelper
 import utility.HasPerfEvents
 import utility.InstSeqNum
@@ -45,12 +46,14 @@ import xiangshan.frontend.PreDecodeInfo
 import xiangshan.frontend.TopdownOverrideBundle
 import xiangshan.frontend.TopDownPipeline
 import xiangshan.frontend.bpu.BranchAttribute
+import xiangshan.frontend.bpu.HalfAlignHelper
 import xiangshan.frontend.ibuffer.IBufPtr
 import xiangshan.tracertl.TraceAlignedFetch
 import xiangshan.tracertl.TraceRTL
 import xiangshan.tracertl.TraceRTLChoose
 
 class Ifu(implicit p: Parameters) extends IfuModule
+    with HalfAlignHelper
     with PreDecodeHelper
     with IfuHelper
     with HasCircularQueuePtrHelper
@@ -681,6 +684,7 @@ class Ifu(implicit p: Parameters) extends IfuModule
   uncacheFlushWb.valid :=
     s2_valid && io.toIBuffer.ready && s2_useUncacheFetch && !backendRedirect && (s2_uncacheCanGo || uncacheNeedResend)
   uncacheFlushWb.bits.canTrain  := false.B
+  uncacheFlushWb.bits.residual  := false.B
   uncacheFlushWb.bits.ftqIdx    := s2_fetchBlock(0).ftqIdx
   uncacheFlushWb.bits.pc        := s2_fetchBlock(0).startVAddr.toUInt
   uncacheFlushWb.bits.taken     := false.B
@@ -739,7 +743,27 @@ class Ifu(implicit p: Parameters) extends IfuModule
    * - redirect if found fault prediction
    * - redirect if false hit last half(last PC is not start + 32 Bytes, but in the middle of an notCFI RVI instruction)
    * ***************************************************************************** */
-  private val wbEnable          = RegNext(s1_fire && !s1_flush) && !s2_useUncacheFetch && !s2_flush
+  private val wbEnable = RegNext(s1_fire && !s1_flush) && !s2_useUncacheFetch && !s2_flush
+  // Use pre-check exceptions: the post-check exception mask depends on the corrected instruction range.
+  private val fetchFault = s2_fetchBlock.zip(s2_icacheMeta).map { case (block, meta) =>
+    block.valid && meta.exception.hasException
+  }.reduce(_ || _) || (s2_alignedInstrValid & s2_rvcIll.asUInt).orR
+  private val checkResidual = wbEnable && s2_valid && !env.TraceRTLMode.B && !fetchFault
+  toFtq.residualReq.zip(s2_fetchBlock).foreach { case (req, block) =>
+    req.valid := checkResidual && block.valid
+    req.bits  := block.ftqIdx
+  }
+  // Query once on S2 entry, then keep the same prediction until the packet leaves S2.
+  private val s2_residual = DataHoldBypass(fromFtq.residual, wbEnable)
+  checkerIn.bits.residual      := s2_residual
+  checkerIn.bits.checkResidual := checkResidual
+  checkerIn.bits.brPosMatch := s2_alignedInstrVec.zipWithIndex.map { case (instr, i) =>
+    // Cross-block instructions belong to the block containing their last halfword.
+    val block = select(i)
+    val (pos, overflow) = getAlignedPosition(s2_fetchBlock(block).startVAddr, instr.endOffset)
+    !overflow && pos === s2_residual(block).brTakenPos.bits
+  }
+  private val wbResidual = RegEnable(predChecker.io.residualTaken.asUInt.orR, wbEnable)
   private val wbValid           = RegNext(wbEnable, init = false.B)
   private val wbFirstValid      = RegEnable(s2_firstValid, wbEnable)
   private val wbSecondValid     = RegEnable(s2_secondValid, wbEnable)
@@ -762,7 +786,8 @@ class Ifu(implicit p: Parameters) extends IfuModule
     val canTrain = attribute.isDirect || attribute.isReturn ||
       checkerRedirect.bits.invalidTaken || checkerRedirect.bits.notCfiTaken
     b.valid          := wbValid && checkerRedirect.valid
-    b.bits.canTrain  := canTrain
+    b.bits.residual  := wbResidual
+    b.bits.canTrain  := canTrain && !wbResidual
     b.bits.ftqIdx    := Mux(select, ftqIdx(1), ftqIdx(0))
     b.bits.pc        := Mux(select, startAddr(1), startAddr(0))
     b.bits.taken     := checkerRedirect.bits.taken

@@ -42,7 +42,7 @@ import xiangshan.frontend.icache.MainPipeToIfuReq
  * *** */
 
 /* ***** PreDecode ***** */
-object PreDecodeFaultType extends EnumUInt(7) {
+object PreDecodeFaultType extends EnumUInt(8) {
   def NoFault:      UInt = 0.U(width.W)
   def JalFault:     UInt = 1.U(width.W) // not CFI taken or invalid instruction taken
   def RetFault:     UInt = 2.U(width.W) // not CFI taken or invalid instruction taken
@@ -50,6 +50,7 @@ object PreDecodeFaultType extends EnumUInt(7) {
   def NotCfiFault:  UInt = 4.U(width.W) // not CFI taken or invalid instruction taken
   def InvalidTaken: UInt = 5.U(width.W)
   def JalrFault:    UInt = 6.U(width.W)
+  def ResidualBr:   UInt = 7.U(width.W)
 }
 
 /* ***** Ifu last half ***** */

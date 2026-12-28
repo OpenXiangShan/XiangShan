@@ -45,6 +45,7 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     val trainReadPtr    = Input(new FtqPtr)
     val trainMeta       = Output(new BpuPerfMeta)
     val redirectMeta    = Output(new BpuPerfMeta)
+    val commitMeta      = Output(new PerfMeta)
   })
 
   // Next-state calculation within one cycle: registers -> prediction -> redirect -> resolve merge -> writeback.
@@ -186,6 +187,7 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
   io.trainMeta    := entries(io.trainReadPtr.value).bpuPerf
   io.redirectMeta := entries(io.backendRedirect.bits.ftqIdx.value).bpuPerf
   protected val commitPerfMeta = entries(io.commit.bits.value)
+  io.commitMeta := commitPerfMeta
 
   // Commit-time statistics, should be correct-path only.
   XSPerfSeqAccumulate(

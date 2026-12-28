@@ -126,13 +126,20 @@ class InstrUncacheToIfuIO(implicit p: Parameters) extends FrontendBundle {
   val resp: DecoupledIO[InstrUncacheResp] = Decoupled(new InstrUncacheResp)
 }
 
+class ResidualPrediction(implicit p: Parameters) extends FrontendBundle {
+  val brTakenPos = Valid(UInt(CfiPositionWidth.W))
+  val jalrTarget = Valid(GuardedPc())
+}
+
 class FtqToIfuIO(implicit p: Parameters) extends FrontendBundle {
+  val residual = Vec(FetchPorts, new ResidualPrediction)
   val redirect:     Valid[Redirect] = Valid(new Redirect)
   val flushFromBpu: BpuFlushInfo    = new BpuFlushInfo
 }
 
 class FrontendRedirect(implicit p: Parameters) extends FrontendBundle {
   val ftqIdx: FtqPtr = new FtqPtr
+  val residual = Bool()
   //
   val canTrain:  Bool = Bool()
   val pc:        UInt = UInt(GuardedVAddrBits.W)
@@ -146,6 +153,7 @@ class FrontendRedirect(implicit p: Parameters) extends FrontendBundle {
 }
 
 class IfuToFtqIO(implicit p: Parameters) extends FrontendBundle {
+  val residualReq = Vec(FetchPorts, Valid(new FtqPtr))
   val wbRedirect: Valid[FrontendRedirect] = Valid(new FrontendRedirect)
 }
 

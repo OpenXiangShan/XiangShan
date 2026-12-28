@@ -43,6 +43,16 @@ class FtqEntry(implicit p: Parameters) extends FtqBundle {
   val endPosition: UInt      = UInt(CfiPositionWidth.W)
 }
 
+// Indexed by FTQ slot. The wrap flag and position identify the corrected branch within the live block.
+class ResidualCorrection(implicit p: Parameters) extends FtqBundle {
+  val flag     = Bool()
+  val position = UInt(CfiPositionWidth.W)
+  val isBr     = Bool()
+
+  def matches(branch: BranchInfo): Bool =
+    position === branch.cfiPosition && Mux(isBr, branch.attribute.isConditional, branch.attribute.needIttage)
+}
+
 class MetaEntry(implicit p: Parameters) extends FtqBundle {
   val meta        = new BpuMeta
   val paddingBits = if (meta.getWidth % 4 != 0) Some(UInt((4 - meta.getWidth % 4).W)) else None
