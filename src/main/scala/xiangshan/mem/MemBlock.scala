@@ -47,7 +47,7 @@ import xiangshan.backend.vector.VecIssueQueue
 import xiangshan.cache._
 import xiangshan.cache.mmu._
 import xiangshan.frontend.instruncache.HasInstrUncacheConst
-import xiangshan.mem.prefetch.{PrefetcherWrapper, TLBPlace}
+import xiangshan.mem.prefetch.{PrefetcherWrapper, SoftwarePrefetcher, TLBPlace}
 import xiangshan.tracertl.TraceRTLChoose
 
 trait HasMemBlockParameters extends HasXSParameter {
@@ -831,7 +831,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l3.addr)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l3.pf_source)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l3.pf_en)
-  XSPerfAccumulate("prefetch_fire_l1", prefetcher.io.l1_pf_to_l1.fire)
+  XSPerfAccumulate("prefetch_fire_l1", l1_pf_req.fire && !l1_pf_req.bits.is_software)
   XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.isDefined.B && l2ReadPrefetch.addr_valid)
   XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
 
@@ -846,56 +846,22 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     swPfBase + SignExt(swPfOffset, XLEN),
     SignExt(PriorityMux(swPfValid, issueLda.map(_.bits.toDynInst().tracertlInfo.get.memoryAddrVA)), XLEN)
   )
-  val swPfFlush = redirect.valid || tlbcsr.isMmuFlush(sfence) || lsq.io.specialMode
-  val swPfQueue = Module(new Queue(new TlbReq, 2, hasFlush = true))
-  swPfQueue.io.flush.get := swPfFlush
-  val swPfEnq = swPfQueue.io.enq
-  swPfEnq.valid := swPfValid.reduce(_ || _) && !swPfFlush
-  swPfEnq.bits := 0.U.asTypeOf(new TlbReq)
-  swPfEnq.bits.vaddr := swPfAddr(VAddrBits - 1, 0)
-  swPfEnq.bits.fullva := swPfAddr
-  swPfEnq.bits.checkfullva := true.B
-  swPfEnq.bits.fromHwPrefetch := true.B
-  val swPfWrite = PriorityMux(swPfValid, issueLda.map(_.bits.fuOpType === LSUOpType.prefetch_w))
-  swPfEnq.bits.cmd := Mux(swPfWrite, TlbCmd.write, TlbCmd.read)
+  val swPf = prefetcher.io.software
+  swPf.flush := redirect.valid || tlbcsr.isMmuFlush(sfence) || lsq.io.specialMode
+  swPf.req.valid := swPfValid.reduce(_ || _)
+  swPf.req.bits.addr := swPfAddr
+  swPf.req.bits.write := PriorityMux(swPfValid, issueLda.map(_.bits.fuOpType === LSUOpType.prefetch_w))
 
-  val pfTlb = dtlb_reqs(L2toL1DTLBPortIndex)
-  val pfPmp = pmp_check(L2toL1DTLBPortIndex).resp
-  val swPfReq = swPfQueue.io.deq
-  val useSwPf = !io.l2_tlb_req.req.valid && swPfReq.valid && !swPfFlush
-  pfTlb.req.valid := io.l2_tlb_req.req.valid || useSwPf
-  pfTlb.req.bits := Mux(useSwPf, swPfReq.bits, io.l2_tlb_req.req.bits)
-  swPfReq.ready := useSwPf && pfTlb.req.ready
-  io.l2_tlb_req.req.ready := pfTlb.req.ready
-  pfTlb.resp.ready := true.B
-  val swPfS1 = RegNext(swPfReq.fire, false.B)
-  val swPfWriteS1 = RegEnable(swPfReq.bits.cmd === TlbCmd.write, swPfReq.fire)
-  pfTlb.req_kill := Mux(swPfS1, swPfFlush, io.l2_tlb_req.req_kill)
-  io.l2_tlb_req.resp.valid := pfTlb.resp.valid && !swPfS1
-  io.l2_tlb_req.resp.bits := pfTlb.resp.bits
-  io.l2_pmp_resp := pfPmp
-
-  val pfResp = pfTlb.resp.bits
-  val pfExcp = pfResp.excp.head
-  val swPfFault = Mux(swPfWriteS1,
-    pfExcp.pf.st || pfExcp.gpf.st || pfExcp.af.st,
-    pfExcp.pf.ld || pfExcp.gpf.ld || pfExcp.af.ld)
-  val swPfHit = swPfS1 && pfTlb.resp.valid && !pfResp.miss && !swPfFault &&
-    !Pbmt.isUncache(pfResp.pbmt.head) && !swPfFlush
-  val swPfS2 = RegNext(swPfHit, false.B)
-  val swPfWriteS2 = RegEnable(swPfWriteS1, swPfHit)
-  val l1PfArb = Module(new Arbiter(new L1PrefetchReq, 2))
-  l1PfArb.io.in(0) <> prefetcher.io.l1_pf_to_l1
-  val swPfOut = l1PfArb.io.in(1)
-  swPfOut.valid := swPfS2 && !swPfFlush && !pfPmp.mmio && !Mux(swPfWriteS2, pfPmp.st, pfPmp.ld)
-  swPfOut.bits.paddr := RegEnable(pfResp.paddr.head, swPfHit)
-  swPfOut.bits.vaddr := RegEnable(pfResp.fullva(VAddrBits - 1, 0), swPfHit)
-  swPfOut.bits.confidence := 1.U
-  swPfOut.bits.is_store := swPfWriteS2
-  swPfOut.bits.is_software := true.B
-  swPfOut.bits.pf_source.value := L1_HW_PREFETCH_NULL
-  l1_pf_req <> l1PfArb.io.out
-  XSPerfAccumulate("sw_prefetch_fire_l1", swPfOut.fire)
+  val l2Tlb = dtlb_reqs(L2toL1DTLBPortIndex)
+  prefetcher.io.fallbackTlb match {
+    case Some(swTlb) =>
+      SoftwarePrefetcher.shareTlb(io.l2_tlb_req, swTlb, l2Tlb)
+      prefetcher.io.fallbackPmp.get := pmp_check(L2toL1DTLBPortIndex).resp
+    case None => l2Tlb <> io.l2_tlb_req
+  }
+  io.l2_pmp_resp := pmp_check(L2toL1DTLBPortIndex).resp
+  l1_pf_req <> prefetcher.io.l1_pf_to_l1
+  XSPerfAccumulate("sw_prefetch_fire_l1", l1_pf_req.fire && l1_pf_req.bits.is_software)
 
   l1_pf_req.ready := dcache.io.prefetch_req.ready && !lsq.io.specialMode
   newLoadUnits.zipWithIndex.foreach { case(u, i) => {

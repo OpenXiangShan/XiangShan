@@ -79,6 +79,7 @@ class TrainSourceIO(implicit p: Parameters) extends PrefetchBundle {
 }
 
 class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
+  val HasStreamStride = prefetcherSeq.exists(_.isInstanceOf[StreamStrideParams])
   println(s"PrefetcherWrapper:")
   prefetcherSeq.zipWithIndex.foreach { case (pf, idx) =>
     println(f"  Prefetcher #$idx%-2d => ${pf.name}")
@@ -91,6 +92,9 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     // replenish information
     val fromDCache = Flipped(new DCacheToPrefetchIO)
     val fromOOO = Flipped(new OOOToPrefetchIO)
+    val software = Input(new SoftwarePrefetchInput)
+    val fallbackTlb = Option.when(!HasStreamStride)(new TlbRequestIO(nRespDups = 2))
+    val fallbackPmp = Option.when(!HasStreamStride)(Flipped(new PMPRespBundle))
     // train
     val trainSource = Flipped(new TrainSourceIO)
     // tlb
@@ -154,7 +158,6 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
     */
   val HasSMS = prefetcherSeq.exists(_.isInstanceOf[SMSParams])
   val IdxSMS = prefetcherSeq.indexWhere(_.isInstanceOf[SMSParams])
-  val HasStreamStride = prefetcherSeq.exists(_.isInstanceOf[StreamStrideParams])
   val IdxStreamStride = prefetcherSeq.indexWhere(_.isInstanceOf[StreamStrideParams])
   val HasBerti = prefetcherSeq.exists(_.isInstanceOf[BertiParams])
   val IdxBerti = prefetcherSeq.indexWhere(_.isInstanceOf[BertiParams])
@@ -218,6 +221,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
 
   val streamStrideOpt: Option[L1Prefetcher] = if(HasStreamStride) Some(Module(new L1Prefetcher())) else None
   streamStrideOpt.foreach(pf => {
+    pf.software := io.software
     val enableL1StreamPrefetcher = Constantin.createRecord(s"pf_enableL1StreamPrefetcher$hartId", initValue = true)
     val enableL1StridePrefetcher = Constantin.createRecord(s"pf_enableL1StridePrefetcher$hartId", initValue = true)
     // constantinCtrl && master switch csrCtrl && single switch csrCtrl
@@ -313,7 +317,19 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
    * load prefetch to l1 Dcache
    * stride
    */
-  io.l1_pf_to_l1 <> Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
+  val hardwareReq = Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
+  val softwareReq = streamStrideOpt.map(_.softwareReq).getOrElse {
+    // Without StreamStride, use the existing L2 prefetch translation port.
+    val pf = Module(new SoftwarePrefetcher)
+    pf.io.in := io.software
+    pf.io.tlb <> io.fallbackTlb.get
+    pf.io.pmp := io.fallbackPmp.get
+    pf.io.out
+  }
+  val l1Arb = Module(new Arbiter(new L1PrefetchReq, 2))
+  l1Arb.io.in(0) <> hardwareReq
+  l1Arb.io.in(1) <> softwareReq
+  io.l1_pf_to_l1 <> l1Arb.io.out
 
   /** load/store prefetch to l2 cache
    *  stride, sms

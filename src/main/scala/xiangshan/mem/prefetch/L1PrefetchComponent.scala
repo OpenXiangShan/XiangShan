@@ -993,6 +993,8 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
 }
 
 class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamPrefetchHelper with HasStridePrefetchHelper {
+  val software = IO(Input(new SoftwarePrefetchInput))
+  val softwareReq = IO(Decoupled(new L1PrefetchReq))
   val pf_ctrl = IO(Input(Vec(L1PrefetcherNum, new PrefetchControlBundle)))
   val stride_train = IO(Flipped(Vec(backendParams.LduCnt + backendParams.HyuCnt, ValidIO(new TrainReqBundle()))))
   val l2PfqBusy = IO(Input(Bool()))
@@ -1072,7 +1074,12 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   io.l1_req.bits := pf_queue_filter.io.l1_req.bits
 
   pf_queue_filter.io.l1_req.ready := io.l1_req.ready
-  pf_queue_filter.io.tlb_req <> io.tlb_req
+  val softwarePrefetcher = Module(new SoftwarePrefetcher)
+  softwarePrefetcher.io.in := software
+  softwarePrefetcher.io.pmp := io.pmp_resp
+  softwareReq <> softwarePrefetcher.io.out
+
+  SoftwarePrefetcher.shareTlb(pf_queue_filter.io.tlb_req, softwarePrefetcher.io.tlb, io.tlb_req)
   pf_queue_filter.io.pmp_resp := io.pmp_resp
   pf_queue_filter.io.enable := io.enable
 
