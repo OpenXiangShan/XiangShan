@@ -156,6 +156,97 @@ from tests.py.icache.directed_dut import support
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _framework_methods(tree: ast.AST) -> set[str]:
+    nodes = list(ast.walk(tree))
+    methods = {
+        node.func.attr
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "case"
+    }
+    # Shared helpers may delegate to framework methods on the same case.
+    helper_methods = {"pfen_wait": "wait_until"}
+    imported_helpers = {
+        alias.asname or alias.name: helper_methods[alias.name]
+        for node in nodes
+        if isinstance(node, ast.ImportFrom)
+        and node.level == 0
+        and node.module == "tests.py.icache.directed_dut.support"
+        for alias in node.names
+        if alias.name in helper_methods
+    }
+    methods.update(
+        imported_helpers[node.func.id]
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in imported_helpers
+        and node.args
+        and isinstance(node.args[0], ast.Name)
+        and node.args[0].id == "case"
+    )
+    return methods
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        pytest.param("case.wait_until(samples, predicate)", True, id="direct"),
+        pytest.param(
+            "from tests.py.icache.directed_dut.support import pfen_wait\n"
+            "pfen_wait(case, samples, predicate, 'event')",
+            True,
+            id="shared-helper",
+        ),
+        pytest.param(
+            "from tests.py.icache.directed_dut.support import pfen_wait as wait\n"
+            "wait(case, samples, predicate, 'event')",
+            True,
+            id="aliased-helper",
+        ),
+        pytest.param("case.capture(sampler)", False, id="missing-wait"),
+        pytest.param(
+            "from tests.py.icache.directed_dut.support import pfen_wait",
+            False,
+            id="unused-import",
+        ),
+        pytest.param(
+            "from other_module import pfen_wait\n"
+            "pfen_wait(case, samples, predicate, 'event')",
+            False,
+            id="unrelated-helper",
+        ),
+        pytest.param(
+            "from tests.py.icache.directed_dut.support import pfen_wait\n"
+            "pfen_wait(other_case, samples, predicate, 'event')",
+            False,
+            id="different-case",
+        ),
+    ],
+)
+def test_framework_methods_recognize_wait_calls(source: str, expected: bool) -> None:
+    assert ("wait_until" in _framework_methods(ast.parse(source))) == expected
+
+
+def test_pfen_wait_delegates_to_framework_wait_until(monkeypatch) -> None:
+    case = DirectedDutCase(_CaseEnv())
+    original_wait = case.wait_until
+    calls = []
+
+    def wait_until(samples, predicate, *, max_cycles, label):
+        calls.append((max_cycles, label))
+        original_wait(samples, predicate, max_cycles=max_cycles, label=label)
+
+    monkeypatch.setattr(case, "wait_until", wait_until)
+
+    with case.capture(lambda cycle, _env: cycle) as samples:
+        assert support.pfen_wait(case, samples, lambda sample: sample == 2, "matching cycle", max_cycles=3) == 2
+        assert samples == [0, 1, 2]
+    assert calls == [(3, "matching cycle")]
+
+
 def test_directed_dut_modules_use_the_shared_case_framework() -> None:
     directed_dut_dir = Path(__file__).resolve().parents[1] / "directed_dut"
     test_modules = sorted(directed_dut_dir.glob("test_*.py"))
@@ -175,14 +266,7 @@ def test_directed_dut_modules_use_the_shared_case_framework() -> None:
             and node.func.id == "DirectedDutCase"
             for node in ast.walk(tree)
         )
-        framework_methods = {
-            node.func.attr
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "case"
-        }
+        framework_methods = _framework_methods(tree)
         required_methods = {"initialize", "capture", "wait_until", "assert_clean"}
         assert imports_framework and constructs_framework and required_methods <= framework_methods, {
             "test_module": str(path),
