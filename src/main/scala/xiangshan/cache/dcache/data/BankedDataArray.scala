@@ -766,18 +766,41 @@ class BankedDataArray(implicit p: Parameters) extends AbstractBankedDataArray {
       }
     }
 
-    // Keep the same reduction order, carrying only a one-hot winner per subtree.
-    // Port indices are elaboration-time constants, so no LQ pointer is muxed.
-    type Candidates = Seq[(Int, Bool)]
-    def advance(ports: Candidates, opponents: Candidates): Candidates = ports.map { case (i, active) =>
-      val beaten = opponents.map { case (j, valid) => valid && hasPriority(j)(i) }.reduce(_ || _)
-      i -> (active && !beaten)
+    if (LoadPipelineWidth == 3) {
+      // Precompute the three-way winner in parallel with conflict detection.
+      // Preserve the original tournament order: port 0 faces the winner of 1 and 2.
+      val winnerIfAll = Seq(
+        Mux(hasPriority(2)(1), hasPriority(0)(2), hasPriority(0)(1)),
+        hasPriority(1)(2) && hasPriority(1)(0),
+        hasPriority(2)(1) && hasPriority(2)(0)
+      )
+
+      // A conflicting pair competes head-to-head unless the third port also
+      // contends. Only direct conflicts with the winner need to replay.
+      val losers = Seq.tabulate(3) { i =>
+        val j = (i + 1) % 3
+        val k = (i + 2) % 3
+        (rr_bank_conflict(i)(j) && Mux(conflicts(k), winnerIfAll(j), hasPriority(j)(i))) ||
+          (rr_bank_conflict(i)(k) && Mux(conflicts(j), winnerIfAll(k), hasPriority(k)(i)))
+      }
+      for (i <- losers.indices; j <- 0 until i) {
+        assert(!rr_bank_conflict(i)(j) || losers(i) || losers(j))
+      }
+      losers
+    } else {
+      // Keep the same reduction order, carrying only a one-hot winner per subtree.
+      // Port indices are elaboration-time constants, so no LQ pointer is muxed.
+      type Candidates = Seq[(Int, Bool)]
+      def advance(ports: Candidates, opponents: Candidates): Candidates = ports.map { case (i, active) =>
+        val beaten = opponents.map { case (j, valid) => valid && hasPriority(j)(i) }.reduce(_ || _)
+        i -> (active && !beaten)
+      }
+      val winners = ParallelOperation[Candidates](
+        conflicts.indices.map(i => Seq(i -> conflicts(i))),
+        (left, right) => advance(left, right) ++ advance(right, left)
+      )
+      winners.map { case (i, won) => conflicts(i) && !won }
     }
-    val winners = ParallelOperation[Candidates](
-      conflicts.indices.map(i => Seq(i -> conflicts(i))),
-      (left, right) => advance(left, right) ++ advance(right, left)
-    )
-    winners.map { case (i, won) => conflicts(i) && !won }
   }
 
   val load_req_with_bank_conflict = rr_bank_conflict.map(_.reduce(_ || _))
