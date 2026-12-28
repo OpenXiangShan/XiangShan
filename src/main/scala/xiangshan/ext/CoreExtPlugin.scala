@@ -17,12 +17,14 @@
 package xiangshan.ext
 
 import chisel3._
-import chisel3.util.{DecoupledIO, ValidIO}
+import chisel3.util.{DecoupledIO, RegEnable, ValidIO}
 import org.chipsalliance.cde.config.{Config, Field, Parameters}
 import xiangshan.{FuOpType, Redirect, TlbCsrBundle, XSBundle, XSCoreBase, XSCoreImp, XSTile, XSTileKey}
 import xiangshan.backend.decode.isa.Extensions.CustomExt
 import xiangshan.backend.rob.RobPtr
 import xiangshan.cache.mmu.TlbPtwIO
+import xiangshan.mem.MemExceptionInfo
+import xiangshan.ExceptionNO._
 
 /** Request from in-core ExtProxyFu to core-level extension decoupled unit */
 class ExtExecReq(implicit p: Parameters) extends XSBundle {
@@ -34,17 +36,40 @@ class ExtExecReq(implicit p: Parameters) extends XSBundle {
   val seqId    = UInt(2.W)
 }
 
-/** Response from core-level extension decoupled unit to in-core ExtProxyFu */
+/** Report at most one exception per response. For a memory fault, isStore selects the cause
+ * and faultVAddr is the XLEN-wide trap value, already extended by the plugin. For a guest
+ * page fault, supply the unshifted GPA (CSR shifts by two) and indicate an implicit VS
+ * non-leaf PTE access. Address fields are ignored on successful responses.
+ */
 class ExtExecResp(implicit p: Parameters) extends XSBundle {
-  val rdData       = UInt(XLEN.W)
-  val seqId        = UInt(2.W)
-  val illegalInstr = Bool()
-  val virtualInstr = Bool()
-  val accessFault  = Bool()
+  val rdData                 = UInt(XLEN.W)
+  val seqId                  = UInt(2.W)
+  val illegalInstr           = Bool()
+  val virtualInstr           = Bool()
+  val accessFault            = Bool()
+  val pageFault              = Bool()
+  val guestPageFault         = Bool()
+  val isStore                = Bool()
+  val faultVAddr             = UInt(XLEN.W)
+  val faultGPAddr            = UInt(XLEN.W)
+  val faultIsForVSnonLeafPTE = Bool()
+
+  def hasMemoryFault: Bool = accessFault || pageFault || guestPageFault
+
+  def memoryExceptions: Seq[(Int, Bool)] = Seq(
+    loadAccessFault     -> (accessFault && !isStore),
+    storeAccessFault    -> (accessFault && isStore),
+    loadPageFault       -> (pageFault && !isStore),
+    storePageFault      -> (pageFault && isStore),
+    loadGuestPageFault  -> (guestPageFault && !isStore),
+    storeGuestPageFault -> (guestPageFault && isStore),
+  )
 }
 
 /**
  * Execution-stage interface between in-core ExtProxyFu (initiator) and extension decoupled unit (responder).
+ * Only one request may be outstanding. Respond at most once, including on req.fire.
+ * Discard aborted requests without a later response, since seqId can wrap.
  * For asynchronous extension ops, `resp` indicates the core-side execution stage can complete
  * (e.g., enqueued into a pre-commit queue), while engine execution occurs after ROB commit.
  */
@@ -65,6 +90,7 @@ class ExtRobCommitIO(implicit p: Parameters) extends XSBundle {
   val isCommit    = Bool()
   val commitValid = Vec(RobCommitWidth, Bool())
   val robIdx      = Vec(RobCommitWidth, new RobPtr)
+  val debug_pc    = Option.when(env.EnableDifftest)(Vec(RobCommitWidth, UInt(XLEN.W)))
 }
 
 /**
@@ -139,8 +165,30 @@ class WithCoreExtPlugin(plugin: CoreExtPlugin) extends Config((_, _, up) => {
 
 /** Encapsulates XSCoreImp-level CoreExtIO aggregation and per-plugin dispatch. */
 object ExtCoreHelper {
+  private def connectExceptionInfo(exec: ExtExecIO, out: ValidIO[MemExceptionInfo]): Unit = {
+    // Mirror ExtProxyFu's single outstanding request. A response can arrive on req.fire,
+    // and abort takes priority while waiting. Any accepted response retires the request.
+    val fire    = exec.req.fire
+    val pending = RegInit(false.B)
+    val seqId   = RegEnable(exec.req.bits.seqId, fire)
+    val robIdx  = RegEnable(exec.req.bits.robIdx, fire)
+    val resp    = exec.resp.bits
+    val accepted = (pending || fire) && !exec.abort && exec.resp.valid &&
+      resp.seqId === Mux(fire, exec.req.bits.seqId, seqId)
+    pending := (pending || fire) && !exec.abort && !accepted
+
+    out.valid := accepted && resp.hasMemoryFault
+    out.bits  := 0.U.asTypeOf(out.bits)
+    out.bits.robIdx            := Mux(fire, exec.req.bits.robIdx, robIdx)
+    out.bits.vaddr             := resp.faultVAddr
+    out.bits.gpaddr            := resp.faultGPAddr
+    out.bits.isForVSnonLeafPTE := resp.faultIsForVSnonLeafPTE
+    resp.memoryExceptions.foreach { case (cause, raised) => out.bits.exceptionVec(cause) := raised }
+  }
+
   def elaborate(core: XSCoreImp, extFlushSbs: Seq[Bool])(implicit p: Parameters): Unit = {
     val extPlugins = p(CoreExtPluginsKey)
+    core.memBlock.io.extExceptionInfo.foreach(out => connectExceptionInfo(core.backend.io.extExec.get, out))
     if (extPlugins.nonEmpty) {
       val extSfence = core.backend.io.mem.tlbCsr.isMmuFlush(core.backend.io.mem.sfence)
 
@@ -175,8 +223,8 @@ object ExtCoreHelper {
         extIO.exec.foreach(e => core.backend.io.extExec.get <> e)
         extIO.robCommit  := core.backend.io.extRobCommit.get
         extIO.redirect   := core.backend.io.mem.redirect
-        extIO.sfence     := extSfence
-        extIO.tlbCsr.foreach(_ := core.backend.io.mem.tlbCsr)
+        extIO.sfence     := (if (hasTlbPort) core.memBlock.io.extSfence.get else extSfence)
+        extIO.tlbCsr.foreach(_ := core.memBlock.io.extTlbCsr.get)
         extIO.sbIsEmpty  := core.memBlock.io.mem_to_ooo.sbIsEmpty
         extFlushSbs(idx) := extIO.flushSb
         if (hasTlbPort) {

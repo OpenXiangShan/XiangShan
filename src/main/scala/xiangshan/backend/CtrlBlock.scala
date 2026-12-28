@@ -920,6 +920,11 @@ class CtrlBlockImp(
     c.isCommit    := rob.out.commits.isCommit
     c.commitValid := rob.out.commits.commitValid
     c.robIdx      := rob.out.commits.robIdx
+    c.debug_pc.foreach { pcVec =>
+      for (k <- 0 until RobCommitWidth) {
+        pcVec(k) := io.fromCSR.instrAddrTransType.extend(rob.out.commits.info(k).debug_pc.getOrElse(0.U), XLEN)
+      }
+    }
   }
 }
 
