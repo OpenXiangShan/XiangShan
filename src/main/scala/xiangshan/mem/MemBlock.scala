@@ -393,7 +393,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val l2_fdbk_pf_ctrl = Input(new L2ToL1PfCtrl)
     val l2PfqBusy = Input(Bool())
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
+    val extExceptionInfo = Option.when(coreParams.HasExtExec)(Flipped(ValidIO(new MemExceptionInfo)))
     val extTlb = Vec(l2tlbParams.ptwWidth - 2, Flipped(new TlbPtwIO))
+    val extSfence = Option.when(l2tlbParams.ptwWidth > 2)(Output(Bool()))
+    val extTlbCsr = Option.when(l2tlbParams.ptwWidth > 2)(Output(new TlbCsrBundle))
     val l2_pmp_resp = new PMPRespBundle
     val l2_flush_done = Input(Bool())
 
@@ -753,9 +756,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val dtlbRepeater  = PTWFilter(ldtlbParams.fenceDelay, ptwio, ptw.io.tlb(1), sfence, tlbcsr, l2tlbParams.dfilterSize, isITLB = false)
   val itlbRepeater3 = PTWRepeaterNB(passReady = false, itlbParams.fenceDelay, io.fetch_to_mem.itlb, ptw.io.tlb(0), sfence, tlbcsr)
+  private val extFenceDelay = ldtlbParams.fenceDelay
   val extTlbRepeaters = ptw.io.tlb.drop(2).zip(io.extTlb).map { case (ptwPort, extPort) =>
-    PTWRepeaterNB(passReady = false, itlbParams.fenceDelay, extPort, ptwPort, sfence, tlbcsr)
+    PTWRepeaterNB(passReady = false, extFenceDelay, extPort, ptwPort, sfence, tlbcsr)
   }
+  io.extSfence.foreach(_ := DelayN(tlbcsr.isMmuFlush(sfence), extFenceDelay))
+  io.extTlbCsr.foreach(_ := DelayN(tlbcsr, extFenceDelay))
 
   lsq.io.debugTopDown.robHeadMissInDTlb := dtlbRepeater.io.rob_head_miss_in_tlb
 
@@ -1284,7 +1290,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val exceptionInfo = newLoadUnits.map(_.io.exceptionInfo) ++ storeUnits.map(_.io.exceptionInfo) ++
     Seq(lsq.io.stExceptionInfo) ++ Seq(lsq.io.ldExceptionInfo) ++
-    Seq(atomicsUnit.io.exceptionInfo)
+    Seq(atomicsUnit.io.exceptionInfo) ++ io.extExceptionInfo
 
   exceptionInfoGen.io.req.zip(exceptionInfo).map{case (sink, source) =>
     sink := source

@@ -389,7 +389,8 @@ object FuConfig {
     piped = false,
     writeIntRf = true,
     latency = UncertainLatency(),
-    exceptionOut = Seq(illegalInstr, virtualInstr, loadAccessFault),
+    exceptionOut = Seq(illegalInstr, virtualInstr, loadAccessFault, storeAccessFault, loadPageFault, storePageFault,
+      loadGuestPageFault, storeGuestPageFault),
     flushPipe = true,
     immType = Set(Imm_LUI32()),
   )
