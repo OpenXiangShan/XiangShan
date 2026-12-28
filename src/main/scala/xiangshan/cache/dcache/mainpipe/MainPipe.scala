@@ -125,7 +125,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.local_evict_way_en := 0.U
     req.probe_need_data := false.B
     req.source := DCACHE_PREFETCH_SOURCE.U
-    req.cmd := MemoryOpConstants.M_PFR
+    req.cmd := Mux(prefetch.is_software && prefetch.is_store, MemoryOpConstants.M_PFW, MemoryOpConstants.M_PFR)
     req.addr := prefetch.paddr
     req.vaddr := prefetch.vaddr
     req.replace := false.B
