@@ -1,5 +1,9 @@
 module frontend_icache_prefetchpipe_funcov (
   input logic clock, reset,
+  input logic [56:0] incoming_owner,
+  input logic itlb_valid, translation_pulse,
+  input logic [49:0] itlb_vaddr,
+  input logic [35:0] translated_tag,
   input logic flush, s1_flush, fencei,
   input logic accept, s1_fire, s2_accept, s2_complete, s2_valid, enabled,
   input logic [1:0] candidate_cross_line,
@@ -333,6 +337,69 @@ module frontend_icache_prefetchpipe_funcov (
     end
   end
 
+  // S1 retry ownership starts at the FTQ handshake. A later translation
+  // cannot legitimize a stale Meta response from the first lookup.
+  logic [56:0] admission, previous_disabled;
+  logic retry_ok, retry_sent, retry_return, disabled_wait, disabled_clear, retry_done;
+  logic [1:0] disabled_class;
+  logic [49:0] disabled_target;
+  logic [35:0] final_tag;
+  logic [1:0][7:0] held_sets;
+  logic held_double;
+  logic retry_blocked;
+  wire retry_identity = admission == lookup_owner && start0 == admission[49:0];
+  wire replay_snapshot = retry_identity && retry_return && lookup_tag == final_tag &&
+    lookup_matches_request && write_ok && way_write && way_write_matches && !way_written;
+  wire no_disabled_effect = !enabled && !s2_valid && !s2_accept &&
+    !(miss_fire && {miss_block,miss_set} == disabled_target);
+  wire next_query_ok = disabled_wait && !reset && !flush && !s1_flush && !fencei &&
+    disabled_clear && no_disabled_effect && s1_fire && write_ok && retry_identity &&
+    lookup_owner != previous_disabled && translation_ready && lookup_matches_request;
+  always_ff @(posedge clock) begin
+    if (reset || flush || s1_flush || fencei) begin
+      disabled_wait <= 0;
+      retry_ok <= 0;
+      retry_done <= 0;
+    end else begin
+      retry_done <= retry_ok && s1_fire && translated_retry && retry_sent &&
+        (meta_reissued || (meta_retry && meta_ready)) && replay_snapshot;
+      if (retry_ok) begin
+        if (!retry_identity || (tlb_retry && (!itlb_valid || itlb_vaddr != admission[49:0])) ||
+            (tlb_wait && (way_write || s2_accept || miss_fire)) ||
+            (meta_retry && (queried_set[0] != admission[12:5] ||
+              (meta_blocked && (queried_set != held_sets || queried_double != held_double)))) ||
+            (way_write && (!s1_fire || !replay_snapshot))) retry_ok <= 0;
+        if (tlb_retry && itlb_valid && itlb_vaddr == admission[49:0]) retry_sent <= 1;
+        if (translation_pulse && retry_sent) begin
+          retry_return <= 1;
+          final_tag <= translated_tag;
+        end
+        if (meta_retry && !meta_blocked) begin
+          held_sets <= queried_set;
+          held_double <= queried_double;
+        end
+      end
+      if (s1_fire) retry_ok <= 0;
+      if (accept) begin
+        admission <= incoming_owner;
+        retry_ok <= 1;
+        retry_sent <= 0;
+        retry_return <= 0;
+      end
+      if (disabled_wait && (!no_disabled_effect || s1_fire || (way_write && software_only)))
+        disabled_wait <= 0;
+      if (disabled_single_query && software_only && retry_identity && !way_write && !way_written) begin
+        disabled_wait <= 1;
+        disabled_clear <= !miss_fire;
+        previous_disabled <= lookup_owner;
+        disabled_target <= {lookup_tag,start0[10:5],start0[12:5]};
+        disabled_class <= {software_only, |waymask0};
+      end
+      if (disabled_wait && !no_disabled_effect) disabled_clear <= 0;
+      if (s1_fire) retry_blocked <= meta_blocked;
+    end
+  end
+
   covergroup icache_prefetch_refill_update_cg @(posedge clock);
     option.per_instance = 1;
     s1_refill_changes_metadata_cp: coverpoint {checked_replacement, checked_fill}
@@ -522,7 +589,8 @@ module frontend_icache_prefetchpipe_funcov (
       wildcard bins software_single = {4'b100?};
       wildcard bins software_double = {4'b11??};
     }
-    disabled_single_query_cp: coverpoint {software_only, |waymask0} iff (disabled_single_query) {
+    disabled_single_query_cp: coverpoint (next_query_ok ? disabled_class : {software_only, |waymask0})
+      iff (next_query_ok || (disabled_single_query && !software_only)) {
       bins ftq_miss = {2'b00};
       bins ftq_hit = {2'b01};
       bins software_miss = {2'b10};
@@ -539,9 +607,8 @@ module frontend_icache_prefetchpipe_funcov (
 
   covergroup icache_prefetch_translation_wait_cg @(posedge clock);
     option.per_instance = 1;
-    completes_reissued_query_cp: coverpoint meta_blocked
-      iff (!reset && s1_fire && translated_retry &&
-           (meta_reissued || (meta_retry && meta_ready)) && write_ok) {
+    completes_reissued_query_cp: coverpoint retry_blocked
+      iff (!reset && retry_done && !flush && !s1_flush && !fencei) {
       bins unblocked = {0};
       bins previously_blocked = {1};
     }

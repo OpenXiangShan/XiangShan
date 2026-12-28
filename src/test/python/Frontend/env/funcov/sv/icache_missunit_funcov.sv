@@ -51,6 +51,8 @@ module frontend_icache_missunit_funcov #(
   input logic main_delivery_valid, main_delivery_fire,
   input logic [511:0] main_delivery_data,
   input logic [95:0] main_delivery_ranges,
+  input logic fifo_push, d_counter,
+  input logic [3:0] fifo_in, fifo_out,
   input logic prefetch_fifo_pop, prefetch_fifo_empty,
   input logic [NUM_MSHRS-1:0] slot_issue,
   input logic hit_touch,
@@ -1041,24 +1043,213 @@ module frontend_icache_missunit_funcov #(
     end
   end
 
+  // A source is reusable immediately after finish. Keep a certificate for
+  // exactly one allocation generation, independent of subsequent slot keys.
+  typedef logic [NUM_MSHRS-1:0] source_set_t;
+  source_set_t enrolled, sent_once, first_seen, write_checked, completed_sources;
+  logic [NUM_MSHRS-1:0][49:0] recorded_key;
+  logic [NUM_MSHRS-1:0][1:0] recorded_victim;
+  logic [1:0] redirect_kind [NUM_MSHRS];
+  logic [1:0] done_redirect;
+  logic [1:0] fence_kind [NUM_MSHRS], done_fence;
+  logic [1:0] original_pools;
+  logic [1:0][1:0] merge_origin;
+  logic [1:0] key_relation;
+  logic [1:0] first_free;
+  logic [1:0] resources_released;
+  logic [1:0] missing_alloc;
+  source_set_t pending_sources, old_sources;
+  logic watching, began_full, joint, initial_equal;
+  request_state_t saved_fetch_state, saved_prefetch_state;
+  logic [49:0] target_fetch, target_prefetch;
+  wire [1:0] pools = {fetch_full, prefetch_full};
+  wire [1:0] target_release = { |(completed_sources & old_sources & FETCH_SOURCES),
+    |(completed_sources & old_sources & ~FETCH_SOURCES) };
+  wire [1:0] recovery_slots = resources_released | target_release;
+  wire [1:0] just_allocated = {fetch_alloc, prefetch_alloc};
+  wire [1:0] wait_mask = {fetch_state == WAIT_FOR_SLOT, prefetch_state == WAIT_FOR_SLOT};
+  wire [1:0] new_merge = {fetch_state == MERGE, prefetch_state == MERGE};
+  wire accept_scenario = !fetch_wait && !prefetch_wait && !(|slot_finish) &&
+    ((|wait_mask) || (|new_merge)) && (!fetch_valid || fetch_state != NO_REQUEST) &&
+    (!prefetch_valid || prefetch_state != NO_REQUEST);
+  wire grant_expected = grant_data && int'(grant_source) < NUM_MSHRS && acquired[grant_source] &&
+    grant_last == saw_first_beat[grant_source] && grant_last == d_counter;
+  logic prior_d, prior_last;
+  logic [SOURCE_WIDTH-1:0] prior_d_source;
+  wire beat_order_ok = (!grant_data || (grant_expected && grant_last == prior_d &&
+    (!prior_d || grant_source == prior_d_source))) && d_counter == prior_d && response_valid == prior_last &&
+    (!response_valid || (response_source == prior_d_source && slot_finish == finish_mask)) &&
+    (response_valid || slot_finish == 0);
+  // D may have idle cycles between beats. Keep the counter and source until
+  // the next accepted beat, not just for a one-cycle gap.
+  logic beat_count_ok, beat_release_ok;
+  wire [1:0] classified_redirect = {acquired_redirect, unsent_fetch_reissued};
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      prior_d <= 0;
+      prior_last <= 0;
+      beat_count_ok <= 0;
+      beat_release_ok <= 0;
+      write_checked <= 0;
+      enrolled <= 0;
+      sent_once <= 0;
+      first_seen <= 0;
+    end else begin
+      prior_last <= grant_data && grant_last;
+      if (grant_data) begin
+        prior_d <= !grant_last;
+        prior_d_source <= grant_source;
+      end
+      beat_count_ok <= beat_order_ok && (!prior_d || beat_count_ok);
+      beat_release_ok <= beat_count_ok && beat_order_ok && checked_response && clean_writeback;
+      for (int i = 0; i < NUM_MSHRS; i++) begin
+        automatic logic a = acquire_fire && int'(acquire_source) == i;
+        automatic logic d = grant_data && int'(grant_source) == i;
+        automatic logic pf = i >= FETCH_MSHRS;
+        automatic logic [49:0] key = pf ? prefetch_key : fetch_key;
+        write_checked[i] <= enrolled[i] && sent_once[i] && first_seen[i] &&
+          slot_finish[i] && checked_response && clean_writeback && slot_issue[i] &&
+          latched_slot_way[i] == recorded_victim[i] && slot_key[i] == recorded_key[i] &&
+          beat_count_ok && beat_order_ok && !a && !fencei;
+        if (reset || fencei || (pf && redirect) || slot_finish[i]) begin
+          enrolled[i] <= 0;
+        end else if (slot_alloc[i]) begin
+          enrolled[i] <= !slot_valid[i] && get_slot[i] && !a && !d &&
+            (pf ? prefetch_state == ALLOCATE && fifo_push &&
+              int'(fifo_in) == i-FETCH_MSHRS : fetch_state == ALLOCATE);
+          recorded_key[i] <= key;
+          sent_once[i] <= 0;
+          first_seen[i] <= 0;
+          redirect_kind[i] <= '0;
+          fence_kind[i] <= {held_fence_fetch && !pf && key == held_fence_fetch_key,
+            held_fence_prefetch && pf && key == held_fence_prefetch_key};
+        end else if (!slot_live[i] || slot_key[i] != recorded_key[i] ||
+            slot_issue[i] != sent_once[i] || (sent_once[i] && latched_slot_way[i] != recorded_victim[i]) ||
+            (d && (!grant_expected || grant_last != first_seen[i])) ||
+            (a && (sent_once[i] || !victim_selected || victim_set != recorded_key[i][7:0] ||
+              acquire_address != {recorded_key[i][49:8],6'b0} || acquire_alias != recorded_key[i][7:6] ||
+              (pf != prefetch_fifo_pop && !pf) ||
+              (pf && (!prefetch_fifo_pop || int'(fifo_out) != i-FETCH_MSHRS))))) begin
+          enrolled[i] <= 0;
+        end else begin
+          if (a) begin
+            sent_once[i] <= 1;
+            recorded_victim[i] <= victim_way;
+            redirect_kind[i] <= classified_redirect;
+          end
+          if (d && !grant_last) first_seen[i] <= 1;
+        end
+      end
+      if (checked_response) begin
+        done_redirect <= redirect_kind[response_source];
+        done_fence <= fence_kind[response_source];
+      end
+    end
+  end
+  wire generation_released = released && completed_clean && write_checked[release_source] &&
+    !slot_live[release_source] && !(acquire_fire && acquire_source == release_source);
+  assign completed_sources = generation_released ? NUM_MSHRS'(1) << release_source : '0;
+
+  // Wait for both original generations, including the already issued side of
+  // an asymmetric pair. Slot reuse by an unrelated transaction cannot complete it.
+  wire [NUM_MSHRS-1:0] merge_targets = (fetch_reused ? fetch_key_hit : '0) |
+    (prefetch_reused ? prefetch_key_hit : '0);
+  wire [NUM_MSHRS-1:0] unfinished = pending_sources & ~completed_sources;
+  wire invalid_wait = (missing_alloc[1] && (!fetch_valid || fetch_key != target_fetch ||
+      !(fetch_state inside {ALLOCATE,WAIT_FOR_SLOT}) || (fetch_alloc && !recovery_slots[1]))) ||
+    (missing_alloc[0] && (!prefetch_valid || prefetch_key != target_prefetch ||
+      !(prefetch_state inside {ALLOCATE,WAIT_FOR_SLOT}) || (prefetch_alloc && !recovery_slots[0])));
+  wire valid_window = watching && normal_context && !reset && !invalid_wait &&
+    !(|(unfinished & (~enrolled | slot_alloc))) &&
+    (!missing_alloc[1] || !fetch_alloc || fetch_key == target_fetch) &&
+    (!missing_alloc[0] || !prefetch_alloc || prefetch_key == target_prefetch) &&
+    !(fetch_fire && !missing_alloc[1] && fetch_key == target_fetch) &&
+    !(prefetch_fire && !missing_alloc[0] && prefetch_key == target_prefetch);
+  wire transaction_done = valid_window && unfinished == 0 && missing_alloc == 0 &&
+    |(pending_sources & completed_sources);
+  always_ff @(posedge clock) begin
+    if (reset || !normal_context) watching <= 0;
+    else if (!watching && accept_scenario) begin
+      watching <= (merge_targets & ~enrolled) == 0 && !(|slot_finish) &&
+        (!(|wait_mask) || ((slot_valid & ~enrolled) == 0)) &&
+        (!same_key || prefetch_fire);
+      began_full <= |wait_mask;
+      joint <= fetch_valid && prefetch_valid;
+      saved_fetch_state <= fetch_state;
+      saved_prefetch_state <= prefetch_state;
+      initial_equal <= same_key;
+      target_fetch <= fetch_valid ? fetch_key : prefetch_key;
+      target_prefetch <= prefetch_valid ? prefetch_key : fetch_key;
+      original_pools <= pools;
+      first_free <= 0;
+      resources_released <= 0;
+      old_sources <= slot_valid;
+      pending_sources <= slot_alloc | merge_targets;
+      missing_alloc <= wait_mask;
+      key_relation <= {fetch_key[49:8] != prefetch_key[49:8], fetch_key[7:0] != prefetch_key[7:0]};
+      merge_origin <= '0;
+      for (int i = 0; i < NUM_MSHRS; i++) begin
+        if (fetch_key_hit[i] && fetch_reused)
+          merge_origin[1] <= {i >= FETCH_MSHRS, sent_once[i]};
+        if (prefetch_key_hit[i] && prefetch_reused)
+          merge_origin[0] <= {i >= FETCH_MSHRS, sent_once[i]};
+      end
+    end else if (watching) begin
+      if (!valid_window || transaction_done) watching <= 0;
+      pending_sources <= unfinished |
+        (slot_alloc & {{(NUM_MSHRS-FETCH_MSHRS){missing_alloc[0]}},
+                       {FETCH_MSHRS{missing_alloc[1]}}});
+      missing_alloc <= missing_alloc & ~just_allocated;
+      resources_released <= recovery_slots;
+      old_sources <= old_sources & ~completed_sources;
+      if (first_free == 0) first_free <= target_release;
+    end
+  end
+
+  logic pending_query;
+  logic [49:0] disabled_key;
+  logic [3:0] disabled_way;
+  logic [31:0] disabled_rvc;
+  disable_timing_t query_timing;
+  origin_t query_origin;
+  wire confirmed_query = pending_query && main_accept && main_single_accept &&
+    main_request_key == disabled_key && main_request_way == disabled_way &&
+    main_request_rvc == disabled_rvc && main_request_code == ^{disabled_key[49:14],disabled_rvc};
+  always_ff @(posedge clock) begin
+    if (reset || !disable_context || prefetch_enabled) pending_query <= 0;
+    else if (generation_released && released_disable_timing != NO_DISABLE) begin
+      pending_query <= 1;
+      disabled_key <= recorded_key[release_source];
+      disabled_way <= acquired_way[release_source];
+      disabled_rvc <= expected_rvc;
+      query_timing <= released_disable_timing;
+      query_origin <= released_origin;
+    end else if ((main_accept && main_request_key == disabled_key) ||
+        (meta_write && meta_write_set == disabled_key[7:0] && meta_write_way == disabled_way))
+      pending_query <= 0;
+  end
+
   covergroup icache_missunit_allocation_cg @(posedge clock);
     option.per_instance = 1;
-    new_request_waits_out_fence_cp: coverpoint {fetch_fire && held_fence_fetch &&
-      fetch_key == held_fence_fetch_key && fetch_state == ALLOCATE,
-      prefetch_fire && held_fence_prefetch && prefetch_key == held_fence_prefetch_key &&
-      prefetch_state == ALLOCATE} iff (!reset && normal_context && !bpu_flush) {
+    new_request_waits_out_fence_cp: coverpoint done_fence iff (generation_released) {
       wildcard bins fetch_allocates_after_fence = {2'b1?};
       wildcard bins prefetch_allocates_after_fence = {2'b?1};
     }
-    single_allocation_cp: coverpoint {fetch_state, prefetch_state}
-      iff (!reset && normal_context && !(fetch_wait || prefetch_wait) && fetch_valid != prefetch_valid) {
+    single_allocation_cp: coverpoint (transaction_done ?
+      {saved_fetch_state, saved_prefetch_state} : {fetch_state, prefetch_state})
+      iff (transaction_done && !joint && !began_full ||
+        !reset && normal_context && fetch_valid != prefetch_valid && !fetch_wait && !prefetch_wait &&
+        (fetch_state == ALLOCATE || prefetch_state == ALLOCATE)) {
       bins fetch_new = {{ALLOCATE, NO_REQUEST}};
       bins fetch_reuse = {{MERGE, NO_REQUEST}};
       bins prefetch_new = {{NO_REQUEST, ALLOCATE}};
       bins prefetch_reuse = {{NO_REQUEST, MERGE}};
     }
-    simultaneous_allocation_cp: coverpoint {same_key, fetch_state, prefetch_state}
-      iff (!reset && normal_context && fetch_valid && prefetch_valid) {
+    simultaneous_allocation_cp: coverpoint (transaction_done ?
+      {initial_equal, saved_fetch_state, saved_prefetch_state} : {same_key, fetch_state, prefetch_state})
+      iff (transaction_done && joint && !began_full ||
+        !reset && normal_context && fetch_state == ALLOCATE &&
+        (prefetch_state == ALLOCATE || (prefetch_state == MERGE && same_key))) {
       bins shared_new = {{1'b1, ALLOCATE, MERGE}};
       bins shared_reuse = {{1'b1, MERGE, MERGE}};
       bins independent_new = {{1'b0, ALLOCATE, ALLOCATE}};
@@ -1066,8 +1257,14 @@ module frontend_icache_missunit_funcov #(
       bins prefetch_reuse = {{1'b0, ALLOCATE, MERGE}};
       bins independent_reuse = {{1'b0, MERGE, MERGE}};
     }
-    pool_recovery_cp: coverpoint {wait_same_key, initial_fetch_state, initial_prefetch_state}
-      iff (!reset && normal_context && simultaneous_recovery) {
+    // 00/01/10/11 encode Fetch-unsent, Fetch-issued, Prefetch-unsent, Prefetch-issued.
+    reuse_generation_cp: coverpoint {saved_fetch_state, saved_prefetch_state, initial_equal,
+      merge_origin, original_pools, key_relation, first_free}
+      iff (transaction_done && (saved_fetch_state == MERGE || saved_prefetch_state == MERGE));
+    recovery_order_cp: coverpoint {saved_fetch_state, saved_prefetch_state, initial_equal,
+      original_pools, key_relation, first_free} iff (transaction_done && began_full);
+    pool_recovery_cp: coverpoint {initial_equal, saved_fetch_state, saved_prefetch_state}
+      iff (transaction_done && began_full) {
       bins single_fetch = {{1'b0, WAIT_FOR_SLOT, NO_REQUEST}};
       bins single_prefetch = {{1'b0, NO_REQUEST, WAIT_FOR_SLOT}};
       bins shared_wait = {{1'b1, WAIT_FOR_SLOT, ACCEPTED_BY_FETCH_PRIORITY}};
@@ -1135,8 +1332,7 @@ module frontend_icache_missunit_funcov #(
       bins prefetch_redirect_while_stalled = {3'b101};
       bins prefetch_redirect_at_ready = {3'b111};
     }
-    redirect_fetch_request_cp: coverpoint {acquired_redirect, unsent_fetch_reissued}
-      iff (!reset && !fencei && (acquired_redirect || unsent_fetch_reissued)) {
+    redirect_fetch_request_cp: coverpoint done_redirect iff (generation_released) {
       bins acquires_after_redirect = {2'b01};
       bins acquires_with_redirect = {2'b10};
     }
@@ -1213,7 +1409,7 @@ module frontend_icache_missunit_funcov #(
       bins prefetch = {1};
     }
     assembled_beats_cp: coverpoint released_gap
-      iff (released && completed_clean && !response_valid) {
+      iff (generation_released && beat_release_ok && !response_valid && !prior_d) {
       bins consecutive = {0};
       bins with_idle_cycle = {1};
     }
@@ -1282,8 +1478,8 @@ module frontend_icache_missunit_funcov #(
 
   covergroup icache_missunit_l2_backpressure_cg @(posedge clock);
     option.per_instance = 1;
-    disable_during_refill_cp: coverpoint {released_disable_timing, released_origin}
-      iff (released && completed_clean && !prefetch_enabled && !bpu_flush) {
+    disable_during_refill_cp: coverpoint {query_timing, query_origin}
+      iff (confirmed_query && !reset && !prefetch_enabled && disable_context) {
       bins fetch_before_first = {{BEFORE_FIRST_BEAT, FETCH_ORIGIN}};
       bins fdip_before_first = {{BEFORE_FIRST_BEAT, FDIP_ORIGIN}};
       bins software_before_first = {{BEFORE_FIRST_BEAT, SOFTWARE_ORIGIN}};

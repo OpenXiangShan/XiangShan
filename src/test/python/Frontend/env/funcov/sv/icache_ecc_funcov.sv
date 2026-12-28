@@ -1,5 +1,18 @@
 module frontend_icache_ecc_funcov (
   input logic clock, reset,
+  input logic [56:0] response_owner,
+  input logic s1_dual,
+  input logic [1:0][2:0] s1_begin_bank, s1_end_bank,
+  input logic [3:0][31:0] s1_map, final_map,
+  input logic [3:0] s1_meta_code, final_meta_code,
+  input logic [3:0][7:0] final_sets,
+  input logic [1:0] s1_crosses,
+  input logic [1:0] reported_severity,
+  input logic [3:0] observed_meta_error,
+  input logic [1:0][7:0] observed_bank_error,
+  input logic [1:0][7:0][63:0] array_data,
+  input logic [1:0][7:0] array_code,
+  input logic [35:0] matched_delivery_tag,
   input logic delivered, enabled, flush, fencei,
   input logic read_return, new_read, ifu_stall, delivery_fire,
   input logic [3:0] matched_refill, effective_lines, multiple_ways,
@@ -64,7 +77,7 @@ module frontend_icache_ecc_funcov (
         for (int line = 0; line < 4; line++) begin
           reference_valid[line] <= 1'b0;
           for (int way = 0; way < 4; way++) begin
-            if (read_ways[line] == (4'b0001 << way) && known[read_sets[line]][way] &&
+            if (read_ways[line][way] && known[read_sets[line]][way] &&
                 stored_tag[read_sets[line]][way] == read_tag) begin
               reference_valid[line] <= 1'b1;
               reference_data[line] <= stored_data[read_sets[line]][way];
@@ -124,22 +137,6 @@ module frontend_icache_ecc_funcov (
   wire [3:0] meta_error = meta_mismatch & sram_hit & effective_lines;
   wire [3:0] multihit = multiple_ways & effective_lines;
   wire [3:0] combined_error = meta_error | data_corrupt;
-  logic [47:0] priority_address;
-  logic priority_data_source;
-  always_comb begin
-    priority_address = '0;
-    priority_data_source = 1'b0;
-    for (int line = 3; line >= 0; line--) begin
-      if (combined_error[line]) begin
-        priority_address = physical_address[line];
-        priority_data_source = !meta_error[line];
-      end
-    end
-  end
-  wire valid_report = !reset && !flush && !fencei && delivered && enabled && error_valid &&
-    reported_address == priority_address && reported_data_source == priority_data_source &&
-    reported_lines == combined_error && combined_error != 0;
-  wire no_report = !reset && !flush && !fencei && delivered && !error_valid && reported_lines == 0;
   wire both_on_same_line = |(meta_error & data_corrupt);
   wire only_data_codes_changed = code_flips != 0 && data_flips == 0 && other_data_changes == 0 &&
     data_corrupt == data_lines_changed;
@@ -236,6 +233,197 @@ module frontend_icache_ecc_funcov (
     end
   end
 
+  // Capture the input contract before MainPipe can hold or bypass a bank.
+  // Expected selection is a function of byte range and pre-read ways only.
+  logic [3:0] input_lines, captured_lines, captured_meta, captured_multi;
+  logic [1:0][7:0] input_mask, captured_mask, captured_code;
+  logic [1:0][7:0][63:0] captured_data;
+  logic [3:0][7:0] captured_sets;
+  logic [3:0][3:0] captured_ways;
+  logic [3:0][31:0] captured_map;
+  logic [3:0] captured_meta_code;
+  logic [35:0] captured_tag;
+  logic [56:0] captured_owner;
+  logic [1:0][2:0] captured_first, captured_last;
+  logic [255:0][3:0] pre_fence_evidence;
+  logic [255:0][3:0] pre_fence_match;
+  logic [3:0][68:0] saved_meta [256];
+  logic [3:0][7:0][65:0] saved_data [256];
+  logic [56:0] saved_owner [256];
+  logic [3:0][68:0] before_clear_meta [256];
+  logic [3:0][7:0][65:0] before_clear_data [256];
+  logic [56:0] before_clear_owner [256];
+  logic residue_checked, residue_s1;
+  logic active_read, held_delivery;
+  always_comb begin
+    input_mask = '0;
+    input_lines = '0;
+    for (int b = 0; b < 2; b++) begin
+      if (b == 0 || s1_dual) begin
+        for (int bank = 0; bank < 8; bank++) begin
+          automatic int offset = (bank - int'(s1_begin_bank[b]) + 8) % 8;
+          input_mask[b][bank] = offset <= int'(s1_end_bank[b]) - int'(s1_begin_bank[b]) + (s1_crosses[b] ? 8 : 0);
+        end
+        input_lines[2*b] = 1;
+        input_lines[2*b+1] = s1_crosses[b];
+      end
+    end
+  end
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      pre_fence_evidence <= 0;
+      pre_fence_match <= 0;
+    end else if (fencei) begin
+      if (!previous_fence) begin
+        pre_fence_match <= pre_fence_evidence & prior_resident_ways;
+        for (int i = 0; i < 256; i++) begin
+          if (|pre_fence_evidence[i]) begin
+            before_clear_meta[i] <= saved_meta[i];
+            before_clear_data[i] <= saved_data[i];
+            before_clear_owner[i] <= saved_owner[i];
+          end
+        end
+      end
+      pre_fence_evidence <= 0;
+    end else begin
+      if (new_read && single_probe && raw_matches != 0 && !raw_other_change &&
+          (|dirty_meta || !$onehot(raw_matches) || |raw_changed_banks)) begin
+        pre_fence_evidence[probe_set] <= raw_matches & resident_probe_ways;
+        saved_meta[probe_set] <= raw_meta;
+        saved_data[probe_set] <= raw_data;
+        saved_owner[probe_set] <= probe_owner;
+      end
+      if (write_line) begin
+        pre_fence_match[write_set] <= pre_fence_match[write_set] & ~write_ways;
+        pre_fence_evidence[write_set] <= pre_fence_evidence[write_set] & ~write_ways;
+      end
+    end
+    if (reset || flush || fencei) begin
+      active_read <= 0;
+      held_delivery <= 0;
+      residue_checked <= 0;
+      residue_s1 <= 0;
+    end else begin
+      if (new_read)
+        residue_s1 <= single_probe && |raw_matches &&
+          (pre_fence_match[probe_set] & raw_matches) == raw_matches &&
+          before_clear_owner[probe_set] != probe_owner &&
+          before_clear_meta[probe_set] == raw_meta && before_clear_data[probe_set] == raw_data;
+      if (delivery_fire) residue_checked <= residue_s1;
+      if (delivery_fire) begin
+        active_read <= 0;
+        held_delivery <= 0;
+      end
+      if (read_return) begin
+        active_read <= 1;
+        captured_owner <= response_owner;
+        captured_tag <= read_tag;
+        captured_sets <= read_sets;
+        captured_ways <= read_ways;
+        captured_lines <= input_lines;
+        captured_first <= s1_begin_bank;
+        captured_last <= s1_end_bank;
+        captured_map <= s1_map;
+        captured_meta_code <= s1_meta_code;
+        captured_data <= array_data;
+        captured_code <= array_code;
+        captured_mask <= input_mask;
+        for (int line = 0; line < 4; line++) begin
+          captured_multi[line] <= !$onehot0(read_ways[line]);
+          captured_meta[line] <= !$onehot0(read_ways[line]) ||
+            ($onehot(read_ways[line]) && ^{read_tag,s1_map[line],s1_meta_code[line]});
+        end
+      end
+      if (delivery_fire)
+        held_delivery <= (read_return || (active_read && captured_owner == response_owner)) &&
+          response_owner == delivery_owner;
+      if (active_read && (response_owner != captured_owner || read_sets != captured_sets ||
+          read_ways != captured_ways || read_tag != captured_tag || s1_map != captured_map ||
+          s1_meta_code != captured_meta_code)) active_read <= 0;
+    end
+  end
+  logic [3:0] predicted_data, predicted_meta;
+  logic clean_readback, inputs_match;
+  logic [1:0][7:0] parity_error;
+  always_comb begin
+    predicted_data = 0;
+    predicted_meta = captured_lines & captured_meta & ~delivered_refill;
+    clean_readback = 1;
+    parity_error = 0;
+    inputs_match = held_delivery && captured_lines == effective_lines && (captured_first[0] == first_bank[0] && captured_last[0] == last_bank[0]) &&
+      (!captured_lines[2] ||
+        (captured_first[1] == first_bank[1] && captured_last[1] == last_bank[1])) &&
+      ((captured_multi ^ multiple_ways) & captured_lines & ~delivered_refill) == 0 &&
+      ((captured_meta ^ meta_mismatch) & captured_lines & ~delivered_refill) == 0 &&
+      (matched_delivery_tag == captured_tag);
+    for (int line = 0; line < 4; line++) begin
+      if (captured_lines[line] && !delivered_refill[line]) begin
+        inputs_match &= sram_hit[line] == (|captured_ways[line]) &&
+          captured_sets[line] == final_sets[line] &&
+          final_map[line] == captured_map[line] && final_meta_code[line] == captured_meta_code[line];
+      end
+    end
+    for (int block = 0; block < 2; block++) begin
+      for (int bank = 0; bank < 8; bank++) begin
+        automatic int line = 2 * block + int'(bank < int'(captured_first[block]));
+        automatic logic selected = captured_mask[block][bank] && captured_lines[line] &&
+          |captured_ways[line] && !delivered_refill[line];
+        parity_error[block][bank] = ^{captured_data[block][bank],captured_code[block][bank]};
+        if (selected) begin
+          automatic logic [63:0] original_word = reference_data[line][64*bank +: 64];
+          predicted_data[line] |= parity_error[block][bank];
+          inputs_match &= sram_bank[block][bank] &&
+            sram_data[block][bank] == captured_data[block][bank] &&
+            sram_code[block][bank] == captured_code[block][bank] &&
+            data_corrupt_bank[block][bank] == parity_error[block][bank] &&
+            observed_bank_error[block][bank] == (enabled && parity_error[block][bank]);
+          clean_readback &= reference_valid[line] && captured_data[block][bank] == original_word &&
+            captured_code[block][bank] == ^original_word;
+          if (parity_error[block][bank] && !reference_valid[line]) inputs_match = 0;
+        end
+      end
+    end
+  end
+
+  wire [3:0] expected_fault = predicted_meta | predicted_data;
+  logic [47:0] priority_address;
+  logic priority_data_source;
+  always_comb begin
+    priority_address = '0;
+    priority_data_source = 1'b0;
+    for (int line = 3; line >= 0; line--) begin
+      if (expected_fault[line]) begin
+        priority_address = physical_address[line];
+        priority_data_source = !predicted_meta[line];
+      end
+    end
+  end
+  wire [3:0] expected_corrupt = enabled ? expected_fault : 0;
+  // T+1. Reported lines are held on idle cycles, error_valid is pulsed.
+  wire local_result_ok = delivered && inputs_match && reported_lines == expected_corrupt &&
+    ((observed_meta_error ^ (enabled ? predicted_meta : 4'b0)) &
+      captured_lines & ~delivered_refill) == 0 &&
+    error_valid == (|expected_corrupt) && (!error_valid ||
+      (reported_address == priority_address && reported_data_source == priority_data_source &&
+        reported_severity == 2'b11));
+  wire local_pass = !reset && !flush && !fencei && local_result_ok;
+  wire [15:0] fault_shape = {enabled,captured_lines,predicted_meta,predicted_data,
+    |code_flips,|data_flips,|multiple_ways};
+  wire valid_report = local_pass && enabled && |expected_fault;
+  wire no_report = local_pass && !error_valid && reported_lines == 0;
+  // Keep line topology and bank location joint. Use separate masks for
+  // faults that cancel and faults which should be observable.
+  covergroup icache_ecc_snapshot_cg @(posedge clock);
+    option.per_instance = 1;
+    fault_location_cp: coverpoint {captured_lines,predicted_meta,predicted_data,captured_multi,
+      enabled,delivered_after_stall,|delivered_refill} iff (local_pass && (|expected_fault || |parity_cancelled));
+    bank_location_cp: coverpoint {first_bank,last_bank,code_flips,data_flips}
+      iff (local_pass && |(data_flips | code_flips) && !(|other_data_changes));
+    residue_position_cp: coverpoint {delivered_residual,selected_probe_banks}
+      iff (no_report && delivered_recovery && residue_checked && |delivered_residual);
+  endgroup
+  icache_ecc_snapshot_cg snapshot = new;
+
   covergroup icache_ecc_meta_cg @(posedge clock);
     option.per_instance = 1;
     parity_and_multiple_way_cp: coverpoint delivered_coexist
@@ -249,7 +437,7 @@ module frontend_icache_ecc_funcov (
       wildcard bins ineligible_second_line = {2'b1?};
     }
     meta_fault_form_cp: coverpoint {(|multihit), $onehot(meta_error)}
-      iff (valid_report && meta_error != 0 && data_corrupt == 0) {
+      iff (valid_report && clean_readback && meta_error != 0 && data_corrupt == 0) {
       bins single_meta_parity = {2'b01};
       bins single_multiple_way = {2'b11};
       bins ordered_parity_reports = {2'b00};
@@ -326,7 +514,7 @@ module frontend_icache_ecc_funcov (
       bins meta_in_both_data_only_in_second = {1};
     }
     invalidated_residue_cp: coverpoint delivered_residual
-      iff (enabled && no_report && delivered_refill[0] && !sram_hit[0]) {
+      iff (enabled && no_report && residue_checked && delivered_recovery && delivered_refill[0] && !sram_hit[0]) {
       bins meta_parity = {5'b10000};
       bins repeated_meta = {5'b01000};
       bins data_parity = {5'b00101};
@@ -334,7 +522,7 @@ module frontend_icache_ecc_funcov (
       bins meta_and_data_faults[] = {5'b10101, 5'b10011, 5'b10111};
     }
     invalidated_residue_recovery_cp: coverpoint delivered_residual
-      iff (enabled && no_report && delivered_refill[0] && !sram_hit[0] && delivered_recovery) {
+      iff (enabled && no_report && residue_checked && delivered_recovery && delivered_refill[0] && !sram_hit[0]) {
       bins meta_parity = {5'b10000};
       bins repeated_meta = {5'b01000};
       bins data_parity = {5'b00101};
@@ -363,7 +551,7 @@ module frontend_icache_ecc_funcov (
       bins shared_line = {1};
     }
     disabled_error_report_cp: coverpoint {error_valid, |reported_lines}
-      iff (!reset && delivered && !enabled && (meta_error != 0 || data_corrupt != 0)) {
+      iff (no_report && !enabled && |expected_fault) {
       bins suppressed = {0};
     }
   endgroup
@@ -371,4 +559,56 @@ module frontend_icache_ecc_funcov (
   icache_ecc_meta_cg meta_ecc = new;
   icache_ecc_data_cg data_ecc = new;
   icache_ecc_error_isolation_cg isolation = new;
+endmodule
+
+// The integration report is three registers after MainPipe's T+1 result.
+// Shift valid and the full expected payload independently for back-to-back batches.
+module frontend_icache_ecc_report_funcov (
+  input logic clock, reset, transfer, local_pass,
+  input logic [15:0] signature_bits,
+  input logic [47:0] expected_address, beu_address,
+  input logic expected_source, beu_valid, beu_source,
+  input logic [1:0] beu_severity
+);
+  typedef struct packed {
+    logic checked;
+    logic expect_error;
+    logic [15:0] shape;
+    logic [47:0] address;
+    logic source;
+  } report_t;
+  report_t reports [3];
+  logic handshake_q, previous_error;
+  wire error_expected = signature_bits[15] && |signature_bits[10:3];
+  wire beu_match = !reset && reports[2].checked && beu_valid == reports[2].expect_error &&
+    (!beu_valid || (beu_severity == 3 && beu_address == reports[2].address &&
+      beu_source == reports[2].source));
+  always_ff @(posedge clock) begin
+    if (reset) begin
+      handshake_q <= 0;
+      reports <= '{default: '0};
+      previous_error <= 0;
+    end else begin
+      handshake_q <= transfer;
+      reports[0] <= {handshake_q && local_pass, error_expected, signature_bits,
+        expected_address, expected_source};
+      reports[1] <= reports[0];
+      reports[2] <= reports[1];
+      previous_error <= beu_match && beu_valid;
+    end
+  end
+  covergroup icache_ecc_integration_cg @(posedge clock);
+    option.per_instance = 1;
+    report_t4_cp: coverpoint reports[2].shape iff (beu_match);
+    report_source_cp: coverpoint {beu_valid,beu_valid && beu_source} iff (beu_match) {
+      bins address_error = {2'b10};
+      bins data_error = {2'b11};
+      bins no_error = {2'b00};
+    }
+    consecutive_cp: coverpoint beu_valid iff (beu_match && previous_error) {
+      bins independent_reports = {1};
+      bins no_second_error = {0};
+    }
+  endgroup
+  icache_ecc_integration_cg integration = new;
 endmodule

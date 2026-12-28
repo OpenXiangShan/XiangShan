@@ -10,6 +10,10 @@ endpackage
 
 module frontend_icache_mainpipe_funcov (
   input logic clock, reset,
+  input logic certified_release, certified_write, dual_enqueue,
+  input logic [1:0][56:0] written_id,
+  input logic [5:0] head_ptr, queue_count,
+  input logic [6:0] read_owner,
   input logic accept, flush, data_read,
   input logic second_candidate, second_metadata, second_accepted,
   input logic blocked_by_attribute, blocked_by_exception,
@@ -632,6 +636,61 @@ module frontend_icache_mainpipe_funcov (
     end
   end
 
+  // A coincident enqueue cannot be consumed on the same edge. Require
+  // first delivery, the exact deferred owner at the new head and its delivery.
+  logic lost_second, waited_second, delivered_first, accepted_later, wrote_later;
+  logic [56:0] missing_id;
+  logic [5:0] next_head;
+  wire [1:0] writing_missing = {enqueue_second && dual_enqueue && written_id[1] == missing_id,
+    enqueue_second && written_id[0] == missing_id};
+  wire writing_candidate = enqueue_second && (written_id[0] == request1 ||
+    (dual_enqueue && written_id[1] == request1));
+  always_ff @(posedge clock) begin
+    if (reset || flush || fencei) begin
+      lost_second <= 0;
+      accepted_later <= 0;
+    end else begin
+      if (lost_second) begin
+        if (checked_delivery && !dual && second_identity == missing_id) delivered_first <= 1;
+        if (|writing_missing) wrote_later <= 1;
+        if (head_ptr != next_head || (wrote_later && |writing_missing)) lost_second <= 0;
+      end
+      if (out_valid && out_ready) accepted_later <= 0;
+      if (accept) begin
+        accepted_later <= lost_second && head_ptr == next_head && wrote_later &&
+          (delivered_first || (checked_delivery && !dual && second_identity == missing_id)) &&
+          request0 == missing_id && read_owner == missing_id[56:50] && reads_match;
+        lost_second <= data_read && reads_match && second_candidate && !second_metadata &&
+          !second_accepted && !blocked_by_attribute && !blocked_by_exception && queue_count == 1;
+        if (second_candidate && !second_metadata) begin
+          next_head <= head_ptr + 1'b1;
+          missing_id <= request1;
+          waited_second <= writing_candidate;
+          wrote_later <= writing_candidate;
+          delivered_first <= 0;
+        end
+      end
+    end
+  end
+
+  // Join issue/return/release to the disabled fetch before closing delivery.
+  logic disabled_released;
+  logic [3:0] return_id;
+  logic disabled_return;
+  always_ff @(posedge clock) begin
+    if (reset || flush || fencei || prefetch_enabled || accept) begin
+      disabled_released <= 0;
+      disabled_return <= 0;
+    end else begin
+      disabled_return <= matching_write && disabled_fetch && certified_write;
+      if (matching_write) return_id <= response_source;
+      if (disabled_return)
+        disabled_released <= certified_release && return_id == disabled_fetch_source;
+    end
+  end
+  wire verified_disabled_fetch = disabled_fetch_finished && (disabled_fetch_kind == DISABLED_HIT ||
+    disabled_released || (disabled_return && certified_release && return_id == disabled_fetch_source));
+
   covergroup icache_mainpipe_fence_refetch_cg @(posedge clock);
     option.per_instance = 1;
     cold_requery_cp: coverpoint after_fence_delivery iff (!reset) {
@@ -657,7 +716,7 @@ module frontend_icache_mainpipe_funcov (
     start_set_cp: coverpoint accepted_set_parity[0]
       iff (flow_delivery && !dual && accepted_ranges_legal);
     scenario_set_cross: cross scenario_cp, start_set_cp;
-    disabled_fetch_cp: coverpoint disabled_fetch_kind iff (disabled_fetch_finished) {
+    disabled_fetch_cp: coverpoint disabled_fetch_kind iff (verified_disabled_fetch) {
       bins sram_hit = {DISABLED_HIT};
       bins new_fetch_mshr = {DISABLED_NEW};
       bins reused_fetch_mshr = {DISABLED_FETCH_REUSE};
@@ -876,9 +935,8 @@ module frontend_icache_mainpipe_funcov (
       bins overlaps_bank_zero = {1};
       bins overlaps_bank_seven = {2};
     }
-    missing_second_at_accept_cp: coverpoint enqueue_second
-      iff (!reset && accept && data_read && reads_match && second_candidate &&
-        !second_metadata && !second_accepted && !fencei) {
+    missing_second_at_accept_cp: coverpoint waited_second
+      iff (accepted_later && checked_delivery && first_identity == missing_id) {
       bins second_not_enqueued = {0};
       bins second_enqueued_same_cycle = {1};
     }
