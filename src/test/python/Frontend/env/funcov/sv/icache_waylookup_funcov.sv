@@ -11,8 +11,8 @@ module frontend_icache_waylookup_funcov #(
   input logic [(2**(PTR_WIDTH-1))-1:0][1:0] entry_pbmt,
   input logic write_valid, write_ready, write_two, write_exception,
   input logic read_valid, read_ready, read_two, second_visible,
-  input logic refill, refill_corrupt,
-  input logic ftq_valid, ftq_pair, second_ftq_crosses, data_read_ready,
+  input logic refill, refill_corrupt, data_refill_write,
+  input logic ftq_valid, ftq_pair, second_ftq_crosses, data_read_ready, main_s1_ready,
   input logic main_data_conflict, main_attribute_block, main_bpu_cancels, write_backend_fault,
   input logic mainpipe_stalled, prefetch_waits_to_write, mixed_write,
   input logic prefetch_pair_has_itlb_fault,
@@ -70,8 +70,8 @@ module frontend_icache_waylookup_funcov #(
   logic [CAPACITY-1:0] expected_mmio;
   logic [CAPACITY-1:0][1:0] expected_pbmt;
   logic [CAPACITY-1:0][7:0] expected_set0, expected_set1;
-  logic check_refill, refill_matched, refill_evicted, refill_late_entry, refill_was_corrupt;
-  logic update_expected_at_first, update_expected_at_second, refill_matches_head;
+  logic check_refill, refill_matched, refill_evicted, refill_was_corrupt;
+  logic refill_matches_head;
   logic [1:0] refill_consumer_width;
   logic refill_with_enqueue, refill_with_redirect, refill_with_bpu, refill_bpu_matches;
   logic refill_hits_tail, refill_hits_retained, refill_main_cancelled;
@@ -84,8 +84,7 @@ module frontend_icache_waylookup_funcov #(
   wire [PTR_WIDTH-2:0] next_tail_index = tail_index + 1'b1;
   logic [CAPACITY-1:0] original_present, opened_dual, paired_second, started_empty, mixed_owner;
   logic [CAPACITY-1:0] first_after_reset, originally_exceptional;
-  logic [CAPACITY-1:0] original_backend_fault;
-  logic [1:0] original_fault_position [CAPACITY];
+  logic [CAPACITY-1:0] original_backend_fault, original_pair_fault;
   logic [56:0] original_identity [CAPACITY];
   logic [128:0] original_payload [CAPACITY];
   logic [58:0] original_exception [CAPACITY];
@@ -99,6 +98,9 @@ module frontend_icache_waylookup_funcov #(
   logic bpu_prior_multiple, bpu_exception_at_tail;
   logic redirect_old_exception_at_head, redirect_old_exception_empty;
   logic [2:0] redirect_old_exception_kind;
+  // Use the complete circular FTQ pointer. The DUT drop signal is an observation.
+  wire tail_in_range = bpu_s3 && (s3_boundary[6] ^ tail_ftq_idx[6] ^
+    (s3_boundary[5:0] <= tail_ftq_idx[5:0]));
   wire queue_context = !reset && !redirect_flush && !bpu_flush && !refill;
   wire [1:0] original_read_matches;
   wire head_consumed = queue_context && dequeued != 0 && original_read_matches[0];
@@ -282,8 +284,7 @@ module frontend_icache_waylookup_funcov #(
         original_exception[tail_index] <= write_fault;
         originally_exceptional[tail_index] <= write_exception;
         original_backend_fault[tail_index] <= write_backend_fault;
-        original_fault_position[tail_index] <= occupancy == PTR_WIDTH'(dequeued) ? 2'd0 :
-          occupancy == PTR_WIDTH'(dequeued) + 1'b1 ? 2'd1 : 2'd2;
+        original_pair_fault[tail_index] <= prefetch_pair_has_itlb_fault;
         opened_dual[tail_index] <= write_two;
         paired_second[tail_index] <= 1'b0;
         started_empty[tail_index] <= occupancy == 0 && !dequeue;
@@ -434,10 +435,6 @@ module frontend_icache_waylookup_funcov #(
       corrupt_at_later <= |(active_update & ~((CAPACITY'(1) << head_index) |
         (CAPACITY'(1) << second_index)));
       refill_matches_head <= active_update[head_index];
-      update_expected_at_first <= active_update[head_index];
-      update_expected_at_second <= occupancy > 1 && active_update[second_index];
-      refill_late_entry <= |(active_update & ~((CAPACITY'(1) << head_index) |
-        (CAPACITY'(1) << second_index)));
       refill_with_enqueue <= !redirect_flush && write_valid;
       refill_with_redirect <= redirect_flush;
       refill_with_bpu <= !redirect_flush && bpu_s3;
@@ -486,9 +483,6 @@ module frontend_icache_waylookup_funcov #(
     end
   end
 
-  // Use the complete circular FTQ pointer. The DUT drop signal is an observation.
-  wire tail_in_range = bpu_s3 && (s3_boundary[6] ^ tail_ftq_idx[6] ^
-    (s3_boundary[5:0] <= tail_ftq_idx[5:0]));
   wire [2:0] tail_relation = tail_ftq_idx == s3_boundary ? 3'd0 :
     tail_ftq_idx[6] != s3_boundary[6] ? (tail_in_range ? 3'd1 : 3'd4) :
     tail_in_range ? 3'd2 : 3'd3;
@@ -504,6 +498,12 @@ module frontend_icache_waylookup_funcov #(
   wire [CAPACITY-1:0] updating = active_update & {CAPACITY{refill && !refill_corrupt}};
   wire read_gate_ok = read_valid == (!redirect_flush && occupancy != 0 && !updating[head_index]) &&
     second_visible == (occupancy > 1 && !updating[head_index] && !updating[second_index]);
+  wire main_dequeue_matches = occupancy != 0 &&
+    dequeue_id[0] == original_identity[head_index];
+  wire redirect_refill_edge = !reset && redirect_flush && refill && !bpu_s2 && !bpu_s3 &&
+    !fencei && !enqueue && !dequeue && !read_valid;
+  wire refill_matches_entry = |active_update;
+  wire redirect_queue_cleared = state_ok && redirect_normal_drained;
   always_ff @(posedge clock) begin
     prior_relation <= tail_relation;
     prior_fault_ptr <= exception_ptr;
@@ -650,8 +650,10 @@ module frontend_icache_waylookup_funcov #(
   end
 
   logic [CAPACITY-1:0] tracked;
+  logic [CAPACITY-1:0][1:0] tracked_read_stall;
   logic [CAPACITY-1:0][2:0] position_kind;
   logic [CAPACITY-1:0] updated_first, updated_multiple, updated_tail;
+  logic [CAPACITY-1:0] tracked_head_block;
   logic [CAPACITY-1:0][56:0] tracked_id;
   logic [CAPACITY-1:0][PTR_WIDTH-1:0] tracked_ptr;
   logic [CAPACITY-1:0][128:0] updated_payload;
@@ -662,7 +664,20 @@ module frontend_icache_waylookup_funcov #(
   logic [CAPACITY-1:0][1:0] retention_position;
   logic [CAPACITY-1:0][PTR_WIDTH-1:0] retention_pointer;
   wire [1:0] consumed_update;
+  wire [1:0][1:0] consumed_read_stall;
   wire [1:0] consumed_retained;
+  wire [CAPACITY-1:0] updates_after_second = updating &
+    ~((CAPACITY'(1) << head_index) | (CAPACITY'(1) << second_index));
+  wire refill_stalls_pair = data_refill_write && occupancy > 1 && read_valid &&
+    !data_read_ready && !dequeue && !exception_valid && !bpu_s2 && !bpu_s3 && !fencei;
+  // The clean refill itself can own the single-port DataArray. Check that
+  // FTQ and MainPipe could otherwise consume this exact head.
+  wire head_blocked_on_update = ftq_valid && main_dequeue_matches && main_s1_ready &&
+    (data_read_ready || data_refill_write) && !read_valid && !dequeue &&
+    !bpu_s2 && !bpu_s3 && !fencei;
+  wire [1:0] read_stall_position = !refill_stalls_pair ? 2'd0 :
+    !second_visible && updating == (CAPACITY'(1) << second_index) ? 2'd1 :
+    second_visible && updating != 0 && updating == updates_after_second ? 2'd2 : 2'd0;
   for (genvar b = 0; b < 2; b++) begin : g_delivery
     wire [PTR_WIDTH-2:0] idx = head_index + (PTR_WIDTH-1)'(b);
     assign consumed_update[b] = !reset && dequeue && (b == 0 || read_two) &&
@@ -670,6 +685,8 @@ module frontend_icache_waylookup_funcov #(
       dequeue_id[b] == tracked_id[idx] && dequeue_payload[b][128:45] == updated_payload[idx][128:45] &&
       (!dequeue_crosses[b] || dequeue_payload[b][44:0] == updated_payload[idx][44:0]) &&
       !redirect_flush && !bpu_flush && !updating[idx] && correct_metadata;
+    assign consumed_read_stall[b] = consumed_update[b] && correct_movement && !fencei ?
+      tracked_read_stall[idx] : 2'd0;
     assign consumed_retained[b] = head_consumed && (b == 0 || pair_consumed) &&
       retained[idx] && read_ptr + PTR_WIDTH'(b) == retention_pointer[idx] &&
       !exception_valid && correct_metadata && correct_movement;
@@ -679,11 +696,13 @@ module frontend_icache_waylookup_funcov #(
       if (reset || redirect_flush || bpu_flush || !live_mask[i] ||
           (dequeue && (i == int'(head_index) || (read_two && i == int'(second_index))))) begin
         tracked[i] <= 0;
+        tracked_head_block[i] <= 0;
       end else if (updating[i]) begin
         automatic logic first = entry_set0[i] == refill_set;
         automatic logic [3:0] ways = first ? entry_way0[i] : entry_way1[i];
         automatic logic match_tag = tags[i] == refill_tag;
         automatic logic [128:0] payload = stored((PTR_WIDTH-1)'(i));
+        automatic logic head_changes;
         if (first) begin
           payload[81:78] = match_tag ? refill_way : '0;
           if (match_tag) payload[77:46] = refill_rvc;
@@ -692,8 +711,13 @@ module frontend_icache_waylookup_funcov #(
           payload[36:33] = match_tag ? refill_way : '0;
           if (match_tag) payload[32:0] = {refill_rvc, ^{refill_tag,refill_rvc}};
         end
-        tracked[i] <= read_gate_ok && original_present[i] && $onehot(refill_way) &&
-          (match_tag ? ways == 0 : ways == refill_way);
+        head_changes = i == int'(head_index) && head_blocked_on_update &&
+          payload != stored((PTR_WIDTH-1)'(i));
+        tracked[i] <= read_gate_ok && $onehot(refill_way) &&
+          (head_changes || (original_present[i] &&
+            (read_stall_position != 0 || (match_tag ? ways == 0 : ways == refill_way))));
+        tracked_read_stall[i] <= read_stall_position;
+        tracked_head_block[i] <= head_changes;
         tracked_id[i] <= original_identity[i];
         tracked_ptr[i] <= read_ptr + PTR_WIDTH'((i-int'(head_index)+CAPACITY)%CAPACITY);
         updated_payload[i] <= payload;
@@ -703,6 +727,45 @@ module frontend_icache_waylookup_funcov #(
         updated_multiple[i] <= !$onehot(active_update);
         updated_tail[i] <= i == int'(last_live_index) && occupancy > 2;
       end else if (!correct_metadata || !correct_movement) tracked[i] <= 0;
+      if (fencei || (!updating[i] && read_ptr != tracked_ptr[i]))
+        tracked_head_block[i] <= 0;
+      if (fencei) tracked_read_stall[i] <= '0;
+    end
+  end
+
+  // Keep the fault witness through ordered consumption of older normal entries.
+  // The exception pointer and the payload include the full queue generation.
+  logic checking_fault_isolation, fault_consumed;
+  logic [PTR_WIDTH-1:0] isolated_fault_ptr, next_fault_read, fault_write_ptr;
+  logic [58:0] isolated_fault_context;
+  logic [1:0] isolated_fault_source, isolated_fault_position;
+  wire fault_isolation_context = queue_context && !bpu_s2 && !bpu_s3 && !fencei;
+  wire fault_intact = checking_fault_isolation && exception_pending && !write_ready &&
+    exception_ptr == isolated_fault_ptr && exception_context == isolated_fault_context &&
+    write_ptr == fault_write_ptr && read_ptr == next_fault_read;
+  wire consumes_isolated_fault = fault_isolation_context && fault_intact && !enqueue &&
+    head_consumed && !read_two && read_ptr == isolated_fault_ptr &&
+    (!second_visible || read_fault[1][58:56] == 0);
+  always_ff @(posedge clock) begin
+    fault_consumed <= consumes_isolated_fault;
+    if (!fault_isolation_context) begin
+      checking_fault_isolation <= 1'b0;
+    end else if (enqueue) begin
+      checking_fault_isolation <= write_exception && !exception_valid && !write_two &&
+        (!dequeue || (head_consumed && (dequeued == 1 || pair_consumed)));
+      isolated_fault_ptr <= write_ptr;
+      fault_write_ptr <= write_ptr + 1'b1;
+      next_fault_read <= read_ptr + PTR_WIDTH'(dequeued);
+      isolated_fault_context <= write_fault;
+      isolated_fault_source <= write_backend_fault ? 2'd1 : prefetch_pair_has_itlb_fault ? 2'd2 : 2'd0;
+      isolated_fault_position <= occupancy == PTR_WIDTH'(dequeued) ? 2'd0 :
+        occupancy == PTR_WIDTH'(dequeued) + 1'b1 ? 2'd1 : 2'd2;
+    end else if (!fault_intact || consumes_isolated_fault) begin
+      checking_fault_isolation <= 1'b0;
+    end else if (dequeue) begin
+      checking_fault_isolation <= head_consumed &&
+        (!read_two || (pair_consumed && read_ptr + 1'b1 != isolated_fault_ptr));
+      next_fault_read <= read_ptr + PTR_WIDTH'(dequeued);
     end
   end
 
@@ -810,12 +873,13 @@ module frontend_icache_waylookup_funcov #(
       bins second_tail_shared[] = {[24:27]};
       bins interleave[] = {[28:31]};
     }
-    consumed_fault_position_cp: coverpoint original_fault_position[head_index]
-      iff (head_consumed && !read_two && originally_exceptional[head_index] &&
-        exception_pending && exception_ptr == read_ptr && !write_ready) {
-      bins first_candidate = {0};
-      bins second_candidate = {1};
-      bins later_entry = {2};
+    consumed_fault_position_cp: coverpoint {isolated_fault_source, isolated_fault_position}
+      iff (!reset && fault_consumed && exception_valid && !write_ready &&
+        exception_ptr == isolated_fault_ptr && exception_context == isolated_fault_context &&
+        read_ptr == isolated_fault_ptr + 1'b1 && write_ptr == fault_write_ptr && occupancy == 0) {
+      bins single_itlb[] = {[0:2]};
+      bins backend[] = {[4:6]};
+      bins shared_itlb[] = {[8:10]};
     }
     split_original_pair_cp: coverpoint split_had_exception iff (
       head_consumed && split_first && read_ptr == split_second_ptr && !read_two &&
@@ -833,6 +897,7 @@ module frontend_icache_waylookup_funcov #(
     single_fault_source_cp: coverpoint {original_backend_fault[head_index],
       read_fault[0][58:56], read_fault[0][0]}
       iff (head_consumed && !read_two && !opened_dual[head_index] &&
+        !original_pair_fault[head_index] &&
         originally_exceptional[head_index] && started_empty[head_index] &&
         exception_pending && exception_ptr == read_ptr && !write_ready) {
       wildcard bins itlb_pf = {5'b0001?};
@@ -1068,18 +1133,15 @@ module frontend_icache_waylookup_funcov #(
       bins second_candidate[] = {[4:7]};
       bins later_entry[] = {[8:11]};
     }
-    update_position_cp: coverpoint {update_expected_at_first, update_expected_at_second,
-      refill_late_entry, refill_consumer_width != 0}
-      iff (!reset && check_refill && !refill_was_corrupt && correct_metadata) {
-      wildcard bins head_only = {4'b100?};
-      wildcard bins second_only = {4'b010?};
-      wildcard bins after_second = {4'b001?};
+    stalled_update_delivery_cp: coverpoint (consumed_read_stall[0] |
+      consumed_read_stall[1]) iff (|consumed_read_stall) {
+      // Two entries can close witnesses from different refills on one dequeue.
+      wildcard bins second_only = {2'b?1};
+      wildcard bins after_second = {2'b1?};
     }
     concurrent_response_cp: coverpoint {refill_was_corrupt, refill_with_enqueue,
       refill_with_redirect, refill_with_bpu, refill_bpu_matches}
-      iff (state_ok && check_refill && (refill_with_redirect || refill_with_bpu)) {
-      bins clean_redirect = {5'b00100};
-      bins corrupt_redirect = {5'b10100};
+      iff (state_ok && check_refill && refill_with_bpu) {
       wildcard bins clean_with_bpu_match = {5'b0?011};
       wildcard bins corrupt_with_bpu_match = {5'b1?011};
       wildcard bins clean_with_bpu_miss = {5'b0?010};
@@ -1103,7 +1165,8 @@ module frontend_icache_waylookup_funcov #(
       bins corrupt_main_cancelled = {2'b11};
     }
     head_update_cp: coverpoint !consumed_update[0]
-      iff (consumed_update[0] && position_kind[head_index][1:0] == 0) {
+      iff (consumed_update[0] && tracked_head_block[head_index] && correct_movement &&
+        !fencei && position_kind[head_index][1:0] == 0) {
       bins blocks_head_read = {0};
     }
     second_refill_changes_selection_cp: coverpoint {observed_line_eviction, observed_affected_line}
@@ -1150,4 +1213,40 @@ module frontend_icache_waylookup_funcov #(
   icache_waylookup_queue_cg queue = new;
   icache_waylookup_flush_cg flush_events = new;
   icache_waylookup_refill_update_cg refill_update = new;
+endmodule
+
+// Both FTQ and PrefetchPipe suppress their valid outputs during Redirect.
+// Observe their candidates before those gates and check the post-edge queue.
+module frontend_icache_waylookup_redirect_funcov #(
+  parameter int FTQ_INDEX_WIDTH = 6
+) (
+  input logic clock, reset,
+  input logic [FTQ_INDEX_WIDTH:0] bpu_ptr, fetch_ptr, commit_ptr,
+  input logic redirect_refill_edge, refill_corrupt, refill_matches_entry,
+  input logic main_dequeue_matches, prefetch_enqueue_candidate, redirect_queue_cleared
+);
+  localparam logic [FTQ_INDEX_WIDTH:0] FTQ_LIMIT = (1 << FTQ_INDEX_WIDTH) - 1;
+  wire ftq_has_prediction = bpu_ptr[FTQ_INDEX_WIDTH] ^ fetch_ptr[FTQ_INDEX_WIDTH] ^
+    (bpu_ptr[FTQ_INDEX_WIDTH-1:0] > fetch_ptr[FTQ_INDEX_WIDTH-1:0]);
+  wire [FTQ_INDEX_WIDTH:0] fetch_distance = fetch_ptr - commit_ptr;
+  wire main_candidate = ftq_has_prediction && fetch_distance < FTQ_LIMIT && main_dequeue_matches;
+  logic [1:0] redirect_refill_case;
+  always_ff @(posedge clock) begin
+    redirect_refill_case <= '0;
+    if (!reset && redirect_refill_edge) begin
+      if (!refill_corrupt && refill_matches_entry && prefetch_enqueue_candidate && main_candidate)
+        redirect_refill_case <= 2'd1;
+      if (refill_corrupt && (prefetch_enqueue_candidate || main_candidate))
+        redirect_refill_case <= 2'd2;
+    end
+  end
+  covergroup icache_waylookup_redirect_refill_cg @(posedge clock);
+    option.per_instance = 1;
+    redirect_refill_candidates_cp: coverpoint redirect_refill_case
+      iff (!reset && redirect_queue_cleared) {
+      bins clean_matched_read_and_write = {1};
+      bins corrupt_pending_read_or_write = {2};
+    }
+  endgroup
+  icache_waylookup_redirect_refill_cg redirect_refill = new;
 endmodule

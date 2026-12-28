@@ -34,7 +34,7 @@ def _program(count, stride):
     return ProgramImage(bytes(image), CACHEABLE_BASE)
 
 
-def _call_return_program(depth=12, *, stride=128, ret=None):
+def _call_return_program(depth=12, *, stride=128, ret=None, direct_ret=False):
     # Reuse one static RET with multiple targets. Nested returns invalidate
     # the fast RAS prediction while the full RAS can still resolve the target.
     if ret is None:
@@ -53,7 +53,11 @@ def _call_return_program(depth=12, *, stride=128, ret=None):
         offset = stride * frame
         saved_reg = frame + 9
         emit(offset, 0x00008013 | (saved_reg << 7))
-        emit(offset + 4, encode_jal_x0(stride - 4) | (1 << 7), "call", offset + stride)
+        # The exception workload has an established backend trace redirect
+        # to its separate RET page. The cold-RET workload needs a direct
+        # last call to reach that page in predictor order.
+        target = ret if direct_ret and frame == depth - 1 else offset + stride
+        emit(offset + 4, encode_jal_x0(target - offset - 4) | (1 << 7), "call", target)
     emit(ret, 0x00008067, "ret", stride * (depth - 1) + 8)
     for frame in range(depth - 1, 0, -1):
         offset = stride * frame
@@ -444,6 +448,86 @@ def _exercise_queue_boundaries(case, rows, occupancies):
         env.step(192)
 
 
+def _exercise_s3_wrap_pressure(case, rows):
+    env = case.env
+    # Change the alignment of backend stalls relative to the FTQ wrap,
+    # rather than starting each stall at a fixed cycle in the return loop.
+    for offset in (48, 52, 56, 60, 62, 63):
+        if not run_until(env, lambda: rows[-1]["bpu_next"] % 64 == offset,
+                         max_cycles=512):
+            continue
+        with stall_backend(env, cycles=0):
+            run_until(env, lambda: _occupancy(rows[-1]) >= 1,
+                      max_cycles=96)
+            env.step(4 + offset % 8)
+        env.step(96)
+
+
+def _exercise_s3_translation(case, rows):
+    env = case.env
+    # rs1=False selects the supplied virtual address; rs2=True selects
+    # all ASIDs. Keep translations for the other call frames warm.
+    for page in range(12, -1, -1):
+        addr = CACHEABLE_BASE + page * 4096
+        env.pulse_sfence(addr=addr, rs1=0, rs2=1)
+        env.step(192)
+
+
+def _exercise_ret_translation(case, rows, ret, stride):
+    env = case.env
+    ret_page = CACHEABLE_BASE + ret
+    # Invalidate the RET page while the caller chain is still being fetched.
+    # Other translations remain warm and S0 can admit the return block in
+    # time for the subsequent S3 prediction correction.
+    for frame in (2, 3, 4, 5, 6, 7, 8, 9) * 3:
+        pc = CACHEABLE_BASE + frame * stride
+        if not run_until(env, lambda: rows[-1]["pf"]["valid"]
+                         and rows[-1]["pf"]["ready"]
+                         and (rows[-1]["pf"]["owner"][1] << 1) in (pc, pc + 4),
+                         max_cycles=512):
+            continue
+        start = len(rows)
+        env.pulse_sfence(addr=ret_page, rs1=0, rs2=1)
+        env.step(160)
+        if any(row["stage"] == 3 and row["pf"].get("phase") == "itlb_wait"
+               and row["pf"]["held"][0] == row["boundary"] for row in rows[start:]):
+            break
+
+
+def _exercise_single_entry_wrap(case, rows):
+    env = case.env
+    # Delay the demand refill and the following instruction translation
+    # independently. Requests span different pages, so a single completed
+    # lookup can remain queued while the next query waits for its PTW.
+    SetIcachePrefetch(False).run(env)
+    try:
+        for latency in (24, 40, 64):
+            env.ptw_agent.configure(mode="sv39", latency=latency,
+                                    response_source="model", compare_drive_source="model")
+            for offset in (40, 48, 54, 58, 62):
+                if not run_until(env, lambda: rows[-1]["bpu_next"] % 64 == offset
+                                 and not env.icache_agent.pending
+                                 and not env.ptw_agent.pending, max_cycles=1024):
+                    continue
+                env.icache_agent.configure(hit_latency=8, miss_latency=160, miss_rate=1.0,
+                                           seed=0xB2F3, back_to_back_rate=0.0)
+                start = len(rows)
+                env.pulse_sfence(rs1=1, rs2=1)
+                with env.component_fence_i(reason="bpu-s3-cold-translation-and-demand"):
+                    env.step(1)
+                env.step(640)
+                if any(row["stage"] == 3 and _occupancy(row) == 1
+                       and _relation(row["boundary"], row["tail"]) == "wrap-earlier"
+                       and not row["exception"] and not row["refill"]
+                       and not (row["pf"]["write"] and row["pf"]["writable"])
+                       and not (row["main"]["lookup_valid"] and row["main"]["lookup_ready"])
+                       for row in rows[start:]):
+                    env.step(512)
+                    return
+    finally:
+        SetIcachePrefetch(True).run(env)
+
+
 def _exercise_cold_miss(case, rows):
     env = case.env
     case.wait_until(rows, lambda _: not env.icache_agent.pending, max_cycles=256,
@@ -467,21 +551,22 @@ def _exercise_cold_miss(case, rows):
 
 def _capture_training(case, *, s3=False, translated=False, latency=8, slow_predictor=False,
                       queue_hold_cycles=(), exercise_refill=False, closure_target=None,
-                      stride=None):
+                      stride=None, ret=None):
     env = case.env
     if s3:
-        image, trace = _call_return_program(stride=stride or (4096 if translated else 128))
+        image, trace = _call_return_program(stride=stride or (4096 if translated else 128),
+                                            ret=ret, direct_ret=ret is not None)
     else:
         image, trace = _program(96, 64), None
     case.initialize(make_program_init_config(
-        env.config, reset_vector=CACHEABLE_BASE, bare_mode=not translated, images=(image,),
+        env.config, reset_vector=image.base_addr, bare_mode=not translated, images=(image,),
         icache_parameters={"hit_latency": 8, "miss_latency": 8 if slow_predictor or exercise_refill else latency,
                            "miss_rate": 1.0,
                            "seed": 0xB2F3, "back_to_back_rate": 0.0},
         before_release=(SetIcachePrefetch(True),),
     ))
     if translated:
-        _map_instruction_pages(env, 16 * 4096, latency=24)
+        _map_instruction_pages(env, max(16 * 4096, len(image.payload)), latency=24)
     if trace is not None:
         env.backend_model.set_golden_trace(trace)
     with case.capture(_observer()) as rows:
@@ -549,13 +634,13 @@ def _capture_training(case, *, s3=False, translated=False, latency=8, slow_predi
         if closure_target == "S3-main-s1":
             _exercise_cold_miss(case, rows)
             _exercise_queue_boundaries(case, rows, (1, 8))
-        if closure_target in {"S3-pf-s0", "S3-pf-s1"}:
+        if closure_target in {"S3-pf-s0", "S3-pf-s1", "S3-way-empty"}:
             # Revisit trained return targets with cold translations while
             # preserving the predictor's branch and RAS history.
             for page in (CACHEABLE_BASE + 12 * 4096, CACHEABLE_BASE + 11 * 4096):
                 env.pulse_sfence(addr=page, rs1=1)
                 env.step(512)
-        if closure_target == "S3-pf-s1":
+        if closure_target in {"S3-pf-s1", "S3-way-empty"}:
             # Invalidate the common RET page when prefetch approaches the
             # jump back to it. The PTW agent supplies the new translation.
             ret_page = CACHEABLE_BASE + 12 * 4096
@@ -567,6 +652,15 @@ def _capture_training(case, *, s3=False, translated=False, latency=8, slow_predi
                 if found:
                     env.pulse_sfence(addr=ret_page, rs1=1)
                 env.step(128)
+        if closure_target == "S3-pf-s1":
+            _exercise_s3_translation(case, rows)
+            _exercise_s3_wrap_pressure(case, rows)
+        if closure_target == "S3-way":
+            _exercise_s3_wrap_pressure(case, rows)
+        if closure_target == "S3-ret-itlb":
+            _exercise_ret_translation(case, rows, ret, stride)
+        if closure_target == "S3-way-wrap":
+            _exercise_single_entry_wrap(case, rows)
     return rows
 
 
@@ -763,24 +857,24 @@ def test_bpu_flush_s2_reachability(env, prefix, expected, record_property):
         for action, relation in (("cancel", "equal"), ("advance", "earlier"),
                                  ("cancel", "wrap-later"), ("advance", "wrap-earlier"))
         if phase != "meta_query" or (action, relation) == ("cancel", "wrap-later")
-    ), pending=True),
+    )),
     _reachability_case(8, "S3-way-empty", ("keep-match",)),
     _reachability_case(10, "S3-way", tuple(
         f"{size}-{action}-{relation}" for size in ("one", "many")
         for action, relation in (("drop", "equal"), ("keep", "earlier"),
                                  ("drop", "wrap-later"), ("keep", "wrap-earlier"))
         if (action, relation) != ("keep", "earlier")
-    ), pending=True),
+    )),
 ])
 def test_bpu_flush_s3_reachability(env, prefix, expected, record_property):
     case = DirectedDutCase(env)
     candidates = Counter()
     # The translated return workload produces genuine empty-queue windows
     # after a previously registered entry has drained.
-    target = "S3-pf-s1" if prefix == "S3-way-empty" else prefix
+    target = prefix
     hits, first_hit = _pipeline_evidence(_capture_training(
-        case, s3=True, translated=target in {"S3-pf-s0", "S3-pf-s1"},
-        latency=64 if target in {"S3-main-s1", "S3-pf-s0", "S3-pf-s1"} else 8,
+        case, s3=True, translated=target in {"S3-pf-s0", "S3-pf-s1", "S3-way-empty"},
+        latency=64 if target in {"S3-main-s1", "S3-pf-s0", "S3-pf-s1", "S3-way-empty"} else 8,
         queue_hold_cycles=_SINGLE_ENTRY_HOLD_CYCLES if prefix == "S3-way" else (),
         exercise_refill=prefix == "S3-main-s1", closure_target=target,
     ), candidates=candidates)
@@ -792,6 +886,27 @@ def test_bpu_flush_s3_reachability(env, prefix, expected, record_property):
         additional, additional_first = _pipeline_evidence(_capture_training(
             case, s3=True, latency=64, exercise_refill=True,
             closure_target="S3-main-s1", stride=16 * 1024 if prefix == "S3-main-s1" else None,
+        ), candidates=candidates)
+        case.assert_clean()
+        hits.update(additional)
+        for key, value in additional_first.items():
+            first_hit.setdefault(key, value)
+    if prefix == "S3-pf-s1":
+        for options in (
+            dict(queue_hold_cycles=_SINGLE_ENTRY_HOLD_CYCLES, closure_target="S3-way"),
+            dict(translated=True, stride=128, ret=8 * 4096, closure_target="S3-ret-itlb"),
+        ):
+            additional, additional_first = _pipeline_evidence(_capture_training(
+                case, s3=True, **options,
+            ), candidates=candidates)
+            case.assert_clean()
+            hits.update(additional)
+            for key, value in additional_first.items():
+                first_hit.setdefault(key, value)
+    if prefix == "S3-way":
+        additional, additional_first = _pipeline_evidence(_capture_training(
+            case, s3=True, translated=True, stride=4096, latency=8,
+            closure_target="S3-way-wrap",
         ), candidates=candidates)
         case.assert_clean()
         hits.update(additional)

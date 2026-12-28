@@ -511,3 +511,68 @@ module frontend_icache_ecc_flush_context_funcov (
   endgroup
   icache_redirect_ecc_context_cg redirect_ecc_context = new;
 endmodule
+
+// FTQ hides both hardware candidates on the redirect edge. Use the old
+// producer pointers and payloads, then observe the receiving interfaces.
+module frontend_icache_redirect_entry_funcov #(
+  parameter int FTQ_INDEX_WIDTH = 6
+) (
+  input logic clock, reset, redirect, isolated,
+  input logic [FTQ_INDEX_WIDTH:0] prediction_ptr, fetch_ptr, prefetch_ptr, commit_ptr,
+  input logic [56:0] fetch_owner, prefetch_owner, main_s1_owner, prefetch_s1_owner,
+  input logic [56:0] main_admitted_owner, prefetch_admitted_owner,
+  input logic main_matches_head, main_ready, prefetch_ready,
+  input logic main_accept, prefetch_accept, prefetch_software,
+  input logic queue_dequeue, data_issued, main_s1_valid, prefetch_s1_valid
+);
+  localparam logic [FTQ_INDEX_WIDTH:0] FTQ_LIMIT = (1 << FTQ_INDEX_WIDTH) - 1;
+
+  function automatic logic younger(
+    input logic [FTQ_INDEX_WIDTH:0] lhs, rhs
+  );
+    return lhs[FTQ_INDEX_WIDTH] ^ rhs[FTQ_INDEX_WIDTH] ^
+      (lhs[FTQ_INDEX_WIDTH-1:0] > rhs[FTQ_INDEX_WIDTH-1:0]);
+  endfunction
+
+  wire main_waiting = younger(prediction_ptr, fetch_ptr) &&
+    fetch_ptr - commit_ptr < FTQ_LIMIT && main_matches_head && main_ready;
+  wire prefetch_waiting = younger(prediction_ptr, prefetch_ptr) && prefetch_ready;
+  logic main_watching, prefetch_watching, main_pass, prefetch_pass;
+  logic [56:0] cancelled_main, cancelled_prefetch;
+  wire old_main_s1 = main_s1_valid && main_s1_owner == cancelled_main;
+  wire old_prefetch_s1 = prefetch_s1_valid && prefetch_s1_owner == cancelled_prefetch;
+
+  always_ff @(posedge clock) begin
+    main_pass <= 1'b0;
+    prefetch_pass <= 1'b0;
+    if (reset || !isolated) begin
+      main_watching <= 1'b0;
+      prefetch_watching <= 1'b0;
+    end else if (redirect) begin
+      main_watching <= main_waiting && !main_accept && !queue_dequeue && !data_issued;
+      prefetch_watching <= prefetch_waiting && !prefetch_accept;
+      cancelled_main <= fetch_owner;
+      cancelled_prefetch <= prefetch_owner;
+    end else begin
+      if (old_main_s1 || main_accept) begin
+        main_watching <= 1'b0;
+        main_pass <= main_watching && !old_main_s1 && main_accept &&
+          main_admitted_owner != cancelled_main;
+      end
+      if (old_prefetch_s1 || (prefetch_accept && !prefetch_software)) begin
+        prefetch_watching <= 1'b0;
+        prefetch_pass <= prefetch_watching && !old_prefetch_s1 && prefetch_accept &&
+          !prefetch_software && prefetch_admitted_owner != cancelled_prefetch;
+      end
+    end
+  end
+
+  covergroup icache_redirect_entry_cg @(posedge clock);
+    option.per_instance = 1;
+    cancelled_entry_cp: coverpoint {main_pass, prefetch_pass} iff (!reset) {
+      wildcard bins hardware_prefetch = {2'b?1};
+      wildcard bins main_fetch = {2'b1?};
+    }
+  endgroup
+  icache_redirect_entry_cg entry = new;
+endmodule

@@ -65,6 +65,12 @@ SV temporal sampling follows the generated DUT's transaction boundaries:
   `useBypass` input handshake; they do not require another input handshake in
   the output cycle. Flush cancels that pending bypass observation.
 
+For ICache DEGR-016 and DEGR-018, enable `+define+FRONTEND_FUNCOV_TWO_FETCH_REASON`
+in the simulator flags when the emitted MainPipe RTL retains
+`io_toFtq_perf_twoFetchFailReason`. The `observed_reason_cp` bins then use the
+actual code sampled on S0 acceptance and attributed to the same S1 delivery.
+Builds that omit the performance signal still collect the scenario coverage.
+
 ## Retained Python and Toffee implementation
 
 - `recorder.py`: `FrontendFuncovSampleHub` loads the legacy Toffee registry,

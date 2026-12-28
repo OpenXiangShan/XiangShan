@@ -5348,6 +5348,14 @@ bind ICache frontend_icache_mainpipe_funcov
     .fencei(io_fencei),
     .second_candidate(mainPipe.io_fromFtq_bits_req_1_valid),
     .second_metadata(mainPipe.io_fromWayLookup_bits_wayLookupInfo_1_valid),
+    // The performance output is emitted only when the RTL enables counters.
+`ifdef FRONTEND_FUNCOV_TWO_FETCH_REASON
+    .two_fetch_reason_visible(1'b1),
+    .two_fetch_fail_reason(mainPipe.io_toFtq_perf_twoFetchFailReason),
+`else
+    .two_fetch_reason_visible(1'b0),
+    .two_fetch_fail_reason(2'b00),
+`endif
     .second_accepted(mainPipe.io_toWayLookup_realTwoFetchValid),
     .candidate_banks({mainPipe.io_fromFtq_bits_req_1_bankSel_1,
       mainPipe.io_fromFtq_bits_req_1_bankSel_0,
@@ -5516,6 +5524,7 @@ bind ICache frontend_icache_waylookup_funcov #(
     .second_visible(wayLookup.io_toMainPipe_bits_wayLookupInfo_1_valid),
     .ftq_valid(mainPipe.io_fromFtq_valid),
     .data_read_ready(mainPipe.io_dataRead_req_ready),
+    .main_s1_ready(mainPipe.s1_ready),
     .ftq_pair(mainPipe.io_fromFtq_bits_req_1_valid),
     .main_data_conflict(u_icache_mainpipe_funcov.bank_conflict),
     .main_attribute_block(u_icache_mainpipe_funcov.blocked_by_attribute),
@@ -5594,6 +5603,7 @@ bind ICache frontend_icache_waylookup_funcov #(
     .write_fault({wayLookup.io_write_bits_exceptionEntry_itlbException_value, wayLookup.io_write_bits_exceptionEntry_gpAddr_addr, wayLookup.io_write_bits_exceptionEntry_isForVSnonLeafPTE}),
     .refill(wayLookup.io_update_valid),
     .refill_corrupt(wayLookup.io_update_bits_corrupt),
+    .data_refill_write(dataArray.io_write_req_valid && dataArray.io_write_req_ready),
     .refill_tag(wayLookup.io_update_bits_blkPAddr[41:6]),
     .refill_set(wayLookup.io_update_bits_vSetIdx),
     .refill_way(wayLookup.io_update_bits_waymask),
@@ -5872,6 +5882,20 @@ bind ICache frontend_icache_sram_funcov #(
     .response_source(u_icache_missunit_funcov.response_source),
     .response_block(u_icache_missunit_funcov.response_block),
     .corrupt_response_ok(u_icache_missunit_funcov.checked_response),
+    .response_denied(missUnit.io_resp_bits_denied),
+    .main_s1_lines({mainPipe.s1_valid && mainPipe.s1_req_1_valid &&
+        mainPipe.s1_req_1_vAddr_0_addr[4] && mainPipe.s1_req_1_endPosition[4],
+      mainPipe.s1_valid && mainPipe.s1_req_1_valid,
+      mainPipe.s1_valid && mainPipe.s1_req_0_vAddr_0_addr[4] && mainPipe.s1_req_0_endPosition[4],
+      mainPipe.s1_valid}),
+    .main_s1_sets({mainPipe.s1_req_1_vSetIdx_1, mainPipe.s1_req_1_vSetIdx_0,
+      mainPipe.s1_req_0_vSetIdx_1, mainPipe.s1_req_0_vSetIdx_0}),
+    .main_s1_tag(mainPipe.s1_wayLookupEntry_0_pTag),
+    .main_refill_bypass({mainPipe.s1_mshrValid_1_1, mainPipe.s1_mshrValid_1_0,
+      mainPipe.s1_mshrValid_0_1, mainPipe.s1_mshrValid_0_0}),
+    .main_refill_bypass_q({mainPipe.s1_mshrValidReg_1_1, mainPipe.s1_mshrValidReg_1_0,
+      mainPipe.s1_mshrValidReg_0_1, mainPipe.s1_mshrValidReg_0_0}),
+    .main_bus_exception({mainPipe.s1_tlException_reg_1_value, mainPipe.s1_tlException_reg_value}),
     .data_response_fire(mainPipe.s1_fire),
     .data_error(mainPipe.io_toIfu_req_bits_info_0_icacheMeta_exception_value != 0 ||
       (mainPipe.io_toIfu_req_bits_info_1_valid &&
@@ -6318,15 +6342,74 @@ bind ICache frontend_icache_ecc_funcov
     .reported_data_source(mainPipe.io_error_bits_errorSource)
   );
 
+bind Frontend frontend_icache_waylookup_redirect_funcov #(
+  .FTQ_INDEX_WIDTH($bits(inner_ftq.fetchPtr_ptrs_0_value))
+) u_icache_waylookup_redirect_funcov (
+  .clock(clock), .reset(_resetGen_o_reset),
+  .bpu_ptr({inner_ftq.bpuPtr_ptrs_0_flag, inner_ftq.bpuPtr_ptrs_0_value}),
+  .fetch_ptr({inner_ftq.fetchPtr_ptrs_0_flag, inner_ftq.fetchPtr_ptrs_0_value}),
+  .commit_ptr({inner_ftq.commitPtr_ptrs_0_flag, inner_ftq.commitPtr_ptrs_0_value}),
+  .redirect_refill_edge(inner_icache.u_icache_waylookup_funcov.redirect_refill_edge),
+  .refill_corrupt(inner_icache.wayLookup.io_update_bits_corrupt),
+  .refill_matches_entry(inner_icache.u_icache_waylookup_funcov.refill_matches_entry),
+  .main_dequeue_matches(inner_icache.u_icache_waylookup_funcov.main_dequeue_matches),
+  .prefetch_enqueue_candidate(inner_icache.prefetcher.s1_valid &&
+    !inner_icache.prefetcher.s1_req_0_source_value &&
+    (inner_icache.prefetcher.s1_state == 3'd3 ||
+     (inner_icache.prefetcher.s1_state == 3'd0 && inner_icache.prefetcher.tlbValidLatch))),
+  .redirect_queue_cleared(inner_icache.u_icache_waylookup_funcov.redirect_queue_cleared)
+);
+
 bind Frontend frontend_icache_ecc_report_funcov u_icache_ecc_report_funcov (
   .clock(clock), .reset(_resetGen_o_reset),
   .transfer(inner_icache.mainPipe.s1_fire && inner_ifu.s0_fire),
   .local_pass(inner_icache.u_icache_ecc_funcov.local_pass),
+  .dual_priority_layout(inner_icache.u_icache_ecc_funcov.dual_priority_layout),
   .signature_bits(inner_icache.u_icache_ecc_funcov.fault_shape),
   .expected_address(inner_icache.u_icache_ecc_funcov.priority_address),
   .expected_source(inner_icache.u_icache_ecc_funcov.priority_data_source),
   .beu_valid(io_error_valid), .beu_address(io_error_bits_errorPaddr),
   .beu_source(io_error_bits_errorSource), .beu_severity(io_error_bits_severity)
+);
+
+bind Frontend frontend_icache_redirect_entry_funcov #(
+  .FTQ_INDEX_WIDTH($bits(inner_ftq.fetchPtr_ptrs_0_value))
+) u_icache_redirect_entry_funcov (
+  .clock(clock), .reset(_resetGen_o_reset),
+  .redirect(inner_icache.io_fromFtq_redirectFlush),
+  .isolated(!inner_icache.io_fencei && !inner_icache.io_fromFtq_flushFromBpu_s2_valid &&
+    !inner_icache.io_fromFtq_flushFromBpu_s3_valid && !inner_icache.missUnit.io_resp_valid),
+  .prediction_ptr({inner_ftq.bpuPtr_ptrs_0_flag, inner_ftq.bpuPtr_ptrs_0_value}),
+  .fetch_ptr({inner_ftq.fetchPtr_ptrs_0_flag, inner_ftq.fetchPtr_ptrs_0_value}),
+  .prefetch_ptr({inner_ftq.pfPtr_ptrs_0_flag, inner_ftq.pfPtr_ptrs_0_value}),
+  .commit_ptr({inner_ftq.commitPtr_ptrs_0_flag, inner_ftq.commitPtr_ptrs_0_value}),
+  .fetch_owner(inner_icache.u_icache_mainpipe_funcov.request0),
+  .prefetch_owner({inner_ftq.pfPtr_ptrs_0_flag, inner_ftq.pfPtr_ptrs_0_value,
+    inner_ftq.prefetchQueue.io_fdip_entries_0_bits_startPc_addr}),
+  .main_s1_owner(inner_icache.u_icache_flush_funcov.main_s1_owner),
+  .prefetch_s1_owner(inner_icache.u_icache_flush_funcov.prefetch_s1_owner),
+  .main_admitted_owner(inner_icache.u_icache_mainpipe_funcov.request0),
+  .prefetch_admitted_owner(inner_icache.u_icache_prefetchpipe_funcov.incoming_owner),
+  .main_matches_head(inner_icache.u_icache_waylookup_funcov.main_dequeue_matches),
+  .main_ready(inner_icache.mainPipe.s0_canAccept),
+  // Ignore the redirect override of s1_nextState. Check when this Prefetch
+  // S1 could be idle using its current FSM state and the real downstream ready.
+  .prefetch_ready(inner_icache.prefetcher.io_metaRead_req_ready &&
+    ((inner_icache.prefetcher.s1_state == 3'd0 && !inner_icache.prefetcher.s1_valid) ||
+     (inner_icache.prefetcher.s2_ready &&
+      (inner_icache.prefetcher.s1_state == 3'd4 ||
+       (inner_icache.prefetcher.s1_state == 3'd3 &&
+        (inner_icache.prefetcher.s1_req_0_source_value || inner_icache.wayLookup.io_write_ready)) ||
+       (inner_icache.prefetcher.s1_state == 3'd0 && inner_icache.prefetcher.s1_valid &&
+        inner_icache.prefetcher.tlbValidLatch && !inner_icache.prefetcher.s1_req_0_source_value &&
+        inner_icache.wayLookup.io_write_ready))))),
+  .main_accept(inner_icache.mainPipe.s0_fire),
+  .prefetch_accept(inner_icache.prefetcher.s0_fire),
+  .prefetch_software(inner_icache.prefetcher.io_fromFtq_bits_req_0_source_value),
+  .queue_dequeue(inner_icache.wayLookup.io_toMainPipe_valid && inner_icache.wayLookup.io_toMainPipe_ready),
+  .data_issued(inner_icache.mainPipe.io_dataRead_req_valid),
+  .main_s1_valid(inner_icache.mainPipe.s1_valid),
+  .prefetch_s1_valid(inner_icache.prefetcher.s1_valid)
 );
 
 bind ICache frontend_icache_flush_funcov

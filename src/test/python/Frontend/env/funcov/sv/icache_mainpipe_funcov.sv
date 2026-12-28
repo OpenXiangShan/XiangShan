@@ -16,6 +16,8 @@ module frontend_icache_mainpipe_funcov (
   input logic [6:0] read_owner,
   input logic accept, flush, data_read,
   input logic second_candidate, second_metadata, second_accepted,
+  input logic two_fetch_reason_visible,
+  input logic [1:0] two_fetch_fail_reason,
   input logic blocked_by_attribute, blocked_by_exception,
   input logic [3:0][7:0] candidate_banks,
   input logic enqueue_second,
@@ -500,6 +502,10 @@ module frontend_icache_mainpipe_funcov (
   // are sampled from the S1 response for that same first-block owner.
   logic gated_candidate, gated_by_mmio, gated_miss_sent;
   logic gated_fault_excluded_second;
+  localparam logic [1:0] NO_META_REASON = 2'd0, HAS_MMIO_REASON = 2'd2;
+  logic [1:0] saved_fail_reason;
+  wire no_meta_encoding_ok = !two_fetch_reason_visible || saved_fail_reason == NO_META_REASON;
+  wire has_mmio_encoding_ok = !two_fetch_reason_visible || saved_fail_reason == HAS_MMIO_REASON;
   logic [1:0] gated_layout_shape;
   main_layout_t gated_layout;
   logic [2:0] saved_first_fault, saved_candidate_fault;
@@ -525,6 +531,7 @@ module frontend_icache_mainpipe_funcov (
       gated_candidate <= second_candidate && !second_accepted && data_read && reads_match &&
         ((certified_fault_without_second_entry && !second_metadata) ||
          (second_metadata && !bank_conflict && blocked_by_attribute && !blocked_by_exception));
+      saved_fail_reason <= two_fetch_fail_reason;
       gated_by_mmio <= second_metadata && blocked_by_attribute;
       gated_fault_excluded_second <= certified_fault_without_second_entry;
       gated_layout_shape <= cross_line;
@@ -966,7 +973,8 @@ module frontend_icache_mainpipe_funcov (
       bins second_enqueued_same_cycle = {1};
     }
     itlb_only_reduces_pair_cp: coverpoint {saved_candidate_fault, saved_candidate_nonleaf}
-      iff (gated_delivery && gated_fault_excluded_second && selected_attribute == 0 &&
+      iff (gated_delivery && gated_fault_excluded_second && no_meta_encoding_ok &&
+        selected_attribute == 0 &&
         !out_pmp_fault && saved_candidate_fault == saved_first_fault) {
       wildcard bins pf = {4'b001?};
       bins target_gpf = {4'b0100};
@@ -982,7 +990,8 @@ module frontend_icache_mainpipe_funcov (
       bins io_mmio = {3'b110};
     }
     pmp_fault_reduces_mmio_pair_cp: coverpoint selected_attribute
-      iff (gated_delivery && gated_by_mmio && out_pmp_fault && out_exception == 3'd3) {
+      iff (gated_delivery && gated_by_mmio && has_mmio_encoding_ok &&
+        out_pmp_fault && out_exception == 3'd3) {
       bins nc = {3'b001};
       bins io = {3'b010};
       bins pmp_mmio = {3'b100};
@@ -991,7 +1000,8 @@ module frontend_icache_mainpipe_funcov (
     }
     mmio_with_itlb_fault_excludes_second_cp: coverpoint {
       saved_candidate_fault, saved_candidate_nonleaf, out_pmp_fault}
-      iff (gated_delivery && gated_fault_excluded_second && saved_first_fault != 0 &&
+      iff (gated_delivery && gated_fault_excluded_second && no_meta_encoding_ok &&
+        saved_first_fault != 0 &&
         saved_candidate_fault == saved_first_fault &&
         selected_attribute inside {3'b001, 3'b010, 3'b100, 3'b101, 3'b110}) {
       wildcard bins pf_only = {5'b001?0};
@@ -1021,11 +1031,20 @@ module frontend_icache_mainpipe_funcov (
     attribute_layout_cross: cross mmio_only_reduces_pair_cp, fault_gate_relation_cp;
     pmp_attribute_layout_cross: cross pmp_fault_reduces_mmio_pair_cp, fault_gate_relation_cp;
     itlb_attribute_cp: coverpoint selected_attribute
-      iff (gated_delivery && gated_fault_excluded_second && saved_first_fault != 0) {
+      iff (gated_delivery && gated_fault_excluded_second && no_meta_encoding_ok &&
+        saved_first_fault != 0) {
       bins attribute[] = {3'b001, 3'b010, 3'b100, 3'b101, 3'b110};
     }
     itlb_attribute_layout_cross: cross mmio_with_itlb_fault_excludes_second_cp,
       itlb_attribute_cp, fault_gate_relation_cp;
+    observed_reason_cp: coverpoint {gated_fault_excluded_second, selected_attribute != 0, saved_fail_reason}
+      iff (two_fetch_reason_visible && gated_delivery &&
+        ((gated_fault_excluded_second && no_meta_encoding_ok) ||
+         (gated_by_mmio && has_mmio_encoding_ok && out_pmp_fault))) {
+      bins no_meta_cacheable = {4'b1000};
+      bins no_meta_noncacheable = {4'b1100};
+      bins mmio_with_pmp_af = {4'b0110};
+    }
     reason_cp: coverpoint {second_metadata, bank_conflict, blocked_by_attribute, blocked_by_exception}
       iff (!reset && accept && data_read && second_candidate && !second_accepted) {
       wildcard bins missing_second_metadata = {4'b0???};

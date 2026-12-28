@@ -471,6 +471,13 @@ module frontend_icache_ecc_funcov (
   wire [15:0] fault_shape = {enabled,captured_lines,predicted_meta,predicted_data,
     |code_flips,|data_flips,|multiple_ways};
   wire valid_report = local_pass && enabled && |expected_fault;
+  // R0 spans two lines, R1 uses one, and all three physical lines are distinct.
+  wire dual_priority_layout = valid_report && captured_lines == 4'b0111 &&
+    captured_multi == 0 && delivered_refill == 0 && only_data_codes_changed &&
+    $onehot(code_flips) &&
+    physical_address[0][47:6] != physical_address[1][47:6] &&
+    physical_address[0][47:6] != physical_address[2][47:6] &&
+    physical_address[1][47:6] != physical_address[2][47:6];
   wire no_report = local_pass && !error_valid && reported_lines == 0;
   wire [7:0] meta_case = {captured_lines, predicted_meta};
   wire separate_heads = physical_address[0][47:6] != physical_address[2][47:6];
@@ -861,7 +868,7 @@ endmodule
 // The integration report is three registers after MainPipe's T+1 result.
 // Shift valid and the full expected payload independently for back-to-back batches.
 module frontend_icache_ecc_report_funcov (
-  input logic clock, reset, transfer, local_pass,
+  input logic clock, reset, transfer, local_pass, dual_priority_layout,
   input logic [15:0] signature_bits,
   input logic [47:0] expected_address, beu_address,
   input logic expected_source, beu_valid, beu_source,
@@ -870,6 +877,7 @@ module frontend_icache_ecc_report_funcov (
   typedef struct packed {
     logic checked;
     logic expect_error;
+    logic dual_priority_layout;
     logic [15:0] shape;
     logic [47:0] address;
     logic source;
@@ -887,7 +895,7 @@ module frontend_icache_ecc_report_funcov (
       previous_error <= 0;
     end else begin
       handshake_q <= transfer;
-      reports[0] <= {handshake_q && local_pass, error_expected, signature_bits,
+      reports[0] <= {handshake_q && local_pass, error_expected, dual_priority_layout, signature_bits,
         expected_address, expected_source};
       reports[1] <= reports[0];
       reports[2] <= reports[1];
@@ -897,6 +905,11 @@ module frontend_icache_ecc_report_funcov (
   covergroup icache_ecc_integration_cg @(posedge clock);
     option.per_instance = 1;
     report_t4_cp: coverpoint reports[2].shape iff (beu_match);
+    dual_priority_position_cp: coverpoint {reports[2].shape[10:3], reports[2].source}
+      iff (beu_match && reports[2].dual_priority_layout) {
+      bins r0_tail_meta_r1_head_data = {9'b0010_0100_0};
+      bins r0_tail_data_r1_head_meta = {9'b0100_0010_1};
+    }
     report_source_cp: coverpoint {beu_valid,beu_valid && beu_source} iff (beu_match) {
       bins address_error = {2'b10};
       bins data_error = {2'b11};

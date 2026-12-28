@@ -7,6 +7,11 @@ module frontend_icache_sram_funcov #(
   input logic [SOURCE_WIDTH-1:0] response_source,
   input logic [41:0] response_block,
   input logic data_response_fire, data_error, corrupt_response_ok,
+  input logic response_denied,
+  input logic [3:0] main_s1_lines, main_refill_bypass, main_refill_bypass_q,
+  input logic [3:0][7:0] main_s1_sets,
+  input logic [35:0] main_s1_tag,
+  input logic [1:0][2:0] main_bus_exception,
   input logic [1:0][3:0][68:0] meta_response,
   input logic [1:0][3:0] meta_response_valid,
   input logic [3:0][7:0] lookup_sets, expected_banks,
@@ -608,6 +613,38 @@ module frontend_icache_sram_funcov #(
       if (require_data && data_response_fire && !data_consumed) follow_response <= 0;
     end
   end
+  // Compare the refill with the accepted S1 reads, not the next S0 port
+  // request. Verify both the line's bypass and the owning block's bus fault
+  // register after the edge, including unrelated blocks in the same bundle.
+  logic fence_error_pending;
+  logic [1:0] fence_error_kind;
+  logic [3:0] fence_expected_bypass;
+  logic [1:0][2:0] fence_expected_exception;
+  logic [3:0] fence_line_match;
+  wire [1:0] fence_block_present = {main_s1_lines[2], main_s1_lines[0]};
+  wire [1:0] fence_block_match = {|fence_line_match[3:2], |fence_line_match[1:0]};
+  always_comb begin
+    for (int line = 0; line < 4; line++)
+      fence_line_match[line] = main_s1_lines[line] && main_s1_tag == refill_tag &&
+        main_s1_sets[line] == refill_set;
+  end
+  always_ff @(posedge clock) begin
+    fence_error_pending <= !reset && !redirect && fencei && refill && corrupt && target_live &&
+      corrupt_response_ok && write_blocked && (|fence_block_present) &&
+      main_refill_bypass == fence_line_match;
+    if (fencei && refill && corrupt) begin
+      fence_error_kind <= {|fence_block_match, |(fence_block_present & ~fence_block_match)};
+      fence_expected_bypass <= fence_line_match;
+      for (int block_idx = 0; block_idx < 2; block_idx++) begin
+        if (fence_block_match[block_idx])
+          fence_expected_exception[block_idx] <= main_bus_exception[block_idx] != 0 ?
+            main_bus_exception[block_idx] : response_denied ? 3'd3 : 3'd5;
+        else
+          fence_expected_exception[block_idx] <= main_accept ? 3'd0 : main_bus_exception[block_idx];
+      end
+    end
+  end
+
   // An invalidation only closes when a formerly valid key is re-queried
   // before being refilled. Existing invalid payload is deliberately ignored.
   logic fence_witness;
@@ -786,6 +823,12 @@ module frontend_icache_sram_funcov #(
       wildcard bins data_unrelated = {5'b0?0?1};
       wildcard bins matching_inflight_at_fence = {5'b11???, 5'b101??};
       wildcard bins unrelated_inflight_at_fence = {5'b1001?, 5'b10001};
+    }
+    fence_corrupt_read_ownership_cp: coverpoint fence_error_kind
+      iff (!reset && fence_error_pending && resident_sets == 0 && released_response &&
+        main_refill_bypass_q == fence_expected_bypass && main_bus_exception == fence_expected_exception) {
+      wildcard bins matching_inflight = {2'b1?};
+      wildcard bins unrelated_inflight = {2'b?1};
     }
     fence_read_race_cp: coverpoint {refill, meta_valid, data_valid, meta_ready, data_ready}
       iff (!reset && fencei && !corrupt && write_blocked) {

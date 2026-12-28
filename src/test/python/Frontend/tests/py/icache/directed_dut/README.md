@@ -110,3 +110,31 @@ When editing a test, preserve its pytest node ID, parameter cases, markers,
 stimulus timing, and failure conditions unless the change explicitly intends
 to alter test behavior. `funcov_closure_pending` tests are excluded by the
 normal regression runner and exercised by its separate reachability mode.
+
+### BPU flush reachability
+
+The BPUFL reachability cases exercise real predictor corrections through
+FrontendTop. With the current prediction pipeline, a newly predicted block
+can reach PrefetchPipe S0 during BPU S2, and S1 during BPU S3. MainPipe first
+requires a matching WayLookup record. The second block of a paired request
+must also have passed the FTQ point of no return. These timing constraints
+restrict the combinations of a flush boundary and the active requests.
+Use the recorded candidate/qualified-hit counters to diagnose missing
+combinations. An ITLB exception makes PrefetchPipe enqueue a single block
+and disables later WayLookup writes, so the exception pointer remains at
+the tail until cleanup.
+
+The directed cases check these ordering constraints against the sampled FTQ
+and ICache state. The cases record the combinations excluded by the current
+Frontend architecture, the qualified functional hits, and the remaining
+reachability requirements. Missing feasible combinations retain the
+`funcov_closure_pending` marker. All stimulus uses FrontendTop program,
+predictor controls and external agent interfaces.
+
+The BPUFL-007 closure workload trains returns on a separate instruction
+page and invalidates its translation while fetching the caller chain.
+Separate backend-pressure workloads exercise the WayLookup enqueue wait.
+For BPUFL-010, cold translations and delayed demand refills preserve a
+single WayLookup record across an FTQ generation boundary. Both cases
+check the sampled owner identity, the correction edge, and subsequent
+pipeline or queue progress.
