@@ -74,19 +74,19 @@ class ScMeta(implicit p: Parameters) extends ScBundle with HasScParameters {
   val sumAboveThres: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
 
   // for debug
-  val debug_scPathTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
-  val debug_scGlobalTakenVec: Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
-  val debug_scBWTakenVec:     Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
-  val debug_scImliTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
-  val debug_scBiasTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
+  val debug_scPathTakenVec:   Option[Vec[Bool]] = Option.when(!env.FPGAPlatform)(Vec(NumBtbResultEntries, Bool()))
+  val debug_scGlobalTakenVec: Option[Vec[Bool]] = Option.when(!env.FPGAPlatform)(Vec(NumBtbResultEntries, Bool()))
+  val debug_scBWTakenVec:     Option[Vec[Bool]] = Option.when(!env.FPGAPlatform)(Vec(NumBtbResultEntries, Bool()))
+  val debug_scImliTakenVec:   Option[Vec[Bool]] = Option.when(!env.FPGAPlatform)(Vec(NumBtbResultEntries, Bool()))
+  val debug_scBiasTakenVec:   Option[Vec[Bool]] = Option.when(!env.FPGAPlatform)(Vec(NumBtbResultEntries, Bool()))
   val debug_predPathIdx: Option[MixedVec[UInt]] =
-    Some(MixedVec(PathTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
+    Option.when(!env.FPGAPlatform)(MixedVec(PathTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
   val debug_predGlobalIdx: Option[MixedVec[UInt]] =
-    Some(MixedVec(GlobalTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
+    Option.when(!env.FPGAPlatform)(MixedVec(GlobalTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
   val debug_predBWIdx: Option[MixedVec[UInt]] =
-    Some(MixedVec(BackwardTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
-  val debug_predImliIdx: Option[UInt] = Some(UInt(log2Ceil(ImliTableInfo.NumSets).W))
-  val debug_predBiasIdx: Option[UInt] = Some(UInt(log2Ceil(BiasTableInfo.NumSets).W))
+    Option.when(!env.FPGAPlatform)(MixedVec(BackwardTableInfos.map(info => UInt(log2Ceil(info.NumSets).W))))
+  val debug_predImliIdx: Option[UInt] = Option.when(!env.FPGAPlatform)(UInt(log2Ceil(ImliTableInfo.NumSets).W))
+  val debug_predBiasIdx: Option[UInt] = Option.when(!env.FPGAPlatform)(UInt(log2Ceil(BiasTableInfo.NumSets).W))
 }
 
 class ScConditionalBranchTrace(implicit p: Parameters) extends ScBundle with HasScParameters {

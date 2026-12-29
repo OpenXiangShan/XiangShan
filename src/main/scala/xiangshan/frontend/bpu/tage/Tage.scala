@@ -23,6 +23,7 @@ import utility.ChiselDB
 import utility.DataHoldBypass
 import utility.ParallelORR
 import utility.ParallelPriorityMux
+import utility.VerificationLayers
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import xiangshan.frontend.bpu.BasePredictor
@@ -251,12 +252,6 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
   io.trainReady := !t0_readBankConflict
 
-  // t0_readBankConflict can be high even there's no train.valid, causing perf counters to be inaccurate
-  // so we use a debug_ signal for perf counters
-  private val debug_readBankConflict = io.debug_trainValid && t0_readBankConflict
-  private val debug_readBankNoConflict = io.debug_trainValid && t0_needRead && s0_fire &&
-    !t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
-
   private val t0_setIdx = VecInit((tables zip t0_foldedHist).map { case (table, hist) =>
     table.getSetIndex(t0_startPc, hist.forSetIdx)
   })
@@ -267,39 +262,6 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     table.io.readReq(1).bits.setIdx   := t0_setIdx(tableIdx)
     table.io.readReq(1).bits.bankMask := t0_bankMask(tableIdx)
   }
-
-  // only for perf
-  private val debug_readBankConflictReg     = RegNext(debug_readBankConflict)
-  private val debug_readBankConflictPos     = debug_readBankConflict && (!debug_readBankConflictReg)
-  private val debug_readBankConflictNeg     = !debug_readBankConflict && debug_readBankConflictReg
-  private val debug_readBankConflictDistCnt = RegInit(0.U(4.W))
-  private val debug_s0AlignedPc             = getAlignedPc(s0_startPc)
-  private val debug_s1AlignedPc             = getAlignedPc(s1_startPc)
-  private val debug_s1BankIdx               = RegEnable(s0_bankIdx, s0_fire)
-  // pred target within align 64B,and not blocked by s2
-  private val debug_readBankConflictShortLoop = debug_readBankConflictReg && s1_fire &&
-    debug_s1BankIdx.zip(s0_bankIdx).map { case (lastBank, bank) => lastBank === bank }.reduce(_ || _) &&
-    (debug_s0AlignedPc.toUInt - debug_s1AlignedPc.toUInt <= FetchBlockSize.U ||
-      debug_s1AlignedPc.toUInt - debug_s0AlignedPc.toUInt <= FetchBlockSize.U) && s0_fire
-  private val debug_readBankConflictShortLoopReg = RegNext(debug_readBankConflictShortLoop)
-  private val debug_readBankConflictShortLoopNeg = !debug_readBankConflictShortLoop & debug_readBankConflictShortLoopReg
-  private val debug_readBankConflictShortLoopDistCnt = RegInit(0.U(4.W))
-  // dist cnt
-  debug_readBankConflictShortLoopDistCnt := Mux(
-    debug_readBankConflictShortLoopNeg,
-    0.U,
-    Mux(
-      debug_readBankConflictShortLoop,
-      debug_readBankConflictShortLoopDistCnt + 1.U,
-      debug_readBankConflictShortLoopDistCnt
-    )
-  )
-
-  debug_readBankConflictDistCnt := Mux(
-    debug_readBankConflictNeg,
-    0.U,
-    Mux(debug_readBankConflict, debug_readBankConflictDistCnt + 1.U, debug_readBankConflictDistCnt)
-  )
 
   /* --------------------------------------------------------------------------------------------------------------
      train pipeline stage 1
@@ -682,7 +644,7 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      TAGE Trace
      -------------------------------------------------------------------------------------------------------------- */
 
-  utility.VerificationLayers.db {
+  VerificationLayers.db {
     val condTraceVec = Wire(Vec(ResolveEntryBranchNumber, new ConditionalBranchTrace))
     condTraceVec.zipWithIndex.foreach { case (trace, i) =>
       trace.isCond  := t3_branches(i).valid && t3_branches(i).bits.attribute.isConditional
@@ -757,8 +719,6 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   XSPerfAccumulate("train_has_cond", t0_fire)
   XSPerfAccumulate("total_train_read", t0_fire && t0_needRead)
   XSPerfAccumulate("both_read", s0_fire && io.debug_trainValid && t0_needRead)
-  XSPerfAccumulate("read_conflict", debug_readBankConflict)
-  XSPerfAccumulate("read_no_conflict", debug_readBankNoConflict)
   XSPerfAccumulate("reset_useful", t3_usefulResetStart)
   XSPerfAccumulate(
     "allocate_not_needed_due_to_already_on_highest_table", {
@@ -835,28 +795,71 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
     t3_trainInfoVec.map(e => (t3_fire && e.valid && !e.useProvider && !e.useAlt).asUInt).reduce(_ +& _)
   )
 
-  /*
-  sum -> total bubbles caused by read bank conflict
-  sampled -> total times of read bank conflict happened
-   */
-  XSPerfHistogram(
-    "read_conflict_bubble_dist",
-    debug_readBankConflictDistCnt,
-    debug_readBankConflictNeg,
-    0,
-    16
-  )
-  /*
-  sum -> total bubbles caused by read bank conflict within aligned 64B loop
-  sampled -> total times of read bank conflict within aligned 64B loop happened
-  Currently, there is an error in the short branch jump dist. It is approximately 1 time.
-  e.g. The value obtained from the 7th loop of statistics may contain part of the 6th loop.
-   */
-  XSPerfHistogram(
-    "read_conflict_loop_dist",
-    debug_readBankConflictShortLoopDistCnt,
-    debug_readBankConflictShortLoopNeg,
-    0,
-    16
-  )
+  VerificationLayers.perf {
+    // t0_readBankConflict can be high even there's no train.valid, causing perf counters to be inaccurate
+    // so we use a debug_ signal for perf counters
+    val debug_readBankConflict = io.debug_trainValid && t0_readBankConflict
+    val debug_readBankNoConflict = io.debug_trainValid && t0_needRead && s0_fire &&
+      !t0_bankIdx.zip(s0_bankIdx).map { case (trainBank, predictBank) => trainBank === predictBank }.reduce(_ || _)
+
+    // only for perf
+    val debug_readBankConflictReg     = RegNext(debug_readBankConflict)
+    val debug_readBankConflictNeg     = !debug_readBankConflict && debug_readBankConflictReg
+    val debug_readBankConflictDistCnt = RegInit(0.U(4.W))
+    val debug_s0AlignedPc             = getAlignedPc(s0_startPc)
+    val debug_s1AlignedPc             = getAlignedPc(s1_startPc)
+    val debug_s1BankIdx               = RegEnable(s0_bankIdx, s0_fire)
+    // pred target within align 64B,and not blocked by s2
+    val debug_readBankConflictShortLoop = debug_readBankConflictReg && s1_fire &&
+      debug_s1BankIdx.zip(s0_bankIdx).map { case (lastBank, bank) => lastBank === bank }.reduce(_ || _) &&
+      (debug_s0AlignedPc.toUInt - debug_s1AlignedPc.toUInt <= FetchBlockSize.U ||
+        debug_s1AlignedPc.toUInt - debug_s0AlignedPc.toUInt <= FetchBlockSize.U) && s0_fire
+    val debug_readBankConflictShortLoopReg     = RegNext(debug_readBankConflictShortLoop)
+    val debug_readBankConflictShortLoopNeg     = !debug_readBankConflictShortLoop & debug_readBankConflictShortLoopReg
+    val debug_readBankConflictShortLoopDistCnt = RegInit(0.U(4.W))
+    // dist cnt
+    debug_readBankConflictShortLoopDistCnt := Mux(
+      debug_readBankConflictShortLoopNeg,
+      0.U,
+      Mux(
+        debug_readBankConflictShortLoop,
+        debug_readBankConflictShortLoopDistCnt + 1.U,
+        debug_readBankConflictShortLoopDistCnt
+      )
+    )
+
+    debug_readBankConflictDistCnt := Mux(
+      debug_readBankConflictNeg,
+      0.U,
+      Mux(debug_readBankConflict, debug_readBankConflictDistCnt + 1.U, debug_readBankConflictDistCnt)
+    )
+
+    XSPerfAccumulate("read_conflict", debug_readBankConflict)
+    XSPerfAccumulate("read_no_conflict", debug_readBankNoConflict)
+
+    /*
+    sum -> total bubbles caused by read bank conflict
+    sampled -> total times of read bank conflict happened
+     */
+    XSPerfHistogram(
+      "read_conflict_bubble_dist",
+      debug_readBankConflictDistCnt,
+      debug_readBankConflictNeg,
+      0,
+      16
+    )
+    /*
+    sum -> total bubbles caused by read bank conflict within aligned 64B loop
+    sampled -> total times of read bank conflict within aligned 64B loop happened
+    Currently, there is an error in the short branch jump dist. It is approximately 1 time.
+    e.g. The value obtained from the 7th loop of statistics may contain part of the 6th loop.
+     */
+    XSPerfHistogram(
+      "read_conflict_loop_dist",
+      debug_readBankConflictShortLoopDistCnt,
+      debug_readBankConflictShortLoopNeg,
+      0,
+      16
+    )
+  }
 }

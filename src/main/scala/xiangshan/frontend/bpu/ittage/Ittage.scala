@@ -30,6 +30,7 @@ import utility.LowerMask
 import utility.ParallelORR
 import utility.ParallelSelectTwo
 import utility.SelectTwoInterRes
+import utility.VerificationLayers
 import utility.XSDebug
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
@@ -519,7 +520,7 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
 
   XSPerfAccumulate("ittage_reset_u", t2_updateResetUsefulCnt)
 
-  if (debug) {
+  if (debug) VerificationLayers.log {
     val s2_respsRegs = RegEnable(s2_resps, s2_fire)
     XSDebug("req: v=%d, pc=0x%x\n", s0_fire, s0_startPc.toUInt)
     XSDebug("s1_fire:%d, resp: pc=%x\n", s1_fire, s1_startPc.toUInt)
