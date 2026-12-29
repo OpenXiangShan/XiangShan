@@ -129,6 +129,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
   }
   val req_valid = RegInit(false.B)
   val req = Reg(new StoreMisalignBufferEntry)
+  val exceptionVec = RegInit(0.U.asTypeOf(ExceptionVec()))
 
   val cross4KBPageBoundary = Wire(Bool())
   val needFlushPipe = RegInit(false.B)
@@ -171,6 +172,7 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
     connectSamePort(req, reqSelBits)
     req.portIndex := reqSelPort
     req_valid := true.B
+    exceptionVec := 0.U.asTypeOf(exceptionVec.cloneType)
   }
   val cross4KBPageEnq = WireInit(false.B)
   when (cross4KBPageBoundary && !reqRedirect) {
@@ -202,7 +204,6 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
   val splitStoreReqs = RegInit(VecInit(List.fill(maxSplitNum)(0.U.asTypeOf(new LsPipelineBundle))))
   val splitStoreResp = RegInit(VecInit(List.fill(maxSplitNum)(0.U.asTypeOf(new SqWriteBundle))))
   val isCrossPage    = RegInit(false.B)
-  val exceptionVec   = RegInit(0.U.asTypeOf(ExceptionVec()))
   val unSentStores   = RegInit(0.U(maxSplitNum.W))
   val unWriteStores  = RegInit(0.U(maxSplitNum.W))
   val curPtr = RegInit(0.U(log2Ceil(maxSplitNum).W))
