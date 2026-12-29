@@ -207,6 +207,11 @@ ifeq ($(DISABLE_XMR),1)
 COMMON_EXTRA_ARGS += --disable-xmr
 endif
 
+# disable verification layers
+ifeq ($(DISABLE_LAYERS),1)
+COMMON_EXTRA_ARGS += --disable-layers
+endif
+
 ifeq ($(CACHED_PARAM_DISABLE),1)
 COMMON_EXTRA_ARGS += --disable-cached-parameters
 endif
@@ -307,15 +312,18 @@ override SIM_ARGS += --enable-simfrontend
 endif
 
 ifneq ($(filter gsim,$(GOALS))$(filter 1,$(GSIM)),)
-override SIM_ARGS += --difftest-config G
+override SIM_ARGS += --difftest-config G --disable-layers
 endif
 
+RELEASE_LAYER_OPT ?= $(if $(filter 1,$(DISABLE_LAYERS)),disable,none)
+DEBUG_LAYER_OPT   ?= $(if $(filter 1,$(DISABLE_LAYERS)),enable,none)
+
 # emu for the release version
-RELEASE_ARGS += --fpga-platform --reset-gen --firtool-opt --ignore-read-enable-mem --firtool-opt "--default-layer-specialization=disable"
+RELEASE_ARGS += --fpga-platform --reset-gen --firtool-opt --ignore-read-enable-mem --firtool-opt "--default-layer-specialization=$(RELEASE_LAYER_OPT)"
 ifeq ($(FPGA), 1)
-override DEBUG_ARGS	+= --fpga-platform --firtool-opt "--default-layer-specialization=disable"
+override DEBUG_ARGS	+= --fpga-platform --firtool-opt "--default-layer-specialization=$(RELEASE_LAYER_OPT)"
 else
-override DEBUG_ARGS	+= --enable-difftest --firtool-opt "--default-layer-specialization=enable"
+override DEBUG_ARGS	+= --enable-difftest --firtool-opt "--default-layer-specialization=$(DEBUG_LAYER_OPT)"
 endif
 ifeq ($(RELEASE),1)
 override SIM_ARGS += $(RELEASE_ARGS)
@@ -395,16 +403,16 @@ ifeq ($(CHISEL_TARGET),systemverilog)
 	@{ git log -n 1; git diff; } | sed 's/^/\/\/ | /' > $(dir $@).__diff__
 	@cat $(dir $@).__diff__ $@ > $(dir $@).__out__ && mv $(dir $@).__out__ $@
 ifeq ($(PLDM),1)
-	sed -i -e 's/$$fatal/$$finish/g' $(RTL_DIR)/*.$(RTL_SUFFIX)
+	find $(RTL_DIR) -name '*.$(RTL_SUFFIX)' -exec sed -i -e 's/$$fatal/$$finish/g' {} +
 	sed -i -e '/sed/! { \|$(SED_IFNDEF)|, \|$(SED_ENDIF)| { \|$(SED_IFNDEF)|d; \|$(SED_ENDIF)|d; } }' $(RTL_DIR)/*.$(RTL_SUFFIX)
 else
 ifeq ($(ENABLE_XPROP),1)
-	sed -i -e "s/\$$fatal/assert(1\'b0)/g" $(RTL_DIR)/*.$(RTL_SUFFIX)
+	find $(RTL_DIR) -name '*.$(RTL_SUFFIX)' -exec sed -i -e "s/\$$fatal/assert(1\'b0)/g" {} +
 else
-	sed -i -e 's/$$fatal/xs_assert_v2(`__FILE__, `__LINE__)/g' $(RTL_DIR)/*.$(RTL_SUFFIX)
+	find $(RTL_DIR) -name '*.$(RTL_SUFFIX)' -exec sed -i -e 's/$$fatal/xs_assert_v2(`__FILE__, `__LINE__)/g' {} +
 endif
 endif
-	sed -i -e "s/\$$error(/\$$fwrite(32\'h80000002, /g" $(RTL_DIR)/*.$(RTL_SUFFIX)
+	find $(RTL_DIR) -name '*.$(RTL_SUFFIX)' -exec sed -i -e "s/\$$error(/\$$fwrite(32\'h80000002, /g" {} +
 endif
 
 sim-verilog: $(call docker-deps,$(SIM_TOP_OUT))

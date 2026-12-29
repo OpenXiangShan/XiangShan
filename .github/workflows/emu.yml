@@ -492,6 +492,18 @@ jobs:
         run: |
           python3 $GITHUB_WORKSPACE/.github/workflows/check_verilog.py build/rtl
           python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
+      - name: Check MinimalConfig layer-stripped RTL equivalence
+        run: |
+          TMP_RTL_DIR="$GITHUB_WORKSPACE/tmp/layers-disabled"
+          rm -rf "$TMP_RTL_DIR"
+          mkdir -p "$GITHUB_WORKSPACE/tmp"
+          trap 'rm -rf "$TMP_RTL_DIR"' EXIT
+          make verilog CONFIG=MinimalConfig RELEASE_LAYER_OPT=disable
+          mv build/rtl "$TMP_RTL_DIR"
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
+          make verilog CONFIG="MinimalConfig --disable-always-basic-diff --disable-perf --disable-alwaysdb" DISABLE_LAYERS=1
+          python3 $GITHUB_WORKSPACE/.github/workflows/check_rtl_equiv.py "$TMP_RTL_DIR" build/rtl
+          python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --clean
       - name: Generate chirrtl only
         run: |
           make sim-verilog CHISEL_TARGET=chirrtl
@@ -507,7 +519,7 @@ jobs:
       - name: Generate NOC XiangShan
         run: |
           make clean
-          make verilog CONFIG=XSNoCDiffTopConfig
+          make verilog CONFIG=XSNoCDiffTopConfig DISABLE_LAYERS=1
       - name: Generate NOC Difftest
         run: |
           export NOOP_HOME=$GITHUB_WORKSPACE/difftest

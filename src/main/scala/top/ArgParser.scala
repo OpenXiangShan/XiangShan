@@ -53,6 +53,7 @@ object ArgParser {
       |--with-rollingdb
       |--disable-perf
       |--disable-alwaysdb
+      |--disable-layers
       |--external-llc
       |--enable-dfx
       |--enable-simfrontend
@@ -271,6 +272,10 @@ object ArgParser {
         case "--disable-xmr" :: tail =>
           nextOption(config.alter((site, here, up) => {
             case DebugOptionsKey => up(DebugOptionsKey).copy(EnableXMR = false)
+          }), tail)
+        case "--disable-layers" :: tail =>
+          nextOption(config.alter((site, here, up) => {
+            case DebugOptionsKey => up(DebugOptionsKey).copy(EnableLayers = false)
           }), tail)
         case "--yaml-config" :: yamlFile :: tail =>
           nextOption(YamlParser.parseYaml(config, yamlFile), tail)
