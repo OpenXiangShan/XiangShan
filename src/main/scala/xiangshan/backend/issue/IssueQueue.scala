@@ -1011,12 +1011,16 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
   private val entryValidCntDeq1 = PopCount(
     validVec.zip(deqCanAcceptVec.last).map { case (a, b) => a && b }
   )
-  private val entryIssuedCntDeq0 = PopCount(
-    validVec.zip(issuedVec).zip(deqCanAcceptVec(0)).map { case ((a, b), c) => a && b && c }
-  )
-  private val entryIssuedCntDeq1 = PopCount(
-    validVec.zip(issuedVec).zip(deqCanAcceptVec.last).map { case ((a, b), c) => a && b && c }
-  )
+  // Issued loads can replay. Credit at most one entry when estimating the load queue's pressure.
+  private def issuedCredit(accept: IndexedSeq[Bool]): UInt = {
+    val issued = validVec.zip(issuedVec).zip(accept).map { case ((v, i), a) => v && i && a }
+    if (params.isLdAddrIQ && params.getFuCfgs.forall(_.fuType == FuType.ldu)) {
+      issued.reduce(_ || _).asUInt
+    } else {
+      val count = PopCount(issued)
+      Mux(count > 3.U, 3.U, count)
+    }
+  }
   protected val deqCanAcceptVecEnq: Seq[IndexedSeq[Bool]] = deqFuCfgs.map { fuCfgs: Seq[FuConfig] =>
     io.enq.map(_.bits.fuType).map(fuType =>
       FuType.FuTypeOrR(fuType, fuCfgs.map(_.fuType)))
@@ -1028,8 +1032,8 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
                      else if (param.needOg2Resp) io.og2Resp.get.map(_.finalSuccess)
                      else io.og1Resp.map(_.finalSuccess)
   val og1RespIsFinal = !param.needSnResp && !param.needS2Resp && !param.needS1Resp && !param.needS0Resp && !param.needOg2Resp
-  val issuedCnt0 = Mux(entryIssuedCntDeq0 > 3.U, 3.U, entryIssuedCntDeq0)
-  val issuedCnt1 = Mux(entryIssuedCntDeq1 > 3.U, 3.U, entryIssuedCntDeq1)
+  val issuedCnt0 = issuedCredit(deqCanAcceptVec.head)
+  val issuedCnt1 = issuedCredit(deqCanAcceptVec.last)
   val finalResp0 = og1RespIsFinal.B & deqBeforeDly.head.valid
   val finalResp1 = og1RespIsFinal.B & deqBeforeDly.last.valid
   if (coreParams.EnableDispatchIQBalanceOpt) {

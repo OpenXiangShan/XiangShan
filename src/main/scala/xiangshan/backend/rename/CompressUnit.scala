@@ -138,7 +138,16 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       slotNeedsFlush
     )
   })
-  val noCompressTypeVec = rawNoCompressTypeVec
+  // Keep backward branches and direct jumps in their own ROB entries. A fusion head
+  // must stay with the following lane that was cleared by the fusion decoder.
+  val noCompressTypeVec = VecInit((0 until RenameWidth).map { i =>
+    val uop = io.in(i).bits
+    val backwardBranch = FuType.isBrh(uop.fuType) && uop.instr(31)
+    val directJump = FuType.isJump(uop.fuType) && JumpOpType.jumpUopisj(uop.fuOpType)
+    val fusionHead = if (i + 1 < RenameWidth) validVec(i + 1) && !io.actualValid(i + 1) else false.B
+    rawNoCompressTypeVec(i) ||
+      (actualValidVec(i) && !fusionHead && !uop.fpWen && (backwardBranch || directJump))
+  })
   val simpleVec = VecInit((0 until RenameWidth).map { i =>
     io.in(i).valid && io.in(i).bits.simple && !noCompressTypeVec(i)
   })
@@ -187,51 +196,43 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
 
   val unsafeMaskBits = Cat(io.in.zip(allowInterruptsVec).map { case (in, allow) => in.valid && !allow }.reverse)
   val actualMaskBits = Cat(actualValidVec.reverse)
-  val flushMaskBits = Cat(io.in.zip(slotNeedsFlushVec).map { case (in, flush) => in.valid && flush }.reverse)
+  val validMaskBits = Cat(validVec.reverse)
   val rvcMaskBits = Cat(io.in.map(in => in.valid && in.bits.isRVC).reverse)
 
-  // Work in physical lane order. A token spans adjacent simple lanes, or one
-  // complex/non-compressible lane. Invalid lanes can separate paired tokens.
-  def sameToken(i: Int, j: Int): Bool = {
-    if (i == j) validVec(i)
-    else simpleVec.slice(i min j, (i max j) + 1).reduce(_ && _)
-  }
+  // For every valid lane this is exactly the old per-lane phase result: an open pair
+  // is the first slot, while a closed pair on a non-solo lane is the second slot.
+  // Simple continuations preserve the pair state and inherit the same slot.
+  val secondAtLane = VecInit((0 until RenameWidth).map { i =>
+    !pairStatePrefix(i)._2 && !noCompressTypeVec(i)
+  })
+  val secondMask = Cat(secondAtLane.reverse)
 
-  // A continuation inherits its token start's pair phase.
-  val secondAtLane = (0 until RenameWidth).map { i =>
-    PriorityMux((0 to i).reverse.map(j => tokenStart(j) -> tokenIsSecondAtStart(j)) :+ (true.B -> false.B))
-  }
-  // A later actual lane belongs to the same entry if no token starts
-  // between the lanes, or if the only such start opens the latter slot.
-  val sameEntry = (0 until RenameWidth).map { i =>
-    (0 until RenameWidth).map { j =>
-      val lo = i min j
-      val hi = i max j
-      val starts = tokenStart.slice(lo + 1, hi + 1)
-      if (starts.isEmpty) true.B
-      else {
-        val anyStart = VecInit(starts).asUInt.orR
-        val anySolo = VecInit(noCompressTypeVec.slice(lo + 1, hi + 1)).asUInt.orR
-        val multiple = PopCount(starts) > 1.U
-        !anyStart || (pairStatePrefix(lo)._2 && !anySolo && !multiple)
-      }
+  // Every lane starts an entry iff it starts a token and is not the second slot
+  // of an already-open pair.  The symmetric upper-triangle recurrence computes
+  // the shared interval OR once for each (i, j) pair.
+  val entryHeadVec = VecInit((0 until RenameWidth).map { i =>
+    tokenStart(i) && !tokenIsSecondAtStart(i)
+  })
+  val entryHeadBetween = Wire(Vec(RenameWidth, Vec(RenameWidth, Bool())))
+  for (i <- 0 until RenameWidth) {
+    entryHeadBetween(i)(i) := false.B
+    var anyEntryHead = false.B
+    for (j <- (i + 1) until RenameWidth) {
+      anyEntryHead = anyEntryHead || entryHeadVec(j)
+      entryHeadBetween(i)(j) := anyEntryHead
+      entryHeadBetween(j)(i) := anyEntryHead
     }
   }
-  val same = (0 until RenameWidth).map(i => VecInit((0 until RenameWidth).map(j => sameToken(i, j))).asUInt)
+  val sameEntryMask = VecInit((0 until RenameWidth).map { i =>
+    VecInit((0 until RenameWidth).map { j => !entryHeadBetween(i)(j) }).asUInt
+  })
 
   for (i <- 0 until RenameWidth) {
-    val former = VecInit((0 until RenameWidth).map { j =>
-      val inFormer = if (j < i) !same(i)(j) || !secondAtLane(i) else if (j > i) same(i)(j) && !secondAtLane(i)
-                     else !secondAtLane(i)
-      validVec(j) && sameEntry(i)(j) && inFormer
-    }).asUInt
-    val latter = VecInit((0 until RenameWidth).map { j =>
-      val inLatter = if (j > i) !same(i)(j) || secondAtLane(i) else if (j < i) same(i)(j) && secondAtLane(i)
-                     else secondAtLane(i)
-      validVec(j) && sameEntry(i)(j) && inLatter
-    }).asUInt
+    val mask = sameEntryMask(i)
+    val former = mask & validMaskBits & ~secondMask
+    val latter = mask & validMaskBits & secondMask
     val members = former | latter
-    val actual = VecInit(sameEntry(i)).asUInt & actualMaskBits
+    val actual = mask & actualMaskBits
     val hasLatter = latter.orR
     val formerComplex = (former & complexVec.asUInt).orR
     val latterComplex = (latter & complexVec.asUInt).orR
@@ -242,7 +243,8 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       io.out.latterSlotMask(i) := latter
       io.out.entryPairType(i) := Mux(!hasLatter, CompressType.NORMAL,
         Mux(formerComplex === latterComplex, CompressType.CC, Mux(formerComplex, CompressType.CS, CompressType.SC)))
-      io.out.slotNeedFlush(i) := Cat((latter & flushMaskBits).orR, (former & flushMaskBits).orR)
+      // A flushed lane is forced no-compress, hence it is always a former solo slot.
+      io.out.slotNeedFlush(i) := Cat(false.B, slotNeedsFlushVec(i))
       io.out.interruptSafe(i) := !(members & unsafeMaskBits).orR
       io.out.slotHeadRvcMask(i) := Cat((PriorityEncoderOH(latter) & rvcMaskBits).orR,
         (PriorityEncoderOH(former) & rvcMaskBits).orR)

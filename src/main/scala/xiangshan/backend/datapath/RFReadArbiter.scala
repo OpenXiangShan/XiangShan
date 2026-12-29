@@ -190,6 +190,7 @@ class IntRFReadArbiter(
 
 abstract class RFBankReadArbiterBase(val params: RFRdArbParams)(implicit p: Parameters) extends Module {
   protected def portRange: Range
+  protected def storeFirstPorts: Set[Int] = Set.empty
 
   val io = IO(new RFBankReadArbiterIO(params))
   dontTouch(io)
@@ -201,7 +202,10 @@ abstract class RFBankReadArbiterBase(val params: RFRdArbParams)(implicit p: Para
   protected val inGroup: Map[Int, Seq[DecoupledIO[RFArbiterBundle]]] = io.in
     .flatten.flatten
     .groupBy(_.bits.rdCfg.get.port)
-    .map(x => (x._1, x._2.sortBy(_.bits.rdCfg.get.priority).toSeq))
+    .map { case (port, requests) =>
+      val sorted = requests.sortBy(_.bits.rdCfg.get.priority).toSeq
+      port -> (if (storeFirstPorts.contains(port)) sorted.reverse else sorted)
+    }
   protected val arbiters: Seq[Option[Seq[OldestArbiter]]] = portRange.map { portIdx =>
     Option.when(inGroup.isDefinedAt(portIdx))(
       Seq.fill(params.pregParams.numBank)(Module(new OldestArbiter(pregWidth - bankAddrWidth, inGroup(portIdx).size)))
@@ -262,6 +266,19 @@ class IntRFBankReadArbiter(
 )(implicit
   p: Parameters
 ) extends RFBankReadArbiterBase(RFRdArbParams(backendParams.getRdCfgs[IntRD], backendParams.intPregParams)) {
+  // Prefer store addresses on two-user ALU/STA ports when age does not decide.
+  // Reorder the requests at elaboration so ready follows the same permutation.
+  override protected lazy val storeFirstPorts: Set[Int] = {
+    val users = backendParams.allIssueParams.flatMap(_.exuBlockParams).flatMap { exu =>
+      exu.rfrPortConfigs.flatMap(_.collectFirst { case rd: IntRD => (rd.port, rd.priority, exu) })
+    }
+    users.groupBy(_._1).collect {
+      case (port, pair) if port >= 0 && pair.size == 2 &&
+        pair.minBy(_._2)._3.hasAluFu && pair.maxBy(_._2)._3.hasStoreAddrFu &&
+        pair.head._2 != pair.last._2 => port
+    }.toSet
+  }
+
   override protected def portRange: Range = 0 to backendParams.getRdPortIndices(IntData()).max
 }
 
