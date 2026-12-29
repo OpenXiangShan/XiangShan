@@ -244,6 +244,17 @@ jobs:
               echo "Required optimized GSIM is not executable: $GSIM_BIN" >&2
               exit 1
             fi
+            LLVM_TOOLCHAIN=/nfs/home/cirunner/tools/LLVM-22.1.8-Linux-X64
+            for tool in clang++ llvm-profdata llvm-bolt perf2bolt merge-fdata; do
+              if [ ! -x "$LLVM_TOOLCHAIN/bin/$tool" ]; then
+                echo "Missing LLVM 22 tool: $LLVM_TOOLCHAIN/bin/$tool" >&2
+                exit 1
+              fi
+            done
+            if [ ! -s "$LLVM_TOOLCHAIN/lib/libbolt_rt_instr.a" ]; then
+              echo "Missing LLVM 22 BOLT instrumentation runtime" >&2
+              exit 1
+            fi
             echo "Optimized GSIM: $GSIM_BIN"
             sha256sum "$GSIM_BIN"
             mkdir -p "$SPEC_DIR"
@@ -263,6 +274,11 @@ jobs:
               --build-entrypoint native
               --emulator gsim
               --gsim-bin "$GSIM_BIN"
+              --gsim-cxx "$LLVM_TOOLCHAIN/bin/clang++"
+              --llvm-profdata "$LLVM_TOOLCHAIN/bin/llvm-profdata"
+              --bolt-bin "$LLVM_TOOLCHAIN/bin/llvm-bolt"
+              --perf2bolt "$LLVM_TOOLCHAIN/bin/perf2bolt"
+              --merge-fdata "$LLVM_TOOLCHAIN/bin/merge-fdata"
               --llc "$LLC"
               --make-var "NUM_CORES=$NUM_CORES"
               --make-var PGO_MAX_CYCLE=400000
