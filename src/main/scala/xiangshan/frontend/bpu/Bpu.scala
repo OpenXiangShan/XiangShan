@@ -29,6 +29,7 @@ import utils.DuplicateInit
 import xiangshan.TopDownCounters
 import xiangshan.frontend.BpuToFtqIO
 import xiangshan.frontend.FtqToBpuIO
+import xiangshan.frontend.GuardedPc
 import xiangshan.frontend.GuardedPcInit
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.TopdownOverrideBundle
@@ -40,6 +41,7 @@ import xiangshan.frontend.bpu.history.phr.Phr
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 import xiangshan.frontend.bpu.ittage.Ittage
 import xiangshan.frontend.bpu.mbtb.MainBtb
+import xiangshan.frontend.bpu.ptage.Ptage
 import xiangshan.frontend.bpu.ras.MicroRas
 import xiangshan.frontend.bpu.ras.Ras
 import xiangshan.frontend.bpu.sc.Sc
@@ -73,6 +75,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val phr         = Module(new Phr)
   private val commonHR    = Module(new CommonHR)
   private val uras        = Module(new MicroRas)
+  private val ptage       = Module(new Ptage)
 
   private def predictors: Seq[BasePredictor] = Seq(
     fallThrough,
@@ -80,6 +83,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     abtb,
     utage,
     uras,
+    ptage,
     mbtb,
     tage,
     sc,
@@ -110,6 +114,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   sc.io.enable          := ctrl.scEnable && ctrl.mbtbEnable
   ittage.io.enable      := ctrl.ittageEnable && ctrl.mbtbEnable
   ras.io.enable         := ctrl.rasEnable && ctrl.mbtbEnable
+  ptage.io.enable       := true.B
   // For some reason s0 stalled, usually FTQ Full
   private val s0_stall = Wire(Bool())
 
@@ -167,6 +172,10 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s2_abtbMeta = RegEnable(abtb.io.meta, s1_fire)
   private val s3_abtbMeta = RegEnable(s2_abtbMeta, s2_fire)
 
+  // pTAGE's lookup information rides the pipeline down to s3, where the verified group trains the entry it came from
+  private val s2_ptageMeta = RegEnable(ptage.io.meta, s1_fire)
+  private val s3_ptageMeta = RegEnable(s2_ptageMeta, s2_fire)
+
   private val s1_utageMeta     = Wire(new MicroTageMeta)
   private val s2_utageMeta     = RegEnable(s1_utageMeta, s1_fire)
   private val s2_realUtageMeta = Wire(new MicroTageMeta)
@@ -189,6 +198,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   fastTrain.bits.branch.fromPrediction(s3_firstBlock, s3_override)
   fastTrain.bits.abtbMeta  := s3_abtbMeta
   fastTrain.bits.utageMeta := s3_utageMeta
+  fastTrain.bits.ptageMeta := s3_ptageMeta
+  // the BPU does not put pTAGE's second block out, so no group carries one
+  fastTrain.bits.hasSecondBlock := false.B
 
   predictors.foreach { p =>
     p.io.startPc   := s0_startPc.get
@@ -204,7 +216,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     p.io.fastTrain.foreach(_ := fastTrain)
   }
 
-  Seq(abtb.io, utage.io).foreach { io =>
+  Seq(abtb.io, utage.io, ptage.io).foreach { io =>
     io.redirect        := redirect.valid
     io.bpuS2Override   := s2_override
     io.bpuS3Override   := s3_override
@@ -215,6 +227,10 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   io.fromFtq.train.ready := predictors.map(_.io.trainReady).reduce(_ && _)
 
   /* *** predictor specific inputs *** */
+  // pTAGE is keyed on the group before the one it answers for, so it reads the same ahead-of-the-pipeline folded
+  // history the other ahead-indexed predictors read.
+  ptage.io.foldedHist := phr.io.oldFoldedPhr
+
   abtb.io.normalPathHist := phr.io.oldFoldedPhr
   abtb.io.debug_bpuS2StartPc.foreach(_ := s2_startPc.get)
   abtb.io.debug_bpuS3StartPc.foreach(_ := s3_startPc.get)
@@ -339,11 +355,29 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     uras.io.specOut.retTarget,
     s1_abtbFirstTakenBr.target
   )
+  // pTAGE's own first block. A return takes its target from the return stack, as it would from any other source.
+  private val s1_ptageBlock  = ptage.io.prediction.blocks.head
+  private val s1_ptageResult = WireInit(s1_ptageBlock.bits)
+  when(s1_ptageBlock.bits.attribute.isReturn && uras.io.specOut.isCanUse) {
+    s1_ptageResult.target := uras.io.specOut.retTarget
+  }
+
+  // The first block comes from the ahead btb with the micro tage behind it, not from pTAGE. pTAGE is keyed a group
+  // ahead and answers with a whole pair, which is what buys the second block, but it is the weaker predictor of the
+  // first block alone, and every s2 correction of s1 restarts the pipeline.
   s1_firstBlock := Mux(
     s1_abtbValid,
     Mux(s1_abtbResult.taken, s1_abtbResult, fallThrough.io.prediction),
     Mux(s1_ubtbPrediction.taken, s1_ubtbPrediction, fallThrough.io.prediction)
   )
+
+  // Whether pTAGE's first block is the block the group actually takes. Only such a group could carry pTAGE's second
+  // block: its entry stores the pair as one thing, so a successor paired with a different first block begins at a pc
+  // this group never reaches.
+  private val s1_ptageAgrees =
+    s1_ptageBlock.valid && s1_ptageResult.taken && s1_firstBlock.taken &&
+      s1_ptageResult.cfiPosition === s1_firstBlock.cfiPosition &&
+      s1_ptageResult.target === s1_firstBlock.target
 
   private val s1_taken = s1_firstBlock.taken
   private val useAbtb  = s1_abtbValid && s1_abtbResult.taken
@@ -356,6 +390,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   // Both BTB paths select the micro-RAS target for a return when it is available.
   // Check the selected S1 first block so an unused BTB return cannot claim the target.
   private val debug_s1UseUras = s1_taken && s1_firstBlock.attribute.isReturn && uras.io.specOut.isCanUse
+
+  // How the two ahead predictors line up. pTAGE only contributes width, and only for a block the selected prediction
+  // agrees about, so its disagreement rate is what bounds how often a second block is available at all.
+  private val ptageWouldTake = s1_ptageBlock.valid && s1_ptageResult.taken
+  XSPerfAccumulate("abtbWouldTake", s1_fire && useAbtb)
+  XSPerfAccumulate("ptageWouldTake", s1_fire && ptageWouldTake)
+  XSPerfAccumulate("ptageAgreesWithSelected", s1_fire && s1_ptageAgrees)
+  XSPerfAccumulate("ptageDisagreesWithSelected", s1_fire && ptageWouldTake && !s1_ptageAgrees)
+  XSPerfAccumulate(
+    "ptageHasPairButDisagrees",
+    s1_fire && ptageWouldTake && !s1_ptageAgrees && ptage.io.prediction.blocks(1).valid
+  )
 
   s1_utageMeta := utage.io.meta.bits
 
@@ -465,6 +511,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   // used for mainBTB replacer
   mbtb.io.s3_takenMask := s3_takenMask
+
+  // the BPU does not put pTAGE's second block out, so none resolves
+  ptage.io.pairOutcome := 0.U.asTypeOf(ptage.io.pairOutcome)
 
   s3_firstBlock       := Mux(s3_taken, s3_firstTakenBranch.bits, s3_fallThroughPrediction)
   s3_firstBlock.taken := s3_taken
@@ -596,6 +645,24 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   }
   io.toFtq.meta.bits.resolveMeta := s3_resolveMeta
   io.toFtq.meta.bits.commitMeta  := s3_commitMeta
+
+  // The group whose target the group entering s1 starts at, chosen the same way s0_startPc is. A redirect leaves it
+  // unknown, and an s0 that repeats its pc repeats its predecessor too.
+  private val debug_s1PredecessorPc = Option.when(!env.FPGAPlatform)(RegInit(0.U.asTypeOf(Valid(GuardedPc()))))
+  debug_s1PredecessorPc.foreach { predecessor =>
+    when(s0_fire) {
+      predecessor.valid := !redirect.valid && (s3_override || s2_override || s1_valid || predecessor.valid)
+      predecessor.bits := MuxCase(
+        predecessor.bits,
+        Seq(
+          s3_override -> s3_startPc.get,
+          s2_override -> s2_startPc.get,
+          s1_valid    -> s1_startPc.get
+        )
+      )
+    }
+  }
+  ptage.io.debug_bpuS1PredecessorPc.zip(debug_s1PredecessorPc).foreach { case (sink, source) => sink := source }
 
   /* *** s0_startPc selection *** */
   s0_startPc := MuxCase(
