@@ -246,7 +246,7 @@ jobs:
           sudo mkswap /mnt/xs-swapfile
           sudo swapon /mnt/xs-swapfile
       - name: Download standalone devices
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: xs-standalone-devices
           path: build/rtl
