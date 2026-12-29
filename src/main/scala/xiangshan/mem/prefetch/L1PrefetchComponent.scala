@@ -715,6 +715,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   XSPerfAccumulate("s1_tlb_req_evict", s1_tlb_req_valid && s1_tlb_evict)
 
   // s2: get response from tlb
+  val s2_tlb_write = RegEnable(s1_tlb_req_bits.cmd === TlbCmd.write, io.tlb_req.req.fire)
   val s2_tlb_resp_valid = io.tlb_req.resp.valid
   val s2_tlb_resp = io.tlb_req.resp.bits
   val s2_tlb_update_index = RegEnable(s1_tlb_req_index, s1_tlb_req_valid)
@@ -734,14 +735,14 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s3_tlb_evict = RegNext(s2_tlb_evict) || s3_alloc_evict
   val s3_pmp_resp = io.pmp_resp
   val s3_update_valid = s3_tlb_resp_valid && !s3_tlb_evict && !s3_tlb_resp.miss
-  val s3_drop = s3_update_valid && (
-    // page/access fault
-    s3_tlb_resp.excp.head.pf.ld || s3_tlb_resp.excp.head.gpf.ld || s3_tlb_resp.excp.head.af.ld ||
-    // uncache
-    s3_pmp_resp.mmio || Pbmt.isUncache(s3_tlb_resp.pbmt.head) ||
-    // pmp access fault
-    s3_pmp_resp.ld
-  )
+  val s3_write = RegEnable(s2_tlb_write, s2_tlb_resp_valid)
+  val s3_excp = s3_tlb_resp.excp.head
+  val s3_page_fault = Mux(s3_write, s3_excp.pf.st, s3_excp.pf.ld)
+  val s3_guest_fault = Mux(s3_write, s3_excp.gpf.st, s3_excp.gpf.ld)
+  val s3_access_fault = Mux(s3_write, s3_excp.af.st, s3_excp.af.ld)
+  val s3_pmp_fault = Mux(s3_write, s3_pmp_resp.st, s3_pmp_resp.ld)
+  val s3_drop = s3_update_valid && (s3_page_fault || s3_guest_fault || s3_access_fault ||
+    s3_pmp_fault || s3_pmp_resp.mmio || Pbmt.isUncache(s3_tlb_resp.pbmt.head))
   val s3_paddr_region = Cat(
     0.U((VAddrBits - PAddrBits).W),
     s3_tlb_resp.paddr.head(s3_tlb_resp.paddr.head.getWidth - 1, REGION_TAG_OFFSET)
@@ -790,10 +791,10 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   XSPerfAccumulate("s3_tlb_resp_alloc_evict", s3_tlb_resp_valid && s3_alloc_evict)
   XSPerfAccumulate("s3_tlb_resp_miss", s3_tlb_resp_valid && !s3_tlb_evict && s3_tlb_resp.miss)
   XSPerfAccumulate("s3_tlb_resp_updated", s3_update_valid)
-  XSPerfAccumulate("s3_tlb_resp_page_fault", s3_update_valid && s3_tlb_resp.excp.head.pf.ld)
-  XSPerfAccumulate("s3_tlb_resp_guestpage_fault", s3_update_valid && s3_tlb_resp.excp.head.gpf.ld)
-  XSPerfAccumulate("s3_tlb_resp_access_fault", s3_update_valid && s3_tlb_resp.excp.head.af.ld)
-  XSPerfAccumulate("s3_tlb_resp_pmp_access_fault", s3_update_valid && s3_pmp_resp.ld)
+  XSPerfAccumulate("s3_tlb_resp_page_fault", s3_update_valid && s3_page_fault)
+  XSPerfAccumulate("s3_tlb_resp_guestpage_fault", s3_update_valid && s3_guest_fault)
+  XSPerfAccumulate("s3_tlb_resp_access_fault", s3_update_valid && s3_access_fault)
+  XSPerfAccumulate("s3_tlb_resp_pmp_access_fault", s3_update_valid && s3_pmp_fault)
   XSPerfAccumulate("s3_tlb_resp_uncache", s3_update_valid && (Pbmt.isUncache(s3_tlb_resp.pbmt.head) || s3_pmp_resp.mmio))
 
   // l1 pf
