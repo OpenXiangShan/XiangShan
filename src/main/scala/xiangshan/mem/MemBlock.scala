@@ -834,17 +834,30 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     op === LSUOpType.prefetch_r || op === LSUOpType.prefetch_w
   }
   val swPfValid = issueLda.zip(isDataPrefetch).map { case (issue, hint) => issue.valid && hint }
-  val swPfBase = PriorityMux(swPfValid, issueLda.map(_.bits.src(0)))
-  val swPfOffset = PriorityMux(swPfValid, issueLda.map(_.bits.imm(11, 0)))
-  val swPfAddr = TraceRTLChoose(
-    swPfBase + SignExt(swPfOffset, XLEN),
-    SignExt(PriorityMux(swPfValid, issueLda.map(_.bits.toDynInst().tracertlInfo.get.memoryAddrVA)), XLEN)
-  )
   val swPf = prefetcher.io.software
   swPf.flush := redirect.valid || tlbcsr.isMmuFlush(sfence) || lsq.io.specialMode
-  swPf.req.valid := swPfValid.reduce(_ || _)
-  swPf.req.bits.addr := swPfAddr
-  swPf.req.bits.write := PriorityMux(swPfValid, issueLda.map(_.bits.fuOpType === LSUOpType.prefetch_w))
+  class SoftwarePrefetchOperands extends Bundle {
+    val base = UInt(XLEN.W)
+    val offset = UInt(12.W)
+    val write = Bool()
+  }
+  val swPfBuffer = Module(new Queue(new SoftwarePrefetchOperands, entries = 2, flow = false, hasFlush = true))
+  swPfBuffer.io.flush.get := swPf.flush
+  val swPfEnq = swPfBuffer.io.enq
+  // Hints are best effort. A full queue drops the hint without stalling issue.
+  swPfEnq.valid := swPfValid.reduce(_ || _) && PriorityMux(swPfValid, issueLda.map(_.fire)) && !swPf.flush
+  swPfEnq.bits.base := TraceRTLChoose(
+    PriorityMux(swPfValid, issueLda.map(_.bits.src(0))),
+    SignExt(PriorityMux(swPfValid, issueLda.map(_.bits.tracertlInfo.get.memoryAddrVA)), XLEN)
+  )
+  swPfEnq.bits.offset := PriorityMux(swPfValid, issueLda.map(_.bits.imm(11, 0)))
+  swPfEnq.bits.write := PriorityMux(swPfValid, issueLda.map(_.bits.fuOpType === LSUOpType.prefetch_w))
+
+  val swPfDeq = swPfBuffer.io.deq
+  swPfDeq.ready := true.B
+  swPf.req.valid := swPfDeq.valid && !swPf.flush
+  swPf.req.bits.addr := TraceRTLChoose(swPfDeq.bits.base + SignExt(swPfDeq.bits.offset, XLEN), swPfDeq.bits.base)
+  swPf.req.bits.write := swPfDeq.bits.write
 
   dtlb_reqs(L2toL1DTLBPortIndex) <> io.l2_tlb_req
   io.l2_pmp_resp := pmp_check(L2toL1DTLBPortIndex).resp
