@@ -23,7 +23,7 @@ import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
 import xiangshan.SoftIPrefetchBundle
-import xiangshan.frontend.PcInit
+import xiangshan.frontend.GuardedPcInit
 import xiangshan.frontend.TwoPrefetchCase
 import xiangshan.frontend.icache.PrefetchSource
 
@@ -33,7 +33,7 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
   class PrefetchQueueIO extends Bundle {
     class Enqueue extends PrefetchQueueEntry {
       def :=(that: SoftIPrefetchBundle): Unit = {
-        this.vAddr  := PcInit(that.vaddr).signGuard
+        this.vAddr  := GuardedPcInit(that.vaddr)
         this.source := PrefetchSource.Sw
       }
     }

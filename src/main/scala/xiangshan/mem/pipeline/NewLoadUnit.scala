@@ -726,8 +726,9 @@ class LoadUnitS1(param: ExeUnitParams)(
     GTimer(),
     Mux(pipeIn.valid && tlbMiss, uop.perfDebugInfo.tlbFirstReqTime, uop.perfDebugInfo.tlbRespTime)
   )
+  // noQuery bypasses the TLB; keep its original full VA for the frontend software prefetch path.
   // update tlb response
-  stageInfo.fullva := tlbResp.bits.fullva
+  stageInfo.fullva := Mux(noQuery, in.fullva, tlbResp.bits.fullva)
   stageInfo.paddr.get := paddr
   stageInfo.tlbAccessResult.get := Mux(
     noQuery,
@@ -788,7 +789,7 @@ class LoadUnitS1(param: ExeUnitParams)(
   io.prefetchTrainHint := pipeIn.valid && !kill && in.isFirstIssue() && !isSwInstrPrefetch
 
   io.swInstrPrefetch.valid := pipeIn.valid && isSwInstrPrefetch
-  io.swInstrPrefetch.bits.vaddr := vaddr
+  io.swInstrPrefetch.bits.vaddr := in.fullva(GuardedVAddrBits - 1, 0)
 
   io.debugInfo.isTlbFirstMiss := pipeIn.valid && !kill && tlbMiss && in.isFirstIssue()
   io.debugInfo.isLoadToLoadForward := false.B

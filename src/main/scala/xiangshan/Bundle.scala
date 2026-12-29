@@ -310,7 +310,7 @@ class DebugBundle(implicit p: Parameters) extends XSBundle {
 }
 
 class SoftIPrefetchBundle(implicit p: Parameters) extends XSBundle {
-  val vaddr = UInt(VAddrBits.W)
+  val vaddr = UInt(GuardedVAddrBits.W)
 }
 
 class ExternalInterruptIO(implicit p: Parameters) extends XSBundle {
