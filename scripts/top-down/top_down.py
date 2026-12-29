@@ -13,7 +13,7 @@ import configs as cf
 from draw import draw
 
 
-def batch(out_csv_path: str):
+def batch(out_csv_path: str, targets: dict, required_keys: list):
     paths = u.glob_stats(cf.stats_dir, fname='simulator_err.txt')
 
     manager = Manager()
@@ -33,7 +33,7 @@ def batch(out_csv_path: str):
 
             print('Process finished job:', workload)
 
-            d = u.xs_get_stats(path, cf.targets)
+            d = u.xs_get_stats(path, targets, required_keys)
             if len(d):
 
                 # add bmk and point after topdown processing
@@ -50,10 +50,15 @@ def batch(out_csv_path: str):
         all_bmk_dict, workload, path)) for workload, path in paths]
     _ = [p.start() for p in jobs]
     _ = [p.join() for p in jobs]
+    if any(p.exitcode != 0 for p in jobs):
+        raise RuntimeError('Log extraction failed; CSV was not written')
+    if not all_bmk_dict:
+        raise ValueError('No completed logs to analyse')
 
     df = pd.DataFrame.from_dict(all_bmk_dict, orient='index')
     df = df.sort_index()
-    df = df.reindex(sorted(df.columns), axis=1)
+    columns = list(targets) + ['ipc', 'point', 'workload', 'bmk']
+    df = df.reindex(columns=columns)
 
     df = df.fillna(0)
     df.to_csv(out_csv_path, index=True)
@@ -158,10 +163,11 @@ def compute_weighted_metrics(in_csv_path: str, out_csv_path: str, scale: float =
     weighted_df.to_csv(out_csv_path)
 
 
-def run_one(tag: str, stat_dir: str, csv_path: str, out_path: str, rename_width: int = 1) -> str:
+def run_one(tag: str, stat_dir: str, csv_path: str, out_path: str,
+            targets: dict, required_keys: list, rename_width: int = 1) -> str:
     print(f"\n========== RUN {tag} ==========")
     cf.stats_dir = stat_dir
-    batch(csv_path)
+    batch(csv_path, targets, required_keys)
     compute_weighted_metrics(csv_path, out_path, rename_width)
     return out_path
 
@@ -173,7 +179,11 @@ if __name__ == '__main__':
     parser.add_argument('-r', '--ref-stat-dir', action='store', default=None,
                         help='ref stat output directory (optional)')
     parser.add_argument('-j', '--json', action='store', required=True,
-                        help='specify json file', default='resources/spec06_rv64gcb_o2_20m.json')
+                        help='SimPoint weights JSON file', default='resources/spec06_rv64gcb_o2_20m.json')
+    parser.add_argument('-m', '--metadata', action='store', required=True,
+                        help='TopDown counter metadata JSON file (required)', default=None)
+    parser.add_argument('--draw', nargs='+', default=None, metavar='GROUP',
+                        help='plots: total, L1 names, custom (default: all hierarchical plots)')
     parser.add_argument('--base-issue', type=float, default=None,
                         help='base issue width (required when both --base-stat-dir and --ref-stat-dir are provided)')
     parser.add_argument('--ref-issue', type=float, default=None,
@@ -185,6 +195,15 @@ if __name__ == '__main__':
 
     opt = parser.parse_args()
 
+    try:
+        with open(opt.metadata, encoding='utf-8') as f:
+            metadata = json.load(f)
+        targets = cf.build_targets(metadata)
+        analyse_jobs = cf.build_rename_maps(metadata, opt.draw)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    counters = cf.get_metadata_counters(metadata)
+    required_keys = [item['name'] for item in counters] + ['commitInstr', 'total_cycles']
     cf.JSON_FILE = opt.json
 
     if not osp.exists('results'):
@@ -230,16 +249,18 @@ if __name__ == '__main__':
 
     if opt.base_stat_dir:
         print(f"[INFO] Run BASE with scale={base_scale:.6f}")
-        out_base = run_one("BASE", opt.base_stat_dir, cf.CSV_BASE, cf.OUT_BASE, base_scale)
+        out_base = run_one("BASE", opt.base_stat_dir, cf.CSV_BASE, cf.OUT_BASE,
+                           targets, required_keys, base_scale)
         out_csv_paths.append(out_base)
         labels.append(opt.base_label)
 
     if opt.ref_stat_dir:
         print(f"[INFO] Run REF with scale={ref_scale:.6f}")
-        out_ref = run_one("REF", opt.ref_stat_dir, cf.CSV_REF, cf.OUT_REF, ref_scale)
+        out_ref = run_one("REF", opt.ref_stat_dir, cf.CSV_REF, cf.OUT_REF,
+                          targets, required_keys, ref_scale)
         out_csv_paths.append(out_ref)
         labels.append(opt.ref_label)
 
     if not out_csv_paths:
         raise SystemExit("Error: please provide at least one of --base-stat-dir or --ref-stat-dir")
-    draw(out_csv_paths, labels, draw_issue_width)
+    draw(out_csv_paths, labels, draw_issue_width, analyse_jobs)

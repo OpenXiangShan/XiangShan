@@ -10,7 +10,7 @@ def to_num(x: str) -> (int, float):
     return int(x)
 
 
-def xs_get_stats(stat_file: str, targets: list) -> dict:
+def xs_get_stats(stat_file: str, targets: dict, required_keys=None) -> dict:
     stat_path = expu(stat_file)
     if not os.path.isfile(expu(stat_file)):
         print(stat_file)
@@ -46,6 +46,9 @@ def xs_get_stats(stat_file: str, targets: list) -> dict:
     desired_keys = set(patterns.keys())
     obtained_keys = set(stats.keys())
     not_found_keys = desired_keys - obtained_keys
+    missing_required = not_found_keys.intersection(required_keys or [])
+    if missing_required:
+        raise ValueError(f'Missing required counters in {stat_path}: {sorted(missing_required)}')
     if not_found_keys:
         print(f"[WARN] missing keys in {stat_path}: {sorted(not_found_keys)}")
         for k in not_found_keys:
