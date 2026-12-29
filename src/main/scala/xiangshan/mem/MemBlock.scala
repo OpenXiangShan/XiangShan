@@ -829,13 +829,13 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.isDefined.B && l2ReadPrefetch.addr_valid)
   XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
 
-  val isDataPrefetch = issueLda.map { issue =>
-    val op = issue.bits.fuOpType
-    op === LSUOpType.prefetch_r || op === LSUOpType.prefetch_w
-  }
-  val swPfValid = issueLda.zip(isDataPrefetch).map { case (issue, hint) => issue.valid && hint }
   val swPf = prefetcher.io.software
   swPf.flush := redirect.valid || tlbcsr.isMmuFlush(sfence) || lsq.io.specialMode
+  // Select by valid alone. Only the selected lane's handshake can enqueue a hint.
+  val swPfValid = issueLda.map { issue =>
+    val op = issue.bits.fuOpType
+    issue.valid && (op === LSUOpType.prefetch_r || op === LSUOpType.prefetch_w)
+  }
   class SoftwarePrefetchOperands extends Bundle {
     val base = UInt(XLEN.W)
     val offset = UInt(12.W)
@@ -933,9 +933,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     rrBankConflictFastReplay(i).grant := rrBankConflictFastReplayGrant(i)
 
     // get input form dispatch
-    newLoadUnits(i).io.ldin.bits := issueLda(i).bits
-    newLoadUnits(i).io.ldin.valid := issueLda(i).valid && !isDataPrefetch(i)
-    issueLda(i).ready := isDataPrefetch(i) || newLoadUnits(i).io.ldin.ready
+    newLoadUnits(i).io.ldin <> issueLda(i)
     io.mem_to_ooo.ldCancel(i).ld1Cancel := false.B
     io.mem_to_ooo.ldCancel(i).ld2Cancel := newLoadUnits(i).io.cancel
     io.mem_to_ooo.wakeup(i) := newLoadUnits(i).io.wakeup

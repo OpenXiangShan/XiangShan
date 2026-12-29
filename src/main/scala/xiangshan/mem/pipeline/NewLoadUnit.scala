@@ -150,7 +150,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   fastReplay.bits.occupySource := VecInit(sources.map(_.valid)).asUInt // for perf
 
   // 3. low-priority replay from LRQ
-  val replayStall = io.ldin.valid && isAfter(io.replay.bits.uop.lqIdx, io.ldin.bits.lqIdx.get)
+  val replayStall = scalarIssue.valid && isAfter(io.replay.bits.uop.lqIdx, io.ldin.bits.lqIdx.get)
   val replayIsLoPrio = !io.replay.bits.isReplayHiPrioEntrance() && !replayStall
   replayLoPrio.valid := io.replay.valid && replayIsLoPrio
   replayLoPrio.bits := replay
@@ -188,7 +188,9 @@ class LoadUnitS0(param: ExeUnitParams)(
   val ldinVAddr = TraceRTLChoose(ldin.src(0) + SignExt(ldin.imm(11, 0), VAddrBits), ldinTraceVAddr(VAddrBits - 1, 0))
   val ldinFullva = TraceRTLChoose(ldin.src(0) + SignExt(ldin.imm(11, 0), XLEN), SignExt(ldinTraceVAddr, XLEN))
   val ldinSize = LSUOpType.size(ldin.fuOpType) // B, H, W, D, excluding of Q
-  scalarIssue.valid := io.ldin.valid
+  // The issue bypass handles software data prefetches outside the load pipeline.
+  val isDataPrefetch = ldin.fuOpType === LSUOpType.prefetch_r || ldin.fuOpType === LSUOpType.prefetch_w
+  scalarIssue.valid := io.ldin.valid && !isDataPrefetch
   scalarIssue.bits.entrance := LoadEntrance.scalarIssue.U
   val isInstrPrefetch = ldin.fuOpType === LSUOpType.prefetch_i
   scalarIssue.bits.accessType.instrType := Mux(isInstrPrefetch, InstrType.prefetch.U, InstrType.scalar.U)
