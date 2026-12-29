@@ -265,20 +265,18 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
   private val zhujiangMemNodes = zhujiangNocConfig
     .map(_.island.filter(_.nodeType == xijiang.NodeType.S))
     .getOrElse(Seq.empty)
-  private val zhujiangMemOutstanding = zhujiangMemNodes.headOption
-    .map(_.outstanding)
-    .getOrElse(8)
+  val zhujiangMemMasters = zhujiangMemNodes.zipWithIndex.map { case (node, index) =>
+    AXI4MasterNode(Seq(AXI4MasterPortParameters(
+      masters = Seq(AXI4MasterParameters(
+        name = s"zhujiang-mem-$index",
+        id = IdRange(0, node.outstanding),
+        aligned = true,
+        maxFlight = Some(1)
+      ))
+    )))
+  }
 
-  val zhujiangMemMaster = Option.when(isZhuJiang)(AXI4MasterNode(Seq(AXI4MasterPortParameters(
-    masters = Seq(AXI4MasterParameters(
-      name = "zhujiang-mem",
-      id = IdRange(0, zhujiangMemOutstanding),
-      aligned = true,
-      maxFlight = Some(1)
-    ))
-  ))))
-
-  zhujiangMemMaster.foreach { master =>
+  zhujiangMemMasters.foreach { master =>
     misc.soc_xbar.get := master
   }
 
@@ -576,9 +574,10 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
         zj.io.ci := 0.U
         zj.io.dft := DontCare
         zj.io.ramctl := DontCare
-        val (zjMemAxi, _) = zhujiangMemMaster.get.out.head
-        connectZJToAXI4(zj.ddrIO.head, zjMemAxi)
-        zj.ddrIO.drop(1).foreach { axi => axi := DontCare }
+        require(zj.ddrIO.size == zhujiangMemMasters.size)
+        zj.ddrIO.zip(zhujiangMemMasters).foreach { case (ddr, master) =>
+          connectZJToAXI4(ddr, master.out.head._1)
+        }
         zj.cfgIO.zip(zhujiangCfgMasters).foreach { case (cfg, master) =>
           val (cfgAxi, _) = master.out.head
           connectZJToAXI4(cfg, cfgAxi)
