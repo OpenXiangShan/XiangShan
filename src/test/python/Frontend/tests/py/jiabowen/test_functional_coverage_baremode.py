@@ -276,6 +276,8 @@ def test_baremode_backend_igpf_redirect_pilot(env):
 def _check_nop_backpressure(env, cycles: int) -> None:
     """Check the single-block NOP stream through a full-width output stall."""
     probes = DutSignals(env)
+    # DefaultConfig: IBuffer Size, DecodeWidth and one 64-byte block of RVI NOPs.
+    depth, decode_width, block_words = 48, 8, 64 // 4
 
     def read(name):
         value = probes._try_read_dut_signal(env.dut, name)
@@ -287,8 +289,8 @@ def _check_nop_backpressure(env, cycles: int) -> None:
 
     def predict(count, incoming, num_out):
         following = count + incoming - num_out
-        assert 0 <= following <= 48
-        return following, int(ib("in_bits_prevInstrCount") < 48 - following)
+        assert 0 <= following <= depth
+        return following, int(ib("in_bits_prevInstrCount") < depth - following)
 
     head = held_input = None
     expected_count, expected_ready = predict(
@@ -296,11 +298,14 @@ def _check_nop_backpressure(env, cycles: int) -> None:
         ib("in_bits_enqEnable").bit_count() if ib("in_valid") and ib("in_ready") else 0,
         read("Frontend_top.Frontend.inner_ibuffer.numOut"),
     )
-    blocked = received = accepted = 0
+    blocked = received = 0
+    drain_end = None
     env.backend_model.set_can_accept(0)
     try:
-        # One drive can be pending. Count the native input, not the command.
-        for tick in range(cycles + 9):
+        # One drive can be pending. Bound recovery by the output registers,
+        # the queue capacity and the one block held upstream.
+        max_drain = (decode_width + depth + block_words) // decode_width
+        for tick in range(cycles + 1 + max_drain):
             if tick == cycles:
                 env.backend_model.set_can_accept(1)
             env.step(1)
@@ -318,12 +323,12 @@ def _check_nop_backpressure(env, cycles: int) -> None:
                 head = env.observed_cfvec_pc(0)
                 assert head >= _BASE and (head - _BASE) % 4 == 0
             if decode:
-                assert blocked == cycles and num_out == 8, (tick, blocked, num_out)
+                assert blocked == cycles and num_out == decode_width, (tick, blocked, num_out)
             else:
-                assert not accepted and num_out == 0
+                assert drain_end is None and num_out == 0
                 blocked += 1
 
-            for i in range(8):
+            for i in range(decode_width):
                 lane = f"io_backend_cfVec_{i}_"
                 assert read(lane + "valid") == 1
                 pc = env.observed_cfvec_pc(i)
@@ -337,15 +342,15 @@ def _check_nop_backpressure(env, cycles: int) -> None:
             assert offered == read("Frontend_top.Frontend.inner_ifu.s2_valid_valid")
             assert read("Frontend_top.Frontend.inner_ifu.s2_fire") == (offered & ready)
             if offered:
-                assert ib("in_bits_prevInstrCount") == 16
-                assert ib("in_bits_valid") == ib("in_bits_enqEnable") == 0xFFFF
-                block = head + 4 * (8 + count)
+                assert ib("in_bits_prevInstrCount") == block_words
+                assert ib("in_bits_valid") == ib("in_bits_enqEnable") == (1 << block_words) - 1
+                block = head + 4 * (decode_width + count)
                 assert held_input is None or block == held_input
-                for i in range(16):
+                for i in range(block_words):
                     addr = read(f"Frontend_top.Frontend.inner_ifu.s2_alignedInstrPcVec_{i}_addr")
                     assert addr << 1 == block + 4 * i, (tick, i, hex(addr << 1), hex(block))
                 if ready:
-                    incoming = 16
+                    incoming = block_words
                     received += int(not decode)
                     held_input = None
                 else:
@@ -354,12 +359,17 @@ def _check_nop_backpressure(env, cycles: int) -> None:
                 assert held_input is None, "blocked input disappeared before acceptance"
 
             if not decode and blocked == cycles:
-                assert received >= 2 and count == 40 and not ready and held_input is not None
+                # DLV-IB-FLOW-014 requires multiple batches during the stall.
+                assert received >= 2 and not ready and held_input is not None
+                assert depth - count <= ib("in_bits_prevInstrCount")
+                drain_end = held_input + 4 * block_words
             expected_count, expected_ready = predict(count, incoming, num_out)
             if decode:
-                head += 32
-                accepted += 1
-        assert blocked == cycles and accepted >= 8
+                head += 4 * decode_width
+                if head == drain_end:
+                    break
+        else:
+            raise AssertionError(("held block did not drain", head, drain_end))
     finally:
         env.backend_model.set_can_accept(1)
 

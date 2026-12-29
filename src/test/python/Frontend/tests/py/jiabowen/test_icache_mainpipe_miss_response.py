@@ -1145,6 +1145,7 @@ def _check_held_refill(samples, line, denied):
         assert row["s1_mmio"] == row["s1_exception"] == row["tl_exception"] == 0, row
         for i in (1, 2, 3):
             assert row[f"should_fetch_{i}"] == row[f"mshr_valid_{i}"] == row[f"mshr_valid_reg_{i}"] == 0, row
+        # ICacheMainPipe registers s1_mshrValid with RegNext.
         assert row["mshr_valid_reg_0"] == int(offset == 1), row
         assert row["to_ifu_valid"] == int(offset > 0), row
         assert row["s1_fire"] == row["ifu_fire"] == (row["to_ifu_valid"] & row["ready"]), row
@@ -1176,16 +1177,34 @@ def _check_held_refill(samples, line, denied):
 @pytest.mark.parametrize("denied", [0, 1], ids=["corrupt", "denied"])
 @pytest.mark.skipif(not _RUN_DUT, reason="set TB_ENABLE_DUT_TESTS=1 to run DUT integration")
 def test_icache_held_fetch_ignores_fault_on_unused_line(env, denied) -> None:
-    line = 0x8000_0300
     samples = _observe_refill(env, extra_probes=_HELD_PROBES)
-    env.icache_agent.inject_response_fault_at(line + 64, corrupt=1, denied=denied)
     _load_nops(env, 0x8000_0000, words=512)
-    env.step(1)
-    commits = env.backend_model.wait_for_commits(4, 3000)
-    assert commits >= 4
+    agent = env.icache_agent
+    agent.set_a_ready(0)
     env.backend_model.set_can_accept(0)
-    env.step(16)
-    env.backend_model.set_can_accept(1)
+    try:
+        # Admit only the current MainPipe line until the IFU holds its refill.
+        # The adjacent prefetch must still be available for fault injection.
+        for _ in range(3000):
+            env.step(1)
+            row = samples[-1]
+            line = row["s1_req0_addr"] << 1
+            if row["to_ifu_valid"] and not row["ready"] and row["mshr_valid_reg_0"]:
+                break
+            request = env.monitor.icache_request_snapshot
+            agent.set_a_ready(row["s1_valid"] and request.valid and request.address == line)
+        else:
+            raise AssertionError(("no held MainPipe refill", samples[-4:]))
+        agent.inject_response_fault_at(line + 64, corrupt=1, denied=denied)
+        agent.set_a_ready(None)
+        assert _run_until(
+            env,
+            lambda: _completed_response(samples[-1], samples[-1]["refill_completion"], line + 64),
+            max_cycles=3000,
+        ), samples[-4:]
+    finally:
+        agent.set_a_ready(None)
+        env.backend_model.set_can_accept(1)
     assert _run_until(
         env,
         lambda: samples[-1]["s1_fire"] and samples[-1]["s1_req0_addr"] << 1 == line,
