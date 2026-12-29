@@ -8,16 +8,6 @@ import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.mmu._
 import xiangshan.mem.L1PrefetchReq
 
-class SoftwarePrefetchHint(implicit p: Parameters) extends XSBundle {
-  val addr = UInt(XLEN.W)
-  val write = Bool()
-}
-
-class SoftwarePrefetchInput(implicit p: Parameters) extends XSBundle {
-  val req = Valid(new SoftwarePrefetchHint)
-  val flush = Bool()
-}
-
 object SoftwarePrefetcher {
   def shareTlb(hwTlb: TlbRequestIO, swTlb: TlbRequestIO, shared: TlbRequestIO)(implicit p: Parameters): Unit = {
     // The response and kill belong to the request accepted one cycle earlier.

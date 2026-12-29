@@ -11,6 +11,16 @@ import xiangshan.cache.HasDCacheParameters
 import xiangshan.cache.mmu._
 import xiangshan.mem.{L1PrefetchReq, L1PrefetchSource}
 
+class SoftwarePrefetchHint(implicit p: Parameters) extends XSBundle {
+  val addr = UInt(XLEN.W)
+  val write = Bool()
+}
+
+class SoftwarePrefetchInput(implicit p: Parameters) extends XSBundle {
+  val req = Valid(new SoftwarePrefetchHint)
+  val flush = Bool()
+}
+
 case class StreamStrideParams() extends PrefetcherParams{
   override def name = "StreamStride"
   override def tlbPlace = TLBPlace.dtlb_ld
