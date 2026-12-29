@@ -882,6 +882,49 @@ def test_oracle_rejects_followup_ptw_request_after_fault() -> None:
         env.assert_translation_scenario()
 
 
+@pytest.mark.parametrize("traffic", [
+    "prefetch", "no_ftq", "discontinuous", "committed", "reused", "redirect", "mapped", "wrong_context",
+    "bad_response", "physical_fetch",
+])
+def test_after_fault_neighbor_walk_needs_live_ftq_and_unmapped_response(traffic) -> None:
+    env, state = _state(
+        scenario_id="fault-prefetch", va=0x8020_0B68, pa=0x8040_0B68, pte=TranslationPte(x=0),
+    )
+    checker = env.translation_checker
+    _observe_matching_ptw(env, state)
+    checker.observe_cfvec(12, pc=state.scenario.va, exception_bits={12: 1})
+    neighbor = 0x8020_1000
+    request = dict(vpn=neighbor >> 12, s2xlate=0, get_gpa=int(traffic == "wrong_context"))
+    if traffic != "no_ftq":
+        checker.observe_backend_ftq_write(13, ftq_flag=0, ftq_value=63, start_pc=neighbor - 32)
+        checker.observe_backend_ftq_write(14, ftq_flag=1, ftq_value=int(traffic == "discontinuous"), start_pc=neighbor)
+    if traffic == "committed":
+        checker.observe_backend_commit(15, ftq_flag=1, ftq_value=0)
+    if traffic == "reused":
+        checker.observe_backend_ftq_write(15, ftq_flag=0, ftq_value=0, start_pc=state.scenario.va)
+    if traffic == "redirect":
+        env.monitor.notify_redirect(target_pc=state.scenario.va)
+    if traffic == "mapped":
+        env.page_table.map_page(neighbor >> 12, 0x80401)
+    checker.observe_ptw_request(16, **request, sequence_id=7)
+    if traffic not in ("prefetch", "bad_response", "physical_fetch"):
+        with pytest.raises(AssertionError, match="unexpected_followup_ptw_request"):
+            env.assert_translation_scenario()
+        return
+    response = env.page_table.build_ptw_resp(**request)
+    if traffic == "bad_response":
+        response.update(s1_pf=0, s1_entry_v=1)
+    checker.observe_ptw_response(17, **request, sequence_id=7, response=response)
+    if traffic == "physical_fetch":
+        checker.observe_fetch_request(18, path="icache", pa=0x8040_1000)
+    if traffic == "prefetch":
+        assert env.assert_translation_scenario()["active"]["requested_ptw_vpns"] == [state.scenario.va >> 12]
+    else:
+        reason = "unexpected_fetch_after_fault" if traffic == "physical_fetch" else "optional_stage1_fault_ptw_response_mismatch"
+        with pytest.raises(AssertionError, match=reason):
+            env.assert_translation_scenario()
+
+
 def test_oracle_marks_pre_fence_response_stale_in_new_epoch() -> None:
     env, old_state = _state(
         scenario_id="oracle-old-context",
@@ -1236,6 +1279,58 @@ def test_oracle_requires_guest_fault_gpa_followup_only_for_faulting_cross_page()
         ((va >> 12) + 1, 3, 0),
         ((va >> 12) + 1, 3, 1),
     ]
+
+
+@pytest.mark.parametrize(
+    "traffic", ["followup", "no_walk", "no_response", "overlap", "retry", "limited", "ordinary", "wrong_page", "new_epoch"],
+)
+def test_only_inflight_later_guest_fault_can_request_gpa_after_first_fault(traffic) -> None:
+    env = FrontendEnv(FakeDUTFrontend(), register_callbacks=False)
+    va = 0x8020_0FF8
+    scenario = TranslationScenario(
+        scenario_id="first-access-fault-later-guest-fault",
+        va=va, gpa=0x8040_0FF8, pa=0x8060_0FF8, payload=b"\x13\x00\x00\x00" * 4,
+        page_count=2, s2xlate=3, priv_virt=1, s2_pte=TranslationPte(u=1, a=0),
+        max_ptw_requests_per_key=1 if traffic == "limited" else None,
+        ptw_response_overrides=(
+            TranslationPtwResponseOverride(vpn=va >> 12, s2xlate=3, patch=(("s2_gaf", 1),)),
+        ),
+        expected_path="fault", expected_result="access_fault",
+    )
+    state = TranslationScenarioBuilder(env).build(scenario)
+    env.arm_translation_scenario(state)
+    checker = env.translation_checker
+    _observe_matching_ptw(env, state)
+    second = dict(vpn=(va >> 12) + 1, s2xlate=3, get_gpa=0)
+    if traffic != "no_walk":
+        checker.observe_ptw_request(12, **second)
+    checker.observe_cfvec(13, pc=va, exception_bits={1: 1})
+    assert env.assert_translation_scenario()["error_count"] == 0
+    if traffic not in ("no_walk", "no_response"):
+        checker.observe_ptw_response(14, **second, response=env.page_table.build_ptw_resp(**second))
+    followup = {**second, "get_gpa": int(traffic != "ordinary")}
+    if traffic == "wrong_page":
+        followup["vpn"] = va >> 12
+    if traffic == "new_epoch":
+        env.translation_epoch += 1
+    checker.observe_ptw_request(15, **followup)
+    if traffic == "overlap":
+        checker.observe_ptw_request(16, **followup)
+    if traffic in ("followup", "retry", "limited"):
+        checker.observe_ptw_response(16, **followup, response=env.page_table.build_ptw_resp(**followup))
+        assert env.assert_translation_scenario()["error_count"] == 0
+        if traffic == "followup":
+            return
+        checker.observe_ptw_request(17, **followup)
+        if traffic == "limited":
+            with pytest.raises(AssertionError, match="ptw_request_limit_exceeded"):
+                env.assert_translation_scenario()
+            return
+        checker.observe_ptw_response(18, **followup, response=env.page_table.build_ptw_resp(**followup))
+        assert env.assert_translation_scenario()["error_count"] == 0
+        return
+    with pytest.raises(AssertionError, match="unexpected_followup_ptw_request"):
+        env.assert_translation_scenario()
 
 
 def test_oracle_does_not_require_untranslated_permission_probe() -> None:

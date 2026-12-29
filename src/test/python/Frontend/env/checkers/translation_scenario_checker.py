@@ -151,7 +151,7 @@ class TranslationScenarioChecker:
             }
             for page in ptw_pages
         ]
-        if expect_ptw and expected_fault == "instruction_guest_page_fault" and int(state.scenario.s2xlate) == 3:
+        if expect_ptw and s2xlate == 3:
             guest_fault_pages = tuple(
                 page
                 for page, outcome in zip(selected_pages, page_outcomes)
@@ -624,6 +624,40 @@ class TranslationScenarioChecker:
         existing["count"] = int(existing["count"]) + 1
         existing["last_cycle"] = int(cycle)
 
+    def _unmapped_prefetch_after_fault(self, cycle: int, actual: dict, epoch: int) -> bool:
+        # A cfVec exception is not a redirect. Require a live FTQ transition
+        # from the selected page into the unmapped neighbor, not a time window.
+        active = self.active
+        if (
+            not active["fault_seen"] or epoch != active["translation_epoch"]
+            or not active["response_seen"] or not active["expected_ptw_requests"]
+            or active["expected_ptw_request"]["s2xlate"] != 0
+            or actual["s2xlate"] != 0 or actual["get_gpa"]
+            or self.env.monitor.redirect_count != active["redirect_count_at_arm"]
+        ):
+            return False
+        normalize = self.env.page_table.normalize_ptw_vpn
+        for previous, entry in zip(self._ftq_writes, self._ftq_writes[1:]):
+            pc = entry["start_pc"]
+            if (
+                entry["cycle"] > cycle or pc & 0xFFF or normalize(pc >> 12) != actual["vpn"]
+                or (previous["start_pc"] >> 12) + 1 != pc >> 12
+                or not self._selected_page_contains(previous["start_pc"])
+                or (previous["pointer"] + 1) % _FTQ_MODULUS != entry["pointer"]
+            ):
+                continue
+            if any(
+                item["ftq_value"] == entry["ftq_value"] and item["cycle"] > entry["cycle"]
+                for item in self._ftq_writes
+            ) or any(
+                item["pointer"] == entry["pointer"] and item["cycle"] >= entry["cycle"]
+                for item in self._commits
+            ):
+                continue
+            response = self.env.page_table.build_ptw_resp(**actual)
+            return bool(response["s1_pf"] and not response["s1_entry_v"] and not response["s1_af"])
+        return False
+
     def observe_ptw_request(
         self, cycle: int, *, vpn: int, s2xlate: int, get_gpa: int,
         sequence_id: Optional[int] = None, context: Optional[dict] = None,
@@ -659,7 +693,9 @@ class TranslationScenarioChecker:
                 self._ptw_requests.append({**record, "speculative": True})
                 return
             record["early_context_match"] = True
-        if optional_stage1_fault:
+        if optional_stage1_fault or (
+            expected is None and self._unmapped_prefetch_after_fault(cycle, actual, epoch)
+        ):
             self._ptw_requests.append({**record, "optional_stage1_fault": True})
             self._record(cycle, "optional_stage1_fault_ptw_request", actual=actual)
             return
@@ -673,7 +709,31 @@ class TranslationScenarioChecker:
             self._record(cycle, "pre_target_ptw_request", actual=actual)
             self._ptw_requests.append({**record, "speculative": True})
             return
-        if self.active["fault_seen"]:
+        request_key = (actual["vpn"], actual["s2xlate"], actual["get_gpa"])
+        # A later page can already be in flight when cfVec reports the first
+        # fault. Only its completed two-stage walk can justify a GPA lookup.
+        later_gpa = (
+            expected is not None and actual["s2xlate"] == 3 and actual["get_gpa"] == 1
+            and request_key not in self.active["required_ptw_request_keys"]
+        )
+        if later_gpa:
+            walk_key = (actual["vpn"], 3, 0)
+            # PTWFilterEntry merges matching VPN/context while the entry
+            # is live. A response frees it; there is no lifetime count here.
+            pending = any(
+                item["translation_epoch"] == epoch and item["vpn"] == actual["vpn"]
+                and item["s2xlate"] == actual["s2xlate"]
+                for item in self._ptw_requests
+            )
+            if (
+                epoch != self.active["translation_epoch"]
+                or walk_key not in self.active["requested_ptw_request_keys"]
+                or walk_key not in self.active["responded_ptw_request_keys"]
+                or pending
+            ):
+                self._error(cycle, "unexpected_followup_ptw_request", actual=actual)
+                return
+        elif self.active["fault_seen"]:
             self._error(cycle, "unexpected_followup_ptw_request", actual=actual)
             return
         if expected is None:
@@ -685,7 +745,6 @@ class TranslationScenarioChecker:
             return
         self._ptw_requests.append(record)
         self.active["request_seen"] = True
-        request_key = (int(actual["vpn"]), int(actual["s2xlate"]), int(actual["get_gpa"]))
         request_count = next(
             (
                 item

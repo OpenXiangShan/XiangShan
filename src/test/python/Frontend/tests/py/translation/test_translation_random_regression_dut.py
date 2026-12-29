@@ -223,7 +223,13 @@ def test_translation_constrained_random_stream_dut(env) -> None:
             assert result.ok and result.completed and result.pending_work == 0, result
         env.assert_translation_scenario()
         if env.translation_oracle.get_active()["expected_path"] == "fault":
+            # Exercise post-fault speculation, then check the responses to
+            # walks still in flight at the end of this stimulus window.
             env.step(16)
+            assert poll_until(
+                env, lambda: not env.ptw_agent.pending and env.ptw_agent.active_resp is None,
+                max_cycles=12000,
+            ), scenario.scenario_id
             env.assert_translation_scenario()
         if expected is not None:
             actual = deliveries[:len(expected)]
