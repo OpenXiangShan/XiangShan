@@ -90,12 +90,59 @@ jobs:
       NUM_CORES: ${{ steps.set_env.outputs.NUM_CORES }}
       LLC: ${{ steps.set_env.outputs.LLC }}
     steps:
+      - name: Recover incomplete cached ready-to-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd -- "${GITHUB_WORKSPACE:?}"
+          root="$(pwd -P)"
+          sub="$root/ready-to-run"
+          meta="$root/.git/modules/ready-to-run"
+
+          # A fresh workspace has no cached submodule to recover.
+          if [ ! -d "$root/.git" ]; then
+            exit 0
+          fi
+
+          # Never move data through unexpected shared or symlinked paths.
+          for path in "$root/.git" "$root/.git/modules" "$sub" "$meta"; do
+            if [ -L "$path" ]; then
+              echo "::error::Unexpected symlink: $path"
+              exit 1
+            fi
+          done
+
+          if [ ! -e "$sub/.git" ] && [ ! -e "$meta" ]; then
+            exit 0
+          fi
+
+          # Do not mistake the parent repository's HEAD for the submodule's.
+          top="$(git -C "$sub" rev-parse --show-toplevel 2>/dev/null || true)"
+          if [ -e "$sub/.git" ] &&
+             [ "$top" = "$sub" ] &&
+             git -C "$sub" cat-file -e 'HEAD^{commit}' 2>/dev/null; then
+            echo "Cached ready-to-run has a valid HEAD."
+            exit 0
+          fi
+
+          quarantine="$(dirname "$root")/.ci-quarantine"
+          mkdir -p "$quarantine"
+          backup="$(mktemp -d "$quarantine/ready-to-run.XXXXXXXX")"
+          echo "::warning::Incomplete ready-to-run; isolating it in $backup"
+          if [ -e "$sub" ]; then
+            mv -- "$sub" "$backup/worktree"
+          fi
+          if [ -e "$meta" ]; then
+            mv -- "$meta" "$backup/gitdir"
+          fi
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.test_branch }}
           fetch-depth: 0
           submodules: true
+          clean: true
 
       - name: Set env
         id: set_env
