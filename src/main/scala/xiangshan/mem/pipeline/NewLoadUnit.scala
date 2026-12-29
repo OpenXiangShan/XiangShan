@@ -1682,38 +1682,40 @@ class LoadUnitS3(param: ExeUnitParams)(
   perfMdpAddr.perfLqFull := io.perfLqFull
 
   // StoreSet ChiselDB trace
-  val storeSetLoadUnitCheckHartId = p(XSCoreParamsKey).HartId
-  val storeSetLoadUnitCheckTable = ChiselDB.createTable(
-    s"StoreSetLoadUnitCheckDB$storeSetLoadUnitCheckHartId",
-    new StoreSetLoadUnitCheckDBEntry,
-    basicDB = false
-  )
-  val storeSetLoadUnitCheckEntry = Wire(new StoreSetLoadUnitCheckDBEntry)
-  val storeSetLoadUnitCheckUop = Mux(s4HeadValid, s4Head.uop, uop)
-  val storeSetLoadUnitCheckAddrInvalidSqIdx = Mux(s4HeadValid, s4Head.addrInvalidSqIdx.get, in.addrInvalidSqIdx.get)
-  val storeSetLoadUnitCheckStoreSqIdxValid = lqWriteCause(LoadReplayCauses.C_MA)
-  val storeSetLoadUnitCheckFoldPc =
-    XORFold(storeSetLoadUnitCheckUop.pc(VAddrBits - 1, 1), MemPredPCWidth)
-  storeSetLoadUnitCheckEntry.timeCnt := GTimer()
-  storeSetLoadUnitCheckEntry.robIdx := storeSetLoadUnitCheckUop.robIdx.value
-  storeSetLoadUnitCheckEntry.foldPc := storeSetLoadUnitCheckFoldPc
-  storeSetLoadUnitCheckEntry.ssid := storeSetLoadUnitCheckUop.ssid
-  storeSetLoadUnitCheckEntry.loadSqIdx := storeSetLoadUnitCheckUop.sqIdx.value
-  storeSetLoadUnitCheckEntry.storeSqIdx := storeSetLoadUnitCheckAddrInvalidSqIdx.value
-  storeSetLoadUnitCheckEntry.loadWaitBit := storeSetLoadUnitCheckUop.loadWaitBit
-  storeSetLoadUnitCheckEntry.loadWaitStrict := storeSetLoadUnitCheckUop.loadWaitStrict
-  storeSetLoadUnitCheckEntry.mdpAddrValid := perfMdpAddrValid
-  storeSetLoadUnitCheckEntry.mdpAddrStrict := perfMdpAddrStrict
-  storeSetLoadUnitCheckEntry.mdpAddrHit := perfMdpAddrHit
-  storeSetLoadUnitCheckEntry.storeSqIdxValid := storeSetLoadUnitCheckStoreSqIdxValid
-  storeSetLoadUnitCheckTable.log(
-    data = storeSetLoadUnitCheckEntry,
-    en = lqWriteValid &&
-      storeSetLoadUnitCheckUop.storeSetHit && storeSetLoadUnitCheckUop.loadWaitBit,
-    site = s"${param.name}_StoreSetLoadUnitCheck$storeSetLoadUnitCheckHartId",
-    clock = clock,
-    reset = reset
-  )
+  utility.VerificationLayers.db {
+    val storeSetLoadUnitCheckHartId = p(XSCoreParamsKey).HartId
+    val storeSetLoadUnitCheckTable = ChiselDB.createTable(
+      s"StoreSetLoadUnitCheckDB$storeSetLoadUnitCheckHartId",
+      new StoreSetLoadUnitCheckDBEntry,
+      basicDB = false
+    )
+    val storeSetLoadUnitCheckEntry = Wire(new StoreSetLoadUnitCheckDBEntry)
+    val storeSetLoadUnitCheckUop = Mux(s4HeadValid, s4Head.uop, uop)
+    val storeSetLoadUnitCheckAddrInvalidSqIdx = Mux(s4HeadValid, s4Head.addrInvalidSqIdx.get, in.addrInvalidSqIdx.get)
+    val storeSetLoadUnitCheckStoreSqIdxValid = lqWriteCause(LoadReplayCauses.C_MA)
+    val storeSetLoadUnitCheckFoldPc =
+      XORFold(storeSetLoadUnitCheckUop.pc(VAddrBits - 1, 1), MemPredPCWidth)
+    storeSetLoadUnitCheckEntry.timeCnt := GTimer()
+    storeSetLoadUnitCheckEntry.robIdx := storeSetLoadUnitCheckUop.robIdx.value
+    storeSetLoadUnitCheckEntry.foldPc := storeSetLoadUnitCheckFoldPc
+    storeSetLoadUnitCheckEntry.ssid := storeSetLoadUnitCheckUop.ssid
+    storeSetLoadUnitCheckEntry.loadSqIdx := storeSetLoadUnitCheckUop.sqIdx.value
+    storeSetLoadUnitCheckEntry.storeSqIdx := storeSetLoadUnitCheckAddrInvalidSqIdx.value
+    storeSetLoadUnitCheckEntry.loadWaitBit := storeSetLoadUnitCheckUop.loadWaitBit
+    storeSetLoadUnitCheckEntry.loadWaitStrict := storeSetLoadUnitCheckUop.loadWaitStrict
+    storeSetLoadUnitCheckEntry.mdpAddrValid := perfMdpAddrValid
+    storeSetLoadUnitCheckEntry.mdpAddrStrict := perfMdpAddrStrict
+    storeSetLoadUnitCheckEntry.mdpAddrHit := perfMdpAddrHit
+    storeSetLoadUnitCheckEntry.storeSqIdxValid := storeSetLoadUnitCheckStoreSqIdxValid
+    storeSetLoadUnitCheckTable.log(
+      data = storeSetLoadUnitCheckEntry,
+      en = lqWriteValid &&
+        storeSetLoadUnitCheckUop.storeSetHit && storeSetLoadUnitCheckUop.loadWaitBit,
+      site = s"${param.name}_StoreSetLoadUnitCheck$storeSetLoadUnitCheckHartId",
+      clock = clock,
+      reset = reset
+    )
+  }
 
   /**
     * Exception info

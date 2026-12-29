@@ -682,53 +682,55 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
      TAGE Trace
      -------------------------------------------------------------------------------------------------------------- */
 
-  private val condTraceVec = Wire(Vec(ResolveEntryBranchNumber, new ConditionalBranchTrace))
-  condTraceVec.zipWithIndex.foreach { case (trace, i) =>
-    trace.isCond  := t3_branches(i).valid && t3_branches(i).bits.attribute.isConditional
-    trace.mbtbHit := t3_mbtbHitMask(i)
-    trace.useMeta := t3_useMeta
+  utility.VerificationLayers.db {
+    val condTraceVec = Wire(Vec(ResolveEntryBranchNumber, new ConditionalBranchTrace))
+    condTraceVec.zipWithIndex.foreach { case (trace, i) =>
+      trace.isCond  := t3_branches(i).valid && t3_branches(i).bits.attribute.isConditional
+      trace.mbtbHit := t3_mbtbHitMask(i)
+      trace.useMeta := t3_useMeta
 
-    trace.startPc := t3_startPc
-    trace.cfiPc   := t3_branches(i).bits.debug_realCfiPc.getOrElse(0.U(VAddrBits.W))
+      trace.startPc := t3_startPc
+      trace.cfiPc   := t3_branches(i).bits.debug_realCfiPc.getOrElse(0.U(VAddrBits.W))
 
-    trace.hasProvider       := t3_trainInfoVec(i).hasProvider
-    trace.useProvider       := t3_trainInfoVec(i).useProvider
-    trace.providerTableIdx  := OHToUInt(t3_trainInfoVec(i).providerTableOH)
-    trace.providerSetIdx    := t3_setIdx(trace.providerTableIdx)
-    trace.providerWayIdx    := OHToUInt(t3_trainInfoVec(i).providerWayOH)
-    trace.providerTakenCtr  := t3_trainInfoVec(i).providerEntry.takenCtr
-    trace.providerUsefulCtr := t3_trainInfoVec(i).providerOldUsefulCtr
+      trace.hasProvider       := t3_trainInfoVec(i).hasProvider
+      trace.useProvider       := t3_trainInfoVec(i).useProvider
+      trace.providerTableIdx  := OHToUInt(t3_trainInfoVec(i).providerTableOH)
+      trace.providerSetIdx    := t3_setIdx(trace.providerTableIdx)
+      trace.providerWayIdx    := OHToUInt(t3_trainInfoVec(i).providerWayOH)
+      trace.providerTakenCtr  := t3_trainInfoVec(i).providerEntry.takenCtr
+      trace.providerUsefulCtr := t3_trainInfoVec(i).providerOldUsefulCtr
 
-    trace.hasAlt       := t3_trainInfoVec(i).hasAlt
-    trace.useAlt       := t3_trainInfoVec(i).useAlt
-    trace.altTableIdx  := OHToUInt(t3_trainInfoVec(i).altTableOH)
-    trace.altSetIdx    := t3_setIdx(trace.altTableIdx)
-    trace.altWayIdx    := OHToUInt(t3_trainInfoVec(i).altWayOH)
-    trace.altTakenCtr  := t3_trainInfoVec(i).altEntry.takenCtr
-    trace.altUsefulCtr := t3_trainInfoVec(i).altOldUsefulCtr
+      trace.hasAlt       := t3_trainInfoVec(i).hasAlt
+      trace.useAlt       := t3_trainInfoVec(i).useAlt
+      trace.altTableIdx  := OHToUInt(t3_trainInfoVec(i).altTableOH)
+      trace.altSetIdx    := t3_setIdx(trace.altTableIdx)
+      trace.altWayIdx    := OHToUInt(t3_trainInfoVec(i).altWayOH)
+      trace.altTakenCtr  := t3_trainInfoVec(i).altEntry.takenCtr
+      trace.altUsefulCtr := t3_trainInfoVec(i).altOldUsefulCtr
 
-    trace.finalPred   := t3_trainInfoVec(i).finalPred
-    trace.actualTaken := t3_branches(i).bits.taken
-    trace.mispredict  := t3_branches(i).bits.mispredict
+      trace.finalPred   := t3_trainInfoVec(i).finalPred
+      trace.actualTaken := t3_branches(i).bits.taken
+      trace.mispredict  := t3_branches(i).bits.mispredict
 
-    trace.needAllocate     := t3_trainInfoVec(i).needAllocate
-    trace.allocateSuccess  := t3_trainInfoVec(i).needAllocate && t3_canAllocate
-    trace.allocateFailure  := t3_trainInfoVec(i).needAllocate && !t3_canAllocate
-    trace.allocateTableIdx := OHToUInt(t3_allocateTableOH)
-    trace.allocateSetIdx   := t3_setIdx(trace.allocateTableIdx)
-    trace.allocateWayIdx   := OHToUInt(t3_allocateWayOH)
-  }
+      trace.needAllocate     := t3_trainInfoVec(i).needAllocate
+      trace.allocateSuccess  := t3_trainInfoVec(i).needAllocate && t3_canAllocate
+      trace.allocateFailure  := t3_trainInfoVec(i).needAllocate && !t3_canAllocate
+      trace.allocateTableIdx := OHToUInt(t3_allocateTableOH)
+      trace.allocateSetIdx   := t3_setIdx(trace.allocateTableIdx)
+      trace.allocateWayIdx   := OHToUInt(t3_allocateWayOH)
+    }
 
-  private val tageTraceDBTables = (0 until ResolveEntryBranchNumber).map { i =>
-    ChiselDB.createTable(s"CondTrace_${i}", new ConditionalBranchTrace, EnableTageTrace)
-  }
-  tageTraceDBTables.zip(condTraceVec).foreach { case (dbTable, condTrace) =>
-    dbTable.log(
-      data = condTrace,
-      en = t3_fire && condTrace.isCond,
-      clock = clock,
-      reset = reset
-    )
+    val tageTraceDBTables = (0 until ResolveEntryBranchNumber).map { i =>
+      ChiselDB.createTable(s"CondTrace_${i}", new ConditionalBranchTrace, EnableTageTrace)
+    }
+    tageTraceDBTables.zip(condTraceVec).foreach { case (dbTable, condTrace) =>
+      dbTable.log(
+        data = condTrace,
+        en = t3_fire && condTrace.isCond,
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 
   /* --------------------------------------------------------------------------------------------------------------

@@ -109,12 +109,8 @@ class SSIT(implicit p: Parameters) extends XSModule {
     data_array.io.wdata(i) := 0.U.asTypeOf(new SSITDataEntry)
   })
 
-  val debug_valid = RegInit(VecInit(Seq.fill(SSITSize)(false.B)))
-  val debug_ssid = Reg(Vec(SSITSize, UInt(SSIDWidth.W)))
   val strictArray = RegInit(VecInit(Seq.fill(SSITSize)(false.B)))
-  if(!env.FPGAPlatform){
-    dontTouch(debug_valid)
-    dontTouch(debug_ssid)
+  if (!env.FPGAPlatform) {
     dontTouch(strictArray)
   }
 
@@ -168,7 +164,6 @@ class SSIT(implicit p: Parameters) extends XSModule {
       valid_array.io.wen(SSIT_MISC_WRITE_PORT) := true.B
       valid_array.io.waddr(SSIT_MISC_WRITE_PORT) := resetStepCounter
       valid_array.io.wdata(SSIT_MISC_WRITE_PORT) := false.B
-      debug_valid(resetStepCounter(log2Ceil(SSITSize) - 1, 0)) := false.B
     }
   }
   XSPerfAccumulate("reset_timeout", state === s_flush && resetCounter === 0.U)
@@ -252,8 +247,6 @@ class SSIT(implicit p: Parameters) extends XSModule {
     data_array.io.waddr(SSIT_UPDATE_LOAD_WRITE_PORT) := pc
     data_array.io.wdata(SSIT_UPDATE_LOAD_WRITE_PORT).ssid := ssid
     strictWriteData(SSIT_UPDATE_LOAD_WRITE_PORT) := strict
-    debug_valid(pc) := valid
-    debug_ssid(pc) := ssid
   }
 
   def update_st_ssit_entry(pc: UInt, valid: Bool, ssid: UInt, strict: Bool) = {
@@ -264,8 +257,6 @@ class SSIT(implicit p: Parameters) extends XSModule {
     data_array.io.waddr(SSIT_UPDATE_STORE_WRITE_PORT) := pc
     data_array.io.wdata(SSIT_UPDATE_STORE_WRITE_PORT).ssid := ssid
     strictWriteData(SSIT_UPDATE_STORE_WRITE_PORT) := strict
-    debug_valid(pc) := valid
-    debug_ssid(pc) := ssid
   }
 
   when(s2_mempred_update_req_valid){
@@ -338,6 +329,23 @@ class SSIT(implicit p: Parameters) extends XSModule {
     data_array.io.wen(SSIT_UPDATE_STORE_WRITE_PORT) := false.B
   }
 
+  if (!env.FPGAPlatform) {
+    utility.VerificationLayers.debug {
+      val debug_valid = RegInit(VecInit(Seq.fill(SSITSize)(false.B)))
+      val debug_ssid = Reg(Vec(SSITSize, UInt(SSIDWidth.W)))
+      dontTouch(debug_valid)
+      dontTouch(debug_ssid)
+      for (i <- 0 until SSIT_WRITE_PORT_NUM) {
+        when(valid_array.io.wen(i)) {
+          debug_valid(valid_array.io.waddr(i)) := valid_array.io.wdata(i)
+        }
+        when(data_array.io.wen(i)) {
+          debug_ssid(data_array.io.waddr(i)) := data_array.io.wdata(i).ssid
+        }
+      }
+    }
+  }
+
   for (i <- 0 until SSIT_WRITE_PORT_NUM) {
     val writeEnable = RegNext(data_array.io.wen(i), false.B)
     val writeAddr = RegEnable(data_array.io.waddr(i), data_array.io.wen(i))
@@ -348,51 +356,53 @@ class SSIT(implicit p: Parameters) extends XSModule {
   }
 
   // StoreSet ChiselDB trace
-  val storeSetUpdateHartId = p(XSCoreParamsKey).HartId
-  val storeSetUpdateTable = ChiselDB.createTable(s"StoreSetUpdateDB$storeSetUpdateHartId", new StoreSetUpdateDBEntry, basicDB = false)
+  utility.VerificationLayers.db {
+    val storeSetUpdateHartId = p(XSCoreParamsKey).HartId
+    val storeSetUpdateTable = ChiselDB.createTable(s"StoreSetUpdateDB$storeSetUpdateHartId", new StoreSetUpdateDBEntry, basicDB = false)
 
-  val storeSetUpdateTypeLxsx = 0.U(3.W)
-  val storeSetUpdateTypeLysx = 1.U(3.W)
-  val storeSetUpdateTypeLxsy = 2.U(3.W)
-  val storeSetUpdateTypeLysyMerge = 3.U(3.W)
-  val storeSetUpdateTypeSameSsidStrict = 4.U(3.W)
+    val storeSetUpdateTypeLxsx = 0.U(3.W)
+    val storeSetUpdateTypeLysx = 1.U(3.W)
+    val storeSetUpdateTypeLxsy = 2.U(3.W)
+    val storeSetUpdateTypeLysyMerge = 3.U(3.W)
+    val storeSetUpdateTypeSameSsidStrict = 4.U(3.W)
 
-  val storeSetUpdateType = Wire(UInt(3.W))
-  storeSetUpdateType := MuxCase(storeSetUpdateTypeLxsx, Seq(
-    (s2_loadAssigned && !s2_storeAssigned) -> storeSetUpdateTypeLysx,
-    (!s2_loadAssigned && s2_storeAssigned) -> storeSetUpdateTypeLxsy,
-    (s2_loadAssigned && s2_storeAssigned && !s2_ssidIsSame) -> storeSetUpdateTypeLysyMerge,
-    (s2_loadAssigned && s2_storeAssigned && s2_ssidIsSame) -> storeSetUpdateTypeSameSsidStrict
-  ))
+    val storeSetUpdateType = Wire(UInt(3.W))
+    storeSetUpdateType := MuxCase(storeSetUpdateTypeLxsx, Seq(
+      (s2_loadAssigned && !s2_storeAssigned) -> storeSetUpdateTypeLysx,
+      (!s2_loadAssigned && s2_storeAssigned) -> storeSetUpdateTypeLxsy,
+      (s2_loadAssigned && s2_storeAssigned && !s2_ssidIsSame) -> storeSetUpdateTypeLysyMerge,
+      (s2_loadAssigned && s2_storeAssigned && s2_ssidIsSame) -> storeSetUpdateTypeSameSsidStrict
+    ))
 
-  val storeSetNewLoadSSID = MuxCase(s2_allocSsid, Seq(
-    (s2_loadAssigned && !s2_storeAssigned) -> s2_loadOldSSID,
-    (!s2_loadAssigned && s2_storeAssigned) -> s2_storeOldSSID,
-    (s2_loadAssigned && s2_storeAssigned) -> s2_winnerSSID
-  ))
-  val storeSetNewLoadStrict = MuxCase(false.B, Seq(
-    (s2_loadAssigned && !s2_storeAssigned) -> s2_loadStrict,
-    (s2_loadAssigned && s2_storeAssigned && s2_ssidIsSame) -> true.B
-  ))
+    val storeSetNewLoadSSID = MuxCase(s2_allocSsid, Seq(
+      (s2_loadAssigned && !s2_storeAssigned) -> s2_loadOldSSID,
+      (!s2_loadAssigned && s2_storeAssigned) -> s2_storeOldSSID,
+      (s2_loadAssigned && s2_storeAssigned) -> s2_winnerSSID
+    ))
+    val storeSetNewLoadStrict = MuxCase(false.B, Seq(
+      (s2_loadAssigned && !s2_storeAssigned) -> s2_loadStrict,
+      (s2_loadAssigned && s2_storeAssigned && s2_ssidIsSame) -> true.B
+    ))
 
-  val storeSetUpdateEntry = Wire(new StoreSetUpdateDBEntry)
-  storeSetUpdateEntry.timeCnt := GTimer()
-  storeSetUpdateEntry.ldFoldPc := s2_mempred_update_req.ldpc
-  storeSetUpdateEntry.stFoldPc := s2_mempred_update_req.stpc
-  storeSetUpdateEntry.loadOldSSID := s2_loadOldSSID
-  storeSetUpdateEntry.storeOldSSID := s2_storeOldSSID
-  storeSetUpdateEntry.loadOldStrict := s2_loadStrict
-  storeSetUpdateEntry.winnerSSID := s2_winnerSSID
-  storeSetUpdateEntry.newLoadSSID := storeSetNewLoadSSID
-  storeSetUpdateEntry.newLoadStrict := storeSetNewLoadStrict
-  storeSetUpdateEntry.updateType := storeSetUpdateType
-  storeSetUpdateTable.log(
-    data = storeSetUpdateEntry,
-    en = s2_mempred_update_req_valid,
-    site = s"SSIT$storeSetUpdateHartId",
-    clock = clock,
-    reset = reset
-  )
+    val storeSetUpdateEntry = Wire(new StoreSetUpdateDBEntry)
+    storeSetUpdateEntry.timeCnt := GTimer()
+    storeSetUpdateEntry.ldFoldPc := s2_mempred_update_req.ldpc
+    storeSetUpdateEntry.stFoldPc := s2_mempred_update_req.stpc
+    storeSetUpdateEntry.loadOldSSID := s2_loadOldSSID
+    storeSetUpdateEntry.storeOldSSID := s2_storeOldSSID
+    storeSetUpdateEntry.loadOldStrict := s2_loadStrict
+    storeSetUpdateEntry.winnerSSID := s2_winnerSSID
+    storeSetUpdateEntry.newLoadSSID := storeSetNewLoadSSID
+    storeSetUpdateEntry.newLoadStrict := storeSetNewLoadStrict
+    storeSetUpdateEntry.updateType := storeSetUpdateType
+    storeSetUpdateTable.log(
+      data = storeSetUpdateEntry,
+      en = s2_mempred_update_req_valid,
+      site = s"SSIT$storeSetUpdateHartId",
+      clock = clock,
+      reset = reset
+    )
+  }
 
   XSPerfAccumulate("ssit_update_lxsx", s2_mempred_update_req_valid && !s2_loadAssigned && !s2_storeAssigned)
   XSPerfAccumulate("ssit_update_lysx", s2_mempred_update_req_valid && s2_loadAssigned && !s2_storeAssigned)

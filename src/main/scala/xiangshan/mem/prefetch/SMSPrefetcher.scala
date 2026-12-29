@@ -1249,13 +1249,15 @@ class SMSPrefetcher()(implicit p: Parameters) extends BasePrefecher with HasSMSM
     XSPerfAccumulate(s"pf_train_miss_${i}", train.valid && train.bits.miss)
     XSPerfAccumulate(s"pf_train_prefetched_${i}", train.valid && isFromL1Prefetch(train.bits.metaSource))
   }
-  val trace = Wire(new L1MissTrace)
-  trace.vaddr := 0.U
-  trace.pc := 0.U
-  trace.paddr := io.l2_req.bits.addr
-  trace.source := pf_filter.io.debug_source_type
-  val table = ChiselDB.createTable("L1SMSMissTrace_hart"+ p(XSCoreParamsKey).HartId.toString, new L1MissTrace)
-  table.log(trace, io.l2_req.fire, "SMSPrefetcher", clock, reset)
+  utility.VerificationLayers.db {
+    val trace = Wire(new L1MissTrace)
+    trace.vaddr := 0.U
+    trace.pc := 0.U
+    trace.paddr := io.l2_req.bits.addr
+    trace.source := pf_filter.io.debug_source_type
+    val table = ChiselDB.createTable("L1SMSMissTrace_hart"+ p(XSCoreParamsKey).HartId.toString, new L1MissTrace)
+    table.log(trace, io.l2_req.fire, "SMSPrefetcher", clock, reset)
+  }
 
   XSPerfAccumulate("sms_pf_gen_conflict",
     pht_gen_valid && agt_gen_valid
