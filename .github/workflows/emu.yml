@@ -300,7 +300,7 @@ jobs:
             echo "EMU already built, skip build"
           else
             python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py --build \
-              --emulator gsim \
+              --emulator grhsim \
               --with-dramsim3 --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
             cp -L ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu-exec
           fi
@@ -310,7 +310,7 @@ jobs:
             echo "EMU already built, skip build"
           else
             make -C ${GITHUB_WORKSPACE} emu-tracertl -j$(nproc) \
-              SIM=gsim WITH_DRAMSIM3=1 DRAMSIM3_HOME=/nfs/home/share/ci-workloads/DRAMsim3
+              SIM=grhsim WITH_DRAMSIM3=1 DRAMSIM3_HOME=/nfs/home/share/ci-workloads/DRAMsim3
             cp -L ${GITHUB_WORKSPACE}/build/emu ${PERF_HOME}/emu-tracertl
           fi
       - name: TraceRTL Test - Corner cases
@@ -321,7 +321,7 @@ jobs:
           python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py \
             --tracertl \
             --wave-dump ${PERF_HOME} \
-            --numa --threads 1 \
+            --numa --threads 1 --disable-fork \
             --ci tracertl-tests \
             2> stderr.log
           cat stderr.log | sort | tee ${PERF_HOME}/tracertl_tests.log
@@ -332,7 +332,7 @@ jobs:
           python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py \
             --tracertl \
             --wave-dump ${PERF_HOME} \
-            --numa --threads 1 \
+            --numa --threads 1 --disable-fork \
             --ci tracertl-coremark \
             2> stderr.log | tee stdout.log
           cat stderr.log | sort | tee ${PERF_HOME}/tracertl_coremark.log
@@ -344,7 +344,7 @@ jobs:
           cp --remove-destination ${PERF_HOME}/emu-exec ${GITHUB_WORKSPACE}/build/emu
           python3 ${GITHUB_WORKSPACE}/scripts/xiangshan.py \
             --wave-dump ${PERF_HOME} \
-            --numa --threads 1 \
+            --numa --threads 1 --disable-fork \
             --ci coremark \
             2> stderr.log | tee stdout.log
           cat stderr.log | sort | tee ${PERF_HOME}/exec_coremark.log

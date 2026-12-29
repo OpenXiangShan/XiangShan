@@ -382,7 +382,12 @@ class TraceSatpPpnHelper extends ExtModule with HasExtModuleInline {
        |  input enable,
        |  output [43:0] ppn
        |);
-       |assign ppn = (!reset && enable) ? trace_get_satp_ppn() : 44'b0;
+       |  reg [43:0] ppn_r;
+       |  always @(*) begin
+       |    if (!reset && enable) ppn_r = trace_get_satp_ppn();
+       |    else ppn_r = 44'b0;
+       |  end
+       |  assign ppn = ppn_r;
        |endmodule
        |""".stripMargin
 
@@ -444,8 +449,18 @@ class TraceDynPageTableHelper extends ExtModule with HasExtModuleInline {
   private def getVerilog: String = {
     val dataPorts = (0 until 8).map(i => s"output [63:0] data_$i,").mkString("  ", "\n  ", "\n")
     val readData = (0 until 8)
-      .map(i => s"assign data_$i = (!reset && enable) ? trace_dyn_pt_dword_helper(addr_align + ${i * 8}) : 64'b0;")
-      .mkString("  ", "\n  ", "\n")
+      .map(i => s"  reg [63:0] data_r_$i;")
+      .mkString("  ", "\n", "\n") ++
+      s"""
+         |  always @(*) begin
+         |    if (!reset && enable) begin
+         |${(0 until 8).map(i => s"      data_r_$i = trace_dyn_pt_dword_helper(addr_align + ${i * 8});").mkString("\n")}
+         |    end else begin
+         |${(0 until 8).map(i => s"      data_r_$i = 64'b0;").mkString("\n")}
+         |    end
+         |  end
+         |${(0 until 8).map(i => s"  assign data_$i = data_r_$i;").mkString("\n")}
+         |""".stripMargin
 
     s"""
        |import "DPI-C" function longint trace_dyn_pt_dword_helper(input longint addr);
