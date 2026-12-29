@@ -788,7 +788,7 @@ class LoadUnitS1(param: ExeUnitParams)(
 
   io.prefetchTrainHint := pipeIn.valid && !kill && in.isFirstIssue() && !isSwInstrPrefetch
 
-  io.swInstrPrefetch.valid := pipeIn.valid && isSwInstrPrefetch
+  io.swInstrPrefetch.valid := pipeIn.fire && !kill && isSwInstrPrefetch
   io.swInstrPrefetch.bits.vaddr := in.fullva(GuardedVAddrBits - 1, 0)
 
   io.debugInfo.isTlbFirstMiss := pipeIn.valid && !kill && tlbMiss && in.isFirstIssue()
