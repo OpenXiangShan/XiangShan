@@ -25,6 +25,7 @@ import utility.MaskedRegMap.WritableMask
 import utils._
 import utility._
 import xiangshan._
+import xiangshan.ext.ExtCsrAccessIO
 import xiangshan.backend.fu.util._
 import xiangshan.cache._
 import xiangshan.backend.BackendParams
@@ -111,6 +112,7 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   // ack for axireg from imsic. which indicates imsic can work actively
   val msiAck = Output(Bool())
   val teemsiAck = Option.when(soc.IMSICParams.HasTEEIMSIC)(Output(Bool()))
+  val extCsr = ExtCsrAccessIO.corePort
 }
 
 class VtypeStruct(implicit p: Parameters) extends XSBundle {
