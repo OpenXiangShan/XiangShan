@@ -681,12 +681,7 @@ trait HasXSParameter {
   /** prefetch config */
   def prefetcherSeq = coreParams.prefetcher
   def prefetcherNum = max(prefetcherSeq.size, 1) //TODO lyq: 1 for simpler code generation, but it's also ugly
-  def l1PrefetchTlbIndex = if (hasStreamStride) prefetcherSeq.indexWhere(_.isInstanceOf[StreamStrideParams])
-    else prefetcherSeq.size
-  def prefetchTlbPorts = {
-    val ports = prefetcherSeq.map(pf => (pf.name, pf.tlbPlace))
-    if (hasStreamStride) ports else ports :+ ("SoftwarePrefetcher", TLBPlace.dtlb_ld)
-  }
+  def prefetchTlbPorts = prefetcherSeq.map(pf => (pf.name, pf.tlbPlace))
   def PfNumInDtlbLD = prefetchTlbPorts.count(_._2 == TLBPlace.dtlb_ld)
   def PfNumInDtlbPF = prefetchTlbPorts.count(_._2 == TLBPlace.dtlb_pf) + 1 // 1 for l2 prefetch
   def hasSMS = coreParams.prefetcher.exists(_.isInstanceOf[SMSParams])

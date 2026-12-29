@@ -218,7 +218,12 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   })
 
   val streamStrideOpt: Option[L1Prefetcher] = if(HasStreamStride) Some(Module(new L1Prefetcher())) else None
+  if (!HasStreamStride) {
+    assert(!io.software.req.valid, "Software data prefetch requires StreamStride")
+  }
   streamStrideOpt.foreach(pf => {
+    pf.software := io.software
+    io.tlb_req(IdxStreamStride) <> pf.io.tlb_req
     val enableL1StreamPrefetcher = Constantin.createRecord(s"pf_enableL1StreamPrefetcher$hartId", initValue = true)
     val enableL1StridePrefetcher = Constantin.createRecord(s"pf_enableL1StridePrefetcher$hartId", initValue = true)
     // constantinCtrl && master switch csrCtrl && single switch csrCtrl
@@ -313,19 +318,11 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
    * load prefetch to l1 Dcache
    * stride
    */
-  val hardwareReq = Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
-  val softwarePrefetcher = Module(new SoftwarePrefetcher)
-  softwarePrefetcher.io.in := io.software
-  softwarePrefetcher.io.pmp := io.pmp_resp(l1PrefetchTlbIndex)
-  val l1Tlb = io.tlb_req(l1PrefetchTlbIndex)
-  streamStrideOpt match {
-    case Some(pf) => SoftwarePrefetcher.shareTlb(pf.io.tlb_req, softwarePrefetcher.io.tlb, l1Tlb)
-    case None => l1Tlb <> softwarePrefetcher.io.tlb
-  }
-  val l1Arb = Module(new Arbiter(new L1PrefetchReq, 2))
-  l1Arb.io.in(0) <> hardwareReq
-  l1Arb.io.in(1) <> softwarePrefetcher.io.out
-  io.l1_pf_to_l1 <> l1Arb.io.out
+  val l1Req = Pipeline(in = l1_pf_arb.io.out, depth = L1_PF_REG_CNT, name = Some("pf_to_ldu_reg"))
+  val dropSoftware = l1Req.bits.is_software && io.software.flush
+  io.l1_pf_to_l1.valid := l1Req.valid && !dropSoftware
+  io.l1_pf_to_l1.bits := l1Req.bits
+  l1Req.ready := io.l1_pf_to_l1.ready || dropSoftware
 
   /** load/store prefetch to l2 cache
    *  stride, sms
