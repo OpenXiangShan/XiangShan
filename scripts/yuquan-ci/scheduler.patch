@@ -1,0 +1,34 @@
+diff --git a/src/main/scala/Scheduler_V2/RWSwitch.scala b/src/main/scala/Scheduler_V2/RWSwitch.scala
+index ffa1a94..006af10 100644
+--- a/src/main/scala/Scheduler_V2/RWSwitch.scala
++++ b/src/main/scala/Scheduler_V2/RWSwitch.scala
+@@ -29,6 +29,7 @@ class RWSwitch(org:StationOrg.Value) extends Module {
+         val grantWrite = Output(Bool())
+         val grantRead  = Output(Bool())
+ 
++        val idleReadWithPendingWrite = Input(Bool())
+         val readUrgent = Input(Vec(stationNum, Bool()))
+         val readHigh = Input(Vec(stationNum, Bool()))
+         val readLow = Input(Vec(stationNum, Bool()))
+@@ -55,7 +56,8 @@ class RWSwitch(org:StationOrg.Value) extends Module {
+         Seq(
+             rUrgent -> true.B,
+             wUrgent -> false.B,
+-            (io.grantRead && rHold > 27.U && wHigh) -> false.B,
++            (io.grantRead && rHold > 27.U &&
++                (wHigh || io.idleReadWithPendingWrite)) -> false.B,
+             io.grantRead -> true.B,
+             (wHold > 81.U) -> true.B,
+             (wHold > 16.U) -> wLow // (wLow || rHigh)
+diff --git a/src/main/scala/Scheduler_V2/Scheduler.scala b/src/main/scala/Scheduler_V2/Scheduler.scala
+index fb57923..888c6ba 100644
+--- a/src/main/scala/Scheduler_V2/Scheduler.scala
++++ b/src/main/scala/Scheduler_V2/Scheduler.scala
+@@ -126,6 +126,7 @@ for(i <- 0 until bgNum){
+ for(i <- 0 until bgNum){
+   WriteVec(i) := wrSt(i).VldentryNum.orR
+ }
++rwSwitch.idleReadWithPendingWrite := !ReadVec.asUInt.orR && WriteVec.asUInt.orR
+ io.SchedulerQueueIsEmpty := !(ReadVec.asUInt.orR) & !(WriteVec.asUInt.orR) 
+ dontTouch(io.SchedulerQueueIsEmpty)
+ 

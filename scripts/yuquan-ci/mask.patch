@@ -1,0 +1,13 @@
+diff --git a/src/main/scala/AXI2UI/osmc_axi_write_burst_clip.scala b/src/main/scala/AXI2UI/osmc_axi_write_burst_clip.scala
+index 98e3500..2d607b4 100644
+--- a/src/main/scala/AXI2UI/osmc_axi_write_burst_clip.scala
++++ b/src/main/scala/AXI2UI/osmc_axi_write_burst_clip.scala
+@@ -146,7 +146,7 @@ when(MergeLast === 1.U){ //需要补空
+     }
+ }.otherwise{
+     UI_data(0)     := Mux(io.wIn.fire,io.wIn.bits.data,UI_data(0))
+-    UI_data_mask(0):= Mux(io.wIn.fire,Fill(AXI_TW,1.U),UI_data_mask(0)) 
++    UI_data_mask(0):= Mux(io.wIn.fire,io.wIn.bits.strb,UI_data_mask(0))
+     (1 until MergeNum).map(i =>UI_data(i) := Mux(io.wIn.fire , UI_data(i-1),UI_data(i))  )
+     (1 until MergeNum).map(i =>UI_data_mask(i) := Mux(io.wIn.fire , UI_data_mask(i-1),UI_data_mask(i))  )
+ }
