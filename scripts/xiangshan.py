@@ -75,6 +75,7 @@ class XSArgs(object):
         self.threads = args.threads
         self.make_threads = args.make_threads
         self.with_constantin = 1 if args.with_constantin else None
+        self.with_yuquan = 1 if args.with_yuquan else None
         self.with_dramsim3 = 1 if args.with_dramsim3 else None
         self.is_release = 1 if args.release else None
         self.is_spike = "Spike" if args.spike else None
@@ -142,6 +143,7 @@ class XSArgs(object):
         makefile_args = [
             (self.threads,       "EMU_THREADS"),
             (self.with_dramsim3, "WITH_DRAMSIM3"),
+            (self.with_yuquan, "WITH_YUQUAN"),
             (self.with_constantin, "WITH_CONSTANTIN"),
             (self.is_release,    "RELEASE"),
             (self.is_spike,      "REF"),
@@ -255,6 +257,12 @@ class XiangShan(object):
         return return_code
 
     def build_emu(self):
+        if self.args.with_yuquan:
+            root = pathlib.Path(self.args.noop_home).resolve()
+            subprocess.run(
+                [sys.executable, str(root / "scripts" / "yuquan-ci" / "prepare.py"), str(root)],
+                check=True,
+            )
         print("Building XiangShan emu with the following configurations:")
         self.show()
         sim_args = " ".join(self.args.get_chisel_args(prefix="--"))
@@ -889,6 +897,7 @@ if __name__ == "__main__":
     parser.add_argument('--release', action='store_true', help='enable release')
     parser.add_argument('--spike', action='store_true', help='enable spike diff')
     parser.add_argument('--with-constantin', action='store_true', help='enable constantin')
+    parser.add_argument('--with-yuquan', action='store_true', help='enable YuQuan DDR4')
     parser.add_argument('--with-dramsim3', action='store_true', help='enable dramsim3')
     parser.add_argument('--threads', nargs='?', type=int, help='number of emu threads')
     parser.add_argument('--make-threads', nargs='?', type=int, help='number of make threads', default=200)
