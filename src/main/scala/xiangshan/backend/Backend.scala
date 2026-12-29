@@ -43,7 +43,6 @@ import xiangshan.backend.fu.vector.Bundles.VType
 import xiangshan.backend.fu.{FenceIO, FuConfig, PerfCounterIO}
 import xiangshan.backend.fu.NewCSR.PFEvent
 import xiangshan.backend.regfile.RfWritePortBundle
-import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.rob.Rob.{RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO}
 import xiangshan.backend.trace.TraceCoreInterface
 import xiangshan.backend.vector.{Exu, VecIssueQueue, VecRegionImp, VecRegionModule}
@@ -643,7 +642,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   // mem io
   io.mem.robLsqIO <> ctrlBlock.io.robio.lsq
-  io.mem.storeDebugInfo <> ctrlBlock.io.robio.storeDebugInfo
 
   io.frontendSfence := fenceio.sfence
   io.frontendTlbCsr := csrio.tlb
@@ -823,14 +821,6 @@ class BackendMemIO(implicit p: Parameters, params: BackendParams) extends XSBund
   val wakeupToLRQCancel = Vec(params.StaCnt + params.StdCnt, new IssueQueueLRQWakeUpCancelBundle)
   val vstdStoreData: MixedVec[MixedVec[ValidIO[StoreQueueDataWrite]]] =
     backendParams.getVecRegionParam.genExuBundle(_.hasVStd, ValidIO(new StoreQueueDataWrite))
-
-  // store event difftest information
-  val storeDebugInfo = Vec(EnsbufferWidth, new Bundle {
-    val robidx = Input(new RobPtr)
-    val pc     = Output(UInt(VAddrBits.W))
-    val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameWidth + 1).W)))
-    val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
-  })
 }
 
 class TopToBackendBundle(implicit p: Parameters) extends XSBundle with HasSoCParameter {

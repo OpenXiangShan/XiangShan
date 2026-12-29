@@ -2243,14 +2243,19 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
-  //store evetn difftest information
-  in.storeDebugInfo := DontCare
-  if (env.EnableDifftest || env.FullBasicDiff) {
-    in.storeDebugInfo.map{port =>
-      port.pc := debugMeta(debug_microOp(port.robidx.value)(slotIndex(port.robidx))).pc
-      port.storeOffset.foreach(_ := decodeTraceInstrCount(robEntries(port.robidx.value).traceBlockInPipe.iretire) - 1.U)
-      // Conservatively include stores from the current head entry, even when it retires this cycle.
-      port.preCommit.foreach(_ := port.robidx.isSameEntry(deqPtr))
+  // store event difftest information
+  if (env.EnableDifftest) {
+    utility.VerificationLayers.expose(
+      Rob.StoreDiffKey,
+      new RobStoreDiffInfo,
+      utility.VerificationLayers.DiffTest,
+    ) { info =>
+      for (i <- 0 until RobSize) {
+        info.pc(i)(0) := debugMeta(debug_microOp(i)(0)).pc
+        info.pc(i)(1) := debugMeta(debug_microOp(i)(1)).pc
+        info.storeOffset(i) := decodeTraceInstrCount(robEntries(i).traceBlockInPipe.iretire) - 1.U
+      }
+      info.deqPtr := deqPtr
     }
   }
 
@@ -2373,9 +2378,6 @@ object Rob {
 
     // Difftest architectural events.
     val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Valid(Bool())))
-
-    // Store debug queries and responses.
-    val storeDebugInfo = Vec(EnsbufferWidth, new RobStoreDebugIO)
 
     // Load/store debug events.
     val debug_ls = Flipped(new DebugLSIO)
@@ -2544,17 +2546,13 @@ object Rob {
     val robHeadLqIdx = Valid(new LqPtr)
   }
 
-  class RobStoreDebugIO(implicit p: Parameters) extends XSBundle {
-    // Store PC query.
-    val robidx = Input(new RobPtr)
-    val pc     = Output(UInt(VAddrBits.W))
-
-    // Difftest store ordering.
-    val storeOffset = Option.when(env.EnableDifftest)(Output(UInt(log2Ceil(RenameWidth + 1).W)))
-
-    // Queried entry at ROB head.
-    val preCommit = Option.when(env.EnableDifftest)(Output(Bool()))
+  class RobStoreDiffInfo(implicit p: Parameters) extends XSBundle {
+    val pc = Vec(RobSize, Vec(2, UInt(VAddrBits.W)))
+    val storeOffset = Vec(RobSize, UInt(log2Ceil(RenameWidth + 1).W))
+    val deqPtr = new RobPtr
   }
+
+  object StoreDiffKey extends utility.VerificationLayers.ProbeKey[RobStoreDiffInfo]
 
   class RobCSRPerfInfo extends Bundle {
     // Retired instruction count.

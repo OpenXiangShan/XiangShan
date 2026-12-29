@@ -180,7 +180,9 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   backend.io.perf.perfEventsBackend := DontCare
   backend.io.perf.retiredInstr := DontCare
 
-  backend.io.mem.storeDebugInfo <> memBlock.io.mem_to_ooo.storeDebugInfo
+  if (env.EnableDifftest) VerificationLayers.diff {
+    SbufferDiff.emitDiffStore(io.hartId)
+  }
 
   // top -> memBlock
   memBlock.io.fromTopToBackend.clintTime := io.clintTime

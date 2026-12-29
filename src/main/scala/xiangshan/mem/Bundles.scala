@@ -464,8 +464,15 @@ class DifftestPmaStoreIO(implicit p: Parameters) extends XSBundle {
   val vecValid       = Bool()
 }
 
-class DiffStoreIO(implicit p: Parameters) extends XSBundle{
-  val diffInfo       = Vec(EnsbufferWidth, Input(new ToSbufferDifftestInfoBundle()))
-  val cacheableStore = Vec(EnsbufferWidth, Flipped(ValidIO(new DifftestPmaStoreIO)))
-  val ncStore        = Flipped(Valid(new UncacheWordReq()))
+class DiffStoreInfo(implicit p: Parameters) extends XSBundle {
+  val fuOpType       = FuOpType()
+  val robIdx         = new RobPtr
+  val offset         = UInt(log2Up(XLEN).W)
+}
+
+class DiffStoreSample(implicit p: Parameters) extends XSBundle {
+  val sqReset        = Reset()
+  val diffInfo       = Vec(EnsbufferWidth, new DiffStoreInfo)
+  val cacheableStore = Vec(EnsbufferWidth, Valid(new DifftestPmaStoreIO))
+  val ncStore        = Valid(new UncacheWordReq)
 }
