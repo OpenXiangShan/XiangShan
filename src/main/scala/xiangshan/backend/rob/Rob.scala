@@ -1808,7 +1808,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val bypassLatency = 3.U
   val writeBackLatency = 1.U
 
-  if (backendParams.debugEn) {
+  if (backendParams.topdownDebugEn) {
     val entryTopdown = Reg(Vec(RobSize, new RobTopdownDebugBundle))
     for (i <- 0 until RobSize) {
       when(allocatingByEntry(i)) {
@@ -2475,7 +2475,7 @@ object Rob {
     val debugTopDown = new RobTopDownInIO
 
     // Issue queue TopDown samples.
-    val topdownIQInfoVec = Option.when(backendParams.debugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))
+    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))
 
     // Load pipeline TopDown samples.
     val lsTopdownInfo = Vec(params.LduCnt + params.HyuCnt, Input(new LsTopdownInfo))
@@ -2537,7 +2537,7 @@ object Rob {
     val debugTopDown = new RobTopDownOutIO
 
     // ROB head stall reason.
-    val debugRobHeadStall = Option.when(backendParams.debugEn)(ValidIO(UInt(log2Ceil(TopDownCounters.NumStallReasons.id).W)))
+    val debugRobHeadStall = Option.when(backendParams.topdownDebugEn)(ValidIO(UInt(log2Ceil(TopDownCounters.NumStallReasons.id).W)))
 
     // Rolling retirement statistics.
     val debugRolling = new RobDebugRollingIO

@@ -548,7 +548,7 @@ object VecRegionModule {
         param.issueParams.filterNot(_.hasVStd).map(x => Flipped(Vec(x.numEnq, Bool())))
       )
 
-      val topdownIQInfoVec = Option.when(backendParams.debugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
+      val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
 
       val debug = Option.when(backendParams.debugEn)(new Bundle {
         val IQValidNumVec = Vec(numIQ, UInt(numEntry.U.getWidth.W))

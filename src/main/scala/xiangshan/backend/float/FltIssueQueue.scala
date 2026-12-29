@@ -793,7 +793,7 @@ object FltIssueQueue {
 
     val validNum: UInt = UInt(log2Ceil(param.numEntry + 1).W)
     val debugEnqHasIssued = Option.when(backendParams.debugEn)(Bool())
-    val topdownIQInfoVec = Option.when(backendParams.debugEn)(Vec(param.numEntry, ValidIO(new TopdownIQInfo())))
+    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Vec(param.numEntry, ValidIO(new TopdownIQInfo())))
   }
 
   def connectWbFuBusyTableIn(

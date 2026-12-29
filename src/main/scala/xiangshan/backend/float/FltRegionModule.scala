@@ -387,7 +387,7 @@ class FltRegionImp(
   out.toTopDownMod.uopTopDown.uopsIssuedCnt := PopCount(issuedLastCycle)
   out.toTopDownMod.uopTopDown.noStoreIssued := true.B
 
-  if (backendParams.debugEn) {
+  if (backendParams.topdownDebugEn) {
     val topdownIQInfoVec = issueQueues.flatMap(_.out.topdownIQInfoVec.get)
     val configuredEntryNum = param.issueParams.map(_.numEntries).sum
     val physicalEntryNum = param.issueParams.map(_.numEntry).sum
@@ -603,7 +603,7 @@ object FltRegionModule {
     val toTopDownMod = new Bundle {
       val uopTopDown = new UopTopDown
     }
-    val topdownIQInfoVec = Option.when(backendParams.debugEn)(Vec(param.issueParams.map(_.numEntries).sum, ValidIO(new TopdownIQExtendedInfo)))
+    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Vec(param.issueParams.map(_.numEntries).sum, ValidIO(new TopdownIQExtendedInfo)))
     val gpWbNext: MixedVec[MixedVec[Exu.ToRf]] = param.genExuToRfBundle(backendParams.intPregParams)
     val fpWbNext: MixedVec[MixedVec[Exu.ToRf]] = param.genExuToRfBundle(backendParams.fpPregParams)
 

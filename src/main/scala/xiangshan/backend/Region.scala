@@ -959,7 +959,7 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     pipeLineNum.asUInt
   })
 
-  if(backendParams.debugEn) {
+  if(backendParams.topdownDebugEn) {
     val topdownIQInfoVec = issueQueues.flatMap(_.io.topdownIQInfoVec.get)
     val topdownIQInfoCollect = Module(new TopdownIQInfoCollect(io.iqEntryNum))
     topdownIQInfoCollect.io.in.zip(topdownIQInfoVec).foreach{ case (sink, source) =>
@@ -1182,5 +1182,5 @@ class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBu
   val iqEntryNum = params.issueBlockParams.map(_.numEntries).sum
   val debugIQValidNumVec = Option.when(backendParams.debugEn)(Vec(IQNum, Output(UInt(maxIQSize.U.getWidth.W))))
   val debugIQEnqHasIssuedVec = Option.when(backendParams.debugEn)(Vec(IQNum, Output(Bool())))
-  val topdownIQInfoVec = Option.when(backendParams.debugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
+  val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
 }
