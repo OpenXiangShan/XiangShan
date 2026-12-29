@@ -174,7 +174,6 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   fastTrain.valid        := s3_valid
   fastTrain.bits.startPc := s3_startPc.get.unGuard
   fastTrain.bits.branch.fromPrediction(s3_prediction, s3_override)
-  fastTrain.bits.numNotTakenBefore := commonHR.io.s3NumNotTakenBefore
   fastTrain.bits.abtbMeta  := s3_abtbMeta
   fastTrain.bits.utageMeta := s3_utageMeta
 
@@ -514,8 +513,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   private val s3_phrMeta = RegEnable(s2_phrMeta, s2_fire)
 
   private val s3_commonHRMeta = WireInit(0.U.asTypeOf(new CommonHRMeta))
-  s3_commonHRMeta.ghr      := commonHR.io.s3ResolveMeta.ghr
-  s3_commonHRMeta.bw       := commonHR.io.s3ResolveMeta.bw
+  s3_commonHRMeta.ghr      := commonHR.io.s3RedirectHR.ghr
+  s3_commonHRMeta.bw       := commonHR.io.s3RedirectHR.bw
   s3_commonHRMeta.imli     := commonHR.io.s3ResolveMeta.imli
   s3_commonHRMeta.hitMask  := commonHR.io.s3DedupHitMask
   s3_commonHRMeta.position := VecInit(s3_mbtbResult.map(_.bits.cfiPosition))
@@ -633,22 +632,17 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   dontTouch(phrBits)
 
-  // An ABTB hit owns the block even if all its branches fall through.
   commonHR.io.stageCtrl            := stageCtrl
   commonHR.io.s1Update.startPc     := s1_startPc.get.unGuard
   commonHR.io.s1Update.prediction  := s1_prediction
-  commonHR.io.s1Update.useAbtb     := s1_abtbValid
-  commonHR.io.s1Update.abtbPositions    := s1_abtbPosition
-  commonHR.io.s1Update.abtbFirstTakenOH := s1_abtbFirstTakenBrOH
-  commonHR.io.s1Update.abtbCondHitMask := VecInit(abtb.io.result.entries.map { entry =>
-    entry.valid && entry.bits.attribute.isConditional
-  })
-  commonHR.io.s1Update.ubtbNumNotTaken := Mux(ubtb.io.prediction.valid, ubtb.io.numNotTakenBefore, 0.U)
   commonHR.io.s2Override           := s2_override
   commonHR.io.s2Update.startPc     := s2_startPc.get.unGuard
   commonHR.io.s2Update.prediction  := s2_prediction
   commonHR.io.s2Update.condHitMask := s2_isCondVec
   commonHR.io.s2Update.positions   := VecInit(mbtb.io.result.map(_.bits.cfiPosition))
+  commonHR.io.s2Update.targets     := VecInit(mbtb.io.result.map(_.bits.target.unGuard))
+  commonHR.io.s2FirstTakenOH       := s2_firstTakenBranchOH
+  commonHR.io.s3FirstTakenOH       := s3_firstTakenBranchOH
   commonHR.io.s3Override           := s3_override
   commonHR.io.s3Update.startPc     := s3_startPc.get.unGuard
   commonHR.io.s3Update.prediction  := s3_prediction
