@@ -253,6 +253,7 @@ class Sbuffer(
     val dcache = Flipped(new DCacheToSbufferIO)
     val earlyHint = Option.when(hintMargin > 0)(Decoupled(new SbufferEarlyHint))
     val toUncacheBuffer = new UncacheBufferIO
+    val ncStoreRelease = ValidIO(new NCStoreRelease)
     val forward = Vec(LoadPipelineWidth, Flipped(new SbufferForward))
     val sqempty = Input(Bool())
     val physicalStoreQueueFull = Input(Bool())
@@ -974,6 +975,11 @@ class Sbuffer(
       ncRespOH := UIntToOH(respSbId, StoreBufferSize)
     }
   }
+
+  // Both halves remain available for forwarding until the last NC write completes.
+  io.ncStoreRelease.valid := ncRespOH.orR
+  io.ncStoreRelease.bits.paddr := getAddr(ptag(respSbId))
+  io.ncStoreRelease.bits.mask := mask(respSbId).asUInt
 
   when(ncIdResp.valid) {
     val sid = ncIdResp.bits.sid

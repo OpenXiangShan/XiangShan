@@ -193,6 +193,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
       val physicalUpperSqIdx = Input(new SqPtr)
     }
     val bypass = Flipped(Vec(LoadPipelineWidth, new UncacheBypass))
+    val ncStoreRelease = Flipped(ValidIO(new NCStoreRelease))
     val lrqAlloc = Vec(LoadPipelineWidth, Flipped(Valid(new LrqAlloc)))
     val lrqAllocIndex = Output(Vec(LoadPipelineWidth, UInt(log2Ceil(LoadQueueReplaySize).W)))
     val lrqCreditUpdate = Output(new LrqCreditUpdate)
@@ -270,6 +271,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
    */
   uncacheBuffer.io.redirect <> io.redirect
   uncacheBuffer.io.bypass <> io.bypass
+  uncacheBuffer.io.ncStoreRelease := io.ncStoreRelease
   uncacheBuffer.io.rob <> io.rob
   uncacheBuffer.io.uncache <> io.uncache
 

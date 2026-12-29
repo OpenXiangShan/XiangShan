@@ -1111,9 +1111,11 @@ class LoadUnitS2(param: ExeUnitParams)(
   /**
     * Load replay
     */
+  val ncNeedRefetch = io.uncacheBypassResp.valid && io.uncacheBypassResp.bits.needRefetch &&
+    !sqSbufferFullForwarded
   cause(C_UNCACHE) := troubleMaker && Mux(
     isUncacheReplay,
-    isNCReplay && (sqDataInvalid || rarNack || rawNack || nuke || forwardInvalid),
+    isNCReplay && (sqDataInvalid || rarNack || rawNack || nuke || forwardInvalid || ncNeedRefetch),
     isUncache && !ncFullForward
   )
   cause(C_MA) := troubleMaker && uop.storeSetHit && sqAddrInvalid

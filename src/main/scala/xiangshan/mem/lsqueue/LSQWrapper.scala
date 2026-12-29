@@ -112,6 +112,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
     val lrqCreditUpdate = Output(new LrqCreditUpdate)
     val replay = Vec(LoadPipelineWidth, Decoupled(new LoadReplayIO))
     val sbuffer = new SbufferWriteIO
+    val ncStoreRelease = Flipped(ValidIO(new NCStoreRelease))
     val forward = Flipped(Vec(LoadPipelineWidth, new SQForward))
     val rob = Flipped(new RobLsqIO)
     val nuke_rollback = Vec(StorePipelineWidth, Output(Valid(new Redirect)))
@@ -259,6 +260,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule
   loadQueue.io.lqFull              <> io.lqFull
   loadQueue.io.lq_rep_full         <> io.lq_rep_full
   loadQueue.io.bypass              <> io.bypass
+  loadQueue.io.ncStoreRelease      := io.ncStoreRelease
   loadQueue.io.l2_hint             <> io.l2_hint
   loadQueue.io.tlb_hint            <> io.tlb_hint
   loadQueue.io.fast_tlb_hint       <> io.fast_tlb_hint

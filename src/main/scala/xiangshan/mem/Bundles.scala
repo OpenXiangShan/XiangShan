@@ -179,6 +179,11 @@ object Bundles {
     val s2Resp = Flipped(ValidIO(new SQForwardRespS2))
   }
 
+  class NCStoreRelease(implicit p: Parameters) extends XSBundle {
+    val paddr = UInt(PAddrBits.W)
+    val mask = UInt((CacheLineSize / 8).W)
+  }
+
   class UncacheBypassReqS0(implicit p: Parameters) extends XSBundle {
     val lqIdx = new LqPtr
     val isNCReplay = Bool()
@@ -191,6 +196,7 @@ object Bundles {
 
   class UncacheBypassRespS2(implicit p: Parameters) extends XSBundle {
     val data = UInt(VLEN.W)
+    val needRefetch = Bool()
     val nderr = Bool()
     val derr = Bool()
   }

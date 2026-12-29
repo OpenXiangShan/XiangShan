@@ -1299,6 +1299,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
 
   lsq.io.flushSbuffer.empty := sbuffer.io.sbempty
+  lsq.io.ncStoreRelease := sbuffer.io.ncStoreRelease
 
   for (i <- 0 until StaCnt) {
     when (state === s_atomics(i)) {
