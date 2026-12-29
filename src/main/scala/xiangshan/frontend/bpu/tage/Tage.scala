@@ -33,7 +33,8 @@ import xiangshan.frontend.bpu.TageTableInfo
 /**
  * This module is the implementation of the TAGE (TAgged GEometric history length predictor).
  */
-class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters with TopHelper with HalfAlignHelper {
+class Tage(implicit p: Parameters)
+    extends BasePredictor with HasTageParameters with TopHelper with HalfAlignHelper with StandaloneTage {
   class TageIO(implicit p: Parameters) extends BasePredictorIO {
     val fromPhr:     PhrToTageIO     = new PhrToTageIO
     val fromMainBtb: MainBtbToTageIO = new MainBtbToTageIO
@@ -118,6 +119,23 @@ class Tage(implicit p: Parameters) extends BasePredictor with HasTageParameters 
   private val s2_readResp = RegEnable(s1_readResp, s1_fire)
   private val s2_hits     = RegEnable(s1_hits, s1_fire)
   private val s2_branches = io.fromMainBtb.result
+
+  // Recover candidate positions independently of the MBTB branch list.
+  private val s1_tagDiffs = VecInit(tables.indices.map { t =>
+    val rawTag = tables(t).getRawTag(s1_startPc, s1_foldedHist(t).forTag)
+    VecInit(s1_readResp(t).entries.map(_.tag ^ rawTag))
+  })
+  private val s2_standalone = observeTage(
+    RegEnable(s1_startPc, s1_fire),
+    RegEnable(s1_tagDiffs, s1_fire),
+    s2_readResp,
+    s2_branches
+  )
+  io.meta.standalone.firstTakenValid := s2_fire && s2_standalone.firstTakenValid
+  io.meta.standalone.firstTakenPos   := s2_standalone.firstTakenPos
+  io.meta.standalone.mbtbHit         := s2_fire && s2_standalone.mbtbHit
+  io.meta.standalone.confidence      := s2_standalone.providerTakenCtr
+  io.meta.standalone.tableIdx        := s2_standalone.providerTableIdx
 
   s2_branches.indices.foreach { branchIdx =>
     val candidates = TableInfos.indices.reverse.flatMap { tableIdx =>

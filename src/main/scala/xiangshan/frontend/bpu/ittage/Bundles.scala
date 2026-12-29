@@ -60,10 +60,20 @@ class IttagePrediction(implicit p: Parameters) extends IttageBundle {
   val target: GuardedPc = GuardedPc()
 }
 
+class StandaloneIttageMeta(implicit p: Parameters) extends IttageBundle {
+  val hit        = Bool()
+  val target     = GuardedPc()
+  val confidence = ConfidenceCounter()
+  val tableIdx   = UInt(log2Ceil(NumTables).W)
+}
+
 class IttageMeta(implicit p: Parameters) extends IttageBundle {
   // The hit flag controls training reads; the index tracks provider changes.
   // Counters, targets and allocation candidates are re-read during training.
   val provider: Valid[UInt] = Valid(UInt(log2Ceil(NumTables).W))
+
+  // The table supplying the target can differ from the training provider.
+  val standalone = new StandaloneIttageMeta
 
   // Associate training logs with the original prediction.
   val debug_predCycle: Option[UInt] = if (!env.FPGAPlatform) Some(UInt(XLEN.W)) else None
