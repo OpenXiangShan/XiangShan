@@ -132,7 +132,7 @@ class SQDataEntryBundle(implicit p: Parameters) extends MemBlockBundle {
   val ntl                      = Bool()
 
   // debug signal
-  val debugSeqNum              = Option.when(debugEn)(InstSeqNum())
+  val debugSeqNum              = Option.when(perfCCTEn)(InstSeqNum())
   val debugPerfInfo            = Option.when(debugEn)(new PerfDebugInfo)
 
 }
@@ -1126,7 +1126,7 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
     writeBackToRob.debugInfo.vaddr.foreach(_ := dataEntries.head.vaddr)
     writeBackToRob.debugInfo.paddr.foreach(_ := dataEntries.head.paddr)
     writeBackToRob.debugInfo.isPerfCnt.foreach(_ := DontCare)
-    writeBackToRob.debugInfo.debug_seqNum.foreach(_ := dataEntries.head.debugSeqNum.get)
+    writeBackToRob.debugInfo.debug_seqNum.zip(dataEntries.head.debugSeqNum).foreach { case (dst, src) => dst := src }
     writeBackToRob.debugInfo.perfDebugInfo.foreach(_ := dataEntries.head.debugPerfInfo.get)
     writeBackToRob.debugInfo.isMMIO.foreach(_ := isMmio(dataEntries.head.memoryType) || isPbmtIO(dataEntries.head.memoryType))
     writeBackToRob.debugInfo.isNCIO.foreach(_ := isPbmtNC(dataEntries.head.memoryType))
@@ -1795,11 +1795,15 @@ class PhysicalStoreQueue(implicit p: Parameters) extends PhysicalStoreQueueBase 
 
     XSError(ctrlEntries(i).vecInactive && staSetValid, s"inactive vector element allocate! index: ${i}\n")
 
-    if(debugEn) {
+    if (debugEn) {
       staDiffWrites += ((i, staSetValid, selectBits.uop.fuOpType, selectBits.uop.robIdx))
-      when(staSetValid){
-        dataEntries(i).debugSeqNum.foreach(_ := selectBits.uop.debug_seqNum.get)
+      when(staSetValid) {
         dataEntries(i).debugPerfInfo.foreach(_ := selectBits.uop.debugInfo.get)
+      }
+    }
+    dataEntries(i).debugSeqNum.zip(selectBits.uop.debug_seqNum).foreach { case (dst, src) =>
+      when(staSetValid) {
+        dst := src
       }
     }
 

@@ -1953,10 +1953,10 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     import perf._
     for (i <- 0 until RobCommitWidth) {
       val deqDebugInst = debug_microOp(deqPtrVec(i).value).head
-      deqDebugInst.debug.foreach { debug =>
+      deqDebugInst.debug.flatMap(_.debug_seqNum).foreach { seqNum =>
         PerfCCT.commitInstMeta(
           order_id = i.U,
-          sn = debug.debug_seqNum.seqNum,
+          sn = seqNum.seqNum,
           block_size = commitInstrCntByEntry(i),
           en = out.commits.isCommit && out.commits.commitValid(i),
           clock = clock,
@@ -1965,16 +1965,18 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
       }
     }
 
-    if (backendParams.debugEn) {
+    if (backendParams.perfCCTEn) {
       PerfCCT.tick(clock, reset)
       in.writeback.foreach { wb =>
-        PerfCCT.updateInstPos(
-          seq = wb.bits.debug_seqNum.get,
-          pos = PerfCCT.InstPos.AtWriteVal.id.U,
-          en = wb.valid,
-          clock = clock,
-          reset = reset
-        )
+        wb.bits.debug_seqNum.foreach { seqNum =>
+          PerfCCT.updateInstPos(
+            seq = seqNum,
+            pos = PerfCCT.InstPos.AtWriteVal.id.U,
+            en = wb.valid,
+            clock = clock,
+            reset = reset
+          )
+        }
       }
     }
 

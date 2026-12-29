@@ -445,7 +445,7 @@ class StoreUnitS1(param: ExeUnitParams)(
   connectSamePort(toSqAddr.uop, uop)
   toSqAddr.uop.pc.foreach(_ := uop.pc)
   toSqAddr.uop.debugInfo.foreach(_  := uop.perfDebugInfo)
-  toSqAddr.uop.debug_seqNum.foreach(_ := uop.debug_seqNum)
+  toSqAddr.uop.debug_seqNum.zip(uop.debug_seqNum).foreach { case (dst, src) => dst := src }
   toSqAddr.uop.isFirstIssue := isFirstIssue
   toSqAddr.isHyper := isHyper
   // Unalign info
@@ -824,7 +824,7 @@ class StoreUnitS3(param: ExeUnitParams)(
   io.stout.toRob.bits.debugInfo.isPerfCnt.foreach(_ := false.B)
   io.stout.toRob.bits.debugInfo.paddr.foreach(_ := sxData.paddr.get)
   io.stout.toRob.bits.debugInfo.vaddr.foreach(_ := sxData.vaddr)
-  io.stout.toRob.bits.debugInfo.debug_seqNum.foreach(_ := sxData.uop.debug_seqNum)
+  io.stout.toRob.bits.debugInfo.debug_seqNum.zip(sxData.uop.debug_seqNum).foreach { case (dst, src) => dst := src }
   io.stout.toRob.bits.debugInfo.perfDebugInfo.foreach(_ := sxData.uop.perfDebugInfo)
 
   io.exceptionInfo.valid := sxValid && !sxVector

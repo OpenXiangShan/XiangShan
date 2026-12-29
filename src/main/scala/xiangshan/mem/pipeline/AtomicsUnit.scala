@@ -544,7 +544,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.out.toRob.bits.debugInfo.isMMIO.foreach(_ := is_mmio)
   io.out.toRob.bits.debugInfo.paddr.foreach(_ := paddr)
   io.out.toRob.bits.debugInfo.vaddr.foreach(_ := vaddr)
-  io.out.toRob.bits.debugInfo.debug_seqNum.foreach(_ := uop.debug_seqNum)
+  io.out.toRob.bits.debugInfo.debug_seqNum.zip(uop.debug_seqNum).foreach { case (dst, src) => dst := src }
   io.out.toRob.bits.debugInfo.perfDebugInfo.foreach(_ := uop.perfDebugInfo)
 
   io.dcache.req.valid := Mux(

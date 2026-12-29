@@ -638,7 +638,9 @@ case class DebugOptions
   EnableRollingDB: Boolean = false,
   EnableSimFrontend: Boolean = false,
   TraceRTLMode: Boolean = false
-)
+) {
+  def EnablePerfCCT: Boolean = EnableChiselDB && !FPGAPlatform && (EnableDifftest || FullBasicDiff)
+}
 
 case object DFTOptionsKey extends Field[DFTOptions]
 

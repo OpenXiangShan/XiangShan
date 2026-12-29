@@ -99,8 +99,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   })
 
   io.in.zipWithIndex.map { case (o, i) =>
-    o.bits.debug.foreach{ x =>
-      PerfCCT.updateInstPos(x.debug_seqNum, PerfCCT.InstPos.AtRename.id.U, o.valid, clock, reset)
+    o.bits.debug.flatMap(_.debug_seqNum).foreach { x =>
+      PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtRename.id.U, o.valid, clock, reset)
     }
   }
 
@@ -365,7 +365,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     connectSamePort(uop, in)
     uop.debug zip in.debug foreach { case (uopDbg, inDbg) =>
       uopDbg.pc := inDbg.pc
-      uopDbg.debug_seqNum := inDbg.debug_seqNum
+      uopDbg.debug_seqNum.zip(inDbg.debug_seqNum).foreach { case (dst, src) => dst := src }
       uopDbg.instr := in.instr
       val slotMask = Mux(slotIsFormer(i), formerSlotMaskVec(i), latterSlotMaskVec(i))
       uopDbg.fusionNum := PopCount(slotMask & Cat(io.isFusionVec.reverse))

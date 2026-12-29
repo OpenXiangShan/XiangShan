@@ -96,7 +96,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
   lazy val io = IO(new IssueQueueIO())
 
   io.enq.foreach { case enq =>
-    enq.bits.debug.foreach(x => PerfCCT.updateInstPos(x.debug_seqNum, PerfCCT.InstPos.AtIssueQue.id.U, enq.valid, clock, reset))
+    enq.bits.debug.flatMap(_.debug_seqNum).foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueQue.id.U, enq.valid, clock, reset))
   }
 
   // Modules
@@ -883,7 +883,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     deq.bits.ftqIdx.foreach(_ := deqEntryVec(i).bits.payload.ftqPtr.get)
     deq.bits.ftqOffset.foreach(_ := deqEntryVec(i).bits.payload.ftqOffset.get)
     deq.bits.perfDebugInfo.foreach(_ := deqEntryVec(i).bits.payload.debug.get.perfDebugInfo)
-    deq.bits.debug_seqNum.foreach(_ := deqEntryVec(i).bits.payload.debug.get.debug_seqNum)
+    deq.bits.debug_seqNum.foreach(_ := deqEntryVec(i).bits.payload.debug.get.debug_seqNum.get)
     deq.bits.perfDebugInfo.foreach(_.selectTime := GTimer())
     deq.bits.perfDebugInfo.foreach(_.issueTime := GTimer() + 1.U)
   }

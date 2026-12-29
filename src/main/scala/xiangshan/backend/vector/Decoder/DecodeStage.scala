@@ -239,8 +239,10 @@ class DecodeStageImp(
         bits.latency := LatDecoder(bits.fuType, bits.fuOpType)
         bits.debug.foreach{ x =>
           x.pc := mopInfo.debug.get.pc
-          x.debug_seqNum.seqNum := mopInfo.debug.get.debug_seqNum.seqNum
-          x.debug_seqNum.uopIdx := uopInfo.uopIdx
+          x.debug_seqNum.zip(mopInfo.debug.flatMap(_.debug_seqNum)).foreach { case (dst, src) =>
+            dst.seqNum := src.seqNum
+            dst.uopIdx := uopInfo.uopIdx
+          }
         }
         // TraceRTL raises every traced exception as an illegal instruction
         bits.tracertlInfo.foreach { t =>

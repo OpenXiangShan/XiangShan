@@ -123,14 +123,14 @@ class FuncUnitInput(cfg: FuConfig)(implicit p: Parameters) extends XSBundle {
   val data = new FuncUnitDataInput(cfg)
   val dataPipe = OptionWrapper(needCtrlPipe, Vec(cfg.latency.latencyVal.get + 1, new FuncUnitDataInput(cfg)))
   val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-  val debug_seqNum = OptionWrapper(backendParams.debugEn, InstSeqNum())
+  val debug_seqNum = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
 }
 
 class FuncUnitOutput(cfg: FuConfig)(implicit p: Parameters) extends XSBundle {
   val ctrl = new FuncUnitCtrlOutput(cfg)
   val res = new FuncUnitDataOutput(cfg)
   val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-  val debug_seqNum = OptionWrapper(backendParams.debugEn, InstSeqNum())
+  val debug_seqNum = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
 }
 
 class FuncUnitFaluInputFromFmul(implicit p: Parameters) extends XSBundle {
@@ -147,7 +147,7 @@ class FuncUnitFmulOutputToFalu(implicit p: Parameters) extends XSBundle {
   val ctrl = new FuncUnitCtrlInput(falucfg)
   val data = new FuncUnitDataInput(falucfg)
   val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-  val debug_seqNum = OptionWrapper(backendParams.debugEn, InstSeqNum())
+  val debug_seqNum = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
 }
 
 class FuncUnitIO(cfg: FuConfig)(implicit p: Parameters) extends XSBundle {

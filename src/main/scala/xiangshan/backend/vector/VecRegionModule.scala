@@ -645,6 +645,6 @@ object VecRegionModule {
   class DebugBundle(implicit p: Parameters) extends XSBundle {
     val debug          = new xiangshan.DebugBundle
     val perfDebugInfo  = new PerfDebugInfo()
-    val seqNum         = InstSeqNum()
+    val seqNum         = Option.when(env.EnablePerfCCT)(InstSeqNum())
   }
 }

@@ -45,6 +45,8 @@ case class BackendParams(
     debugOpts.EnableDifftest || debugOpts.FullBasicDiff
   }
 
+  def perfCCTEn(implicit p: Parameters): Boolean = p(DebugOptionsKey).EnablePerfCCT
+
   def regCacheEn: Boolean = true
 
   def basicDebugEn(implicit p: Parameters): Boolean = p(DebugOptionsKey).AlwaysBasicDiff || debugEn

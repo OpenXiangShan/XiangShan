@@ -101,7 +101,7 @@ class StaUopInfo(implicit p: Parameters) extends MemBlockBundle {
   // debug info
   val pc              = Option.when(debugEn)(UInt(VAddrBits.W))
   val debugInfo       = Option.when(debugEn)(new PerfDebugInfo)
-  val debug_seqNum    = Option.when(debugEn)(InstSeqNum())
+  val debug_seqNum    = Option.when(perfCCTEn)(InstSeqNum())
 }
 // TODO: distinguish storeAddrIn and storeAddrInRe
 class StoreAddrIO(implicit p: Parameters) extends MemBlockBundle {

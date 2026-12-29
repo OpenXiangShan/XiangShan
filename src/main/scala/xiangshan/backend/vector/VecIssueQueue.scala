@@ -36,7 +36,7 @@ class VecIssueQueue(
   val out = IO(Output(new Out))
 
   in.enq.foreach { case enq =>
-    enq.bits.debug.foreach(x => PerfCCT.updateInstPos(x.debug_seqNum, PerfCCT.InstPos.AtIssueQue.id.U, enq.valid, clock, reset))
+    enq.bits.debug.flatMap(_.debug_seqNum).foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueQue.id.U, enq.valid, clock, reset))
   }
 
   // Modules
@@ -1143,7 +1143,7 @@ object VecIssueQueue {
       this.debug.foreach { case debug =>
         debug.debug := 0.U.asTypeOf(debug.debug)
         debug.perfDebugInfo := entry.payload.debug.get.perfDebugInfo
-        debug.seqNum := entry.payload.debug.get.debug_seqNum
+        debug.seqNum.zip(entry.payload.debug.get.debug_seqNum).foreach { case (dst, src) => dst := src }
       }
     }
   }
