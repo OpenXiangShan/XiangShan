@@ -795,6 +795,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   prefetcher.io.trainSource.s1_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS1)
   prefetcher.io.trainSource.s2_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS2)
   prefetcher.io.trainSource.s3_load := newLoadUnits.map(_.io.prefetchTrain)
+  prefetcher.io.dmp_ld_data.zip(newLoadUnits).foreach { case (dst, ldu) =>
+    dst.valid := ldu.io.ldout.toIntRf.get.valid && ldu.io.ldout.toRob.valid
+    dst.pc := RegNext(ldu.io.dcache.s2_pc)
+    dst.vaddr := ldu.io.ldout.toRob.bits.debugInfo.vaddr.get
+    dst.paddr := ldu.io.ldout.toRob.bits.debugInfo.paddr.get
+    dst.data := ldu.io.ldout.toIntRf.get.bits.data
+    dst.atRobHead := ldu.io.dmpAtRobHead
+  }
   prefetcher.io.trainSource.s3_ptrChasing := newLoadUnits.map(_ => false.B) // TODO: remove ptr chasing logic in prefetcher
   prefetcher.io.trainSource.s1_storeFireHint := storeUnits.map(_.io.prefetchTrainHintS1)
   prefetcher.io.trainSource.s2_storeFireHint := storeUnits.map(_.io.prefetchTrainHintS2)
