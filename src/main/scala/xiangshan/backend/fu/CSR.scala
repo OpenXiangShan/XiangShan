@@ -33,12 +33,14 @@ import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
 import xiangshan.backend.fu.NewCSR.CSRNamedConstant.ContextStatus
 import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
+import xiangshan.backend.fu.NewCSR.SspesaModule.SspesaPcWrite
 import xiangshan.backend.rob.RobPtr
 import utils.MathUtils.{BigIntGenMask, BigIntNot}
 import xiangshan.backend.trace._
 import freechips.rocketchip.rocket.CSRs
 import system.HasSoCParameter
 import xiangshan.backend.fu.vector.Bundles.{Vl, Vstart}
+import xiangshan.backend.rob.Rob.SspesaCommitRow
 
 class FpuCsrIO extends Bundle {
   val fflags = Output(Vec(5, Bool()))
@@ -66,9 +68,18 @@ class PerfCounterIO(implicit p: Parameters) extends XSBundle {
   val perfEventsBackend   = Vec(numCSRPCntCtrl, new PerfEvent)
   val perfEventsLsu       = Vec(numCSRPCntLsu, new PerfEvent)
   val perfEventsHc        = Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent)
-  val hpmSamplePC         = Valid(UInt(GuardedVAddrBits.W))
-  val hpmHeadCommit       = Bool()
   val retiredInstr = UInt(7.W)
+}
+
+class SspesaInfo(implicit p: Parameters) extends XSBundle {
+  // Non-precise attribution
+  val hpmSamplePC   = Valid(UInt(GuardedVAddrBits.W))
+  val hpmHeadCommit = Bool()
+
+  // Precise attribution
+  val hpmCommit     = Valid(new SspesaCommitRow)
+  val pcWrite       = Vec(MaxPredictionNum, Valid(new SspesaPcWrite))
+  val precise38Mask = UInt(numCSRPCntCtrl.W)
 }
 
 class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
@@ -86,6 +97,7 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   val robDeqPtr = Input(new RobPtr)
   val icountEvent = Input(Valid(new IcountEvent))
   val icountResponse = Output(new IcountResponse)
+  val sspesaInfo = Input(new SspesaInfo)
   // Observation-only handshake: publish a latter trap after the former retires.
   val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Bool()))
   val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))

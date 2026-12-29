@@ -231,7 +231,7 @@ trait MachineLevel { self: NewCSR =>
         reg := wdata
       }.elsewhen(fromSireg2.valid) {
         reg := fromSireg2.bits
-      }.elsewhen(hardwareOverflow) {
+      }.elsewhen(ofFromPerfCnt) {
         reg.OF := true.B
       }
     })
@@ -410,9 +410,10 @@ trait MachineLevel { self: NewCSR =>
   val mhpmcounters: Seq[CSRModule[_]] = (3 to 0x1F).map(num =>
     Module(new CSRModule(s"Mhpmcounter$num", new MhpmcounterBundle) with HasMachineCounterControlBundle with HasPerfCounterBundle with HasSiregCounterBundle {
       toSireg := regOut.asUInt
+      val perfInc = if (num >= 11 && num <= 18) Cat(commitHi, perf.value) else perf.value
       val countingInhibit = this.mcountinhibit.asUInt(num) | !countingEn
-      val increment = perf.value =/= 0.U && !countingInhibit && !w.wen && !fromSireg.valid
-      val counterAdd = reg.ALL.asUInt +& perf.value
+      val increment = perfInc.orR && !countingInhibit && !w.wen && !fromSireg.valid
+      val counterAdd = reg.ALL.asUInt +& perfInc
       when (w.wen) {
         reg := w.wdata
       }.elsewhen(fromSireg.valid) {
@@ -954,6 +955,7 @@ trait HasPerfCounterBundle { self: CSRModule[_] =>
   val countingEn    = IO(Input(Bool()))
   val perf          = IO(Input(new PerfEvent))
   val toMhpmeventOF = IO(Output(Bool()))
+  val commitHi      = IO(Input(Bool()))
 }
 
 trait HasLocalInterruptReqBundle { self: CSRModule[_] =>

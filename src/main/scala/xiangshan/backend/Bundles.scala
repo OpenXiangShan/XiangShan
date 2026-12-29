@@ -258,6 +258,9 @@ object Bundles {
     val crossPageIPFFix = Bool()
     val ftqPtr = new FtqPtr
     val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
+    val latterFtqPtr = new FtqPtr
+    val latterFtqOffset = UInt(FetchBlockInstOffsetWidth.W)
+    val instrRvcMask = UInt(RenameWidth.W)
     val entryPairType = CompressType()
     val complexSlotHasDest = UInt(1.W)
     val noCompressReason = UInt(2.W)

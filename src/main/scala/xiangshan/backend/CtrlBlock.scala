@@ -31,11 +31,12 @@ import xiangshan.backend.datapath.DataConfig.{FpData, IntData, V0Data, VAddrData
 import xiangshan.backend.decode.FusionDecoder
 import xiangshan.backend.dispatch._
 import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
+import xiangshan.backend.fu.NewCSR.SspesaModule.SspesaPcWrite
 import xiangshan.backend.fu.vector.Bundles.{VType, Vl}
 import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan.backend.rename.{RatReadPort, Rename, RenameTableWrapper, SnapshotGenerator}
 import xiangshan.backend.rob.{Rob, RobPtr}
-import xiangshan.backend.rob.Rob.{RobCSRIO, RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO}
+import xiangshan.backend.rob.Rob.{RobCSRIO, RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO, SspesaCommitRow}
 import xiangshan.frontend.ftq.{FtqPtr, FtqRead, HasFtqParameters}
 import xiangshan.frontend.GuardedPc
 import xiangshan.tracertl.TraceRTLDontCareValue
@@ -157,20 +158,6 @@ class CtrlBlockImp(
   }.elsewhen (GatedValidRegNext(io.frontend.toFtq.redirect.valid)) {
     s2_s4_pendingRedirectValid := false.B
   }
-
-  // Issue independently of overflow detection. The CSR pairs the response with
-  // the previous cycle's capture request, even if the ROB has since advanced.
-  private val hpmHead = rob.out.hpmHead
-  private val hpmRead = hpmHead.valid
-  pcMem.io.ren.get(pcMemRdIndexes("hpmHead").head) := hpmRead
-  pcMem.io.raddr(pcMemRdIndexes("hpmHead").head) := hpmHead.bits.ftqIdx
-  private val hpmReadOffset = Reg(UInt(GuardedVAddrBits.W))
-  val hpmReadFtqOffset = hpmHead.bits.ftqOffset << instOffsetBits
-  val hpmReadRvcOffset = Mux(hpmHead.bits.isRVC, 0.U, 2.U)
-  hpmReadOffset := SignExt(hpmReadFtqOffset -& hpmReadRvcOffset, GuardedVAddrBits)
-  io.toCSR.hpmSamplePC.valid := RegNext(hpmRead, false.B)
-  io.toCSR.hpmSamplePC.bits := pcMem.io.rdata(pcMemRdIndexes("hpmHead").head).toUInt + hpmReadOffset
-  io.toCSR.hpmHeadCommit := RegNext(rob.out.commits.isCommit && rob.out.commits.commitValid(0), false.B)
 
   // Redirect will be RegNext at ExuBlocks and IssueBlocks
   val s2_s4_redirect = RegNextWithEnable(s1_s3_redirect)
@@ -441,6 +428,27 @@ class CtrlBlockImp(
     gpaMem.io.exceptionReadAddr.bits.ftqPtr := rob.out.readGPAMemAddr.bits.ftqPtr
     gpaMem.io.exceptionReadAddr.bits.ftqOffset := rob.out.readGPAMemAddr.bits.ftqOffset
     gpaMem.io.exceptionReadAddr.bits.isRVC := rob.out.readGPAMemAddr.bits.isRVC
+  }
+
+  // Issue independently of overflow detection. The CSR pairs the response with
+  // the previous cycle's capture request, even if the ROB has since advanced.
+  private val hpmHead = rob.out.hpmHead
+  private val hpmRead = hpmHead.valid
+  pcMem.io.ren.get(pcMemRdIndexes("hpmHead").head) := hpmRead
+  pcMem.io.raddr(pcMemRdIndexes("hpmHead").head) := hpmHead.bits.ftqIdx
+  private val hpmReadOffset = Reg(UInt(GuardedVAddrBits.W))
+  private val hpmReadFtqOffset = hpmHead.bits.ftqOffset << instOffsetBits
+  private val hpmReadRvcOffset = Mux(hpmHead.bits.isRVC, 0.U, 2.U)
+  hpmReadOffset := SignExt(hpmReadFtqOffset -& hpmReadRvcOffset, GuardedVAddrBits)
+  io.toCSR.hpmSamplePC.valid := RegNext(hpmRead, false.B)
+  io.toCSR.hpmSamplePC.bits := pcMem.io.rdata(pcMemRdIndexes("hpmHead").head).toUInt + hpmReadOffset
+  io.toCSR.hpmHeadCommit := RegNext(rob.out.commits.isCommit && rob.out.commits.commitValid(0), false.B)
+  io.toCSR.hpmCommit.valid := RegNext(rob.out.hpmCommit.valid, false.B)
+  io.toCSR.hpmCommit.bits  := RegEnable(rob.out.hpmCommit.bits, rob.out.hpmCommit.valid)
+  for (i <- 0 until numPcMemWrite) {
+    io.toCSR.pcWrite(i).valid := RegNext(pcMem.io.wen(i), false.B)
+    io.toCSR.pcWrite(i).bits.addr := RegEnable(pcMem.io.waddr(i), pcMem.io.wen(i))
+    io.toCSR.pcWrite(i).bits.data := RegEnable(pcMem.io.wdata(i), pcMem.io.wen(i))
   }
 
   // vtype commit
@@ -928,7 +936,7 @@ class CtrlBlockImp(
   rename.io.debugRobHeadStall.foreach(_ := rob.out.debugRobHeadStall.get)
 
   val perfEvents = Seq(decode, rename, dispatch, rob).flatMap(_.getPerfEvents)
-  generatePerfEvent()
+  generatePerfEvent(delay = 1)
 
   val criticalErrors = rob.getCriticalErrors
   generateCriticalErrors()
@@ -1006,9 +1014,11 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
     val flush = ValidIO(new Redirect)
   }
   val toCSR = new Bundle {
-    val trapInstInfo = Output(ValidIO(new TrapInstInfo))
-    val hpmSamplePC = Output(Valid(UInt(GuardedVAddrBits.W)))
+    val trapInstInfo  = Output(ValidIO(new TrapInstInfo))
+    val hpmSamplePC   = Output(Valid(UInt(GuardedVAddrBits.W)))
     val hpmHeadCommit = Output(Bool())
+    val hpmCommit     = Output(Valid(new SspesaCommitRow))
+    val pcWrite       = Output(Vec(MaxPredictionNum, Valid(new SspesaPcWrite)))
   }
   val fromWB = new Bundle {
     val wbData = Flipped(MixedVec(params.genWrite2RobBundles))

@@ -640,7 +640,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
    */
   val inVec = io.in.map(_.bits)
   val isRVCVec = inVec.map(_.isRVC)
-  val nonRVCMask = ~VecInit(isRVCVec).asUInt
+  val rvcMask = VecInit(isRVCVec).asUInt
+  val nonRVCMask = ~rvcMask
 
   val instrSizeTable = (1 to RenameWidth).map{ instrNum =>
     (0 to instrNum).map( nonRVCNum => (instrNum, nonRVCNum) )
@@ -665,6 +666,17 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   })
 
   for (i <- 0 until RenameWidth) {
+    // Each slot is contiguous, but the two slots can be separated by invalid
+    // lanes. Pack architectural instructions, including a fused follower.
+    val former = formerSlotMaskVec(i)
+    val latter = latterSlotMaskVec(i)
+    val latterHead = PriorityEncoderOH(latter).asBools
+    uops(i).latterFtqPtr := Mux1H(latterHead, inVec.map(_.ftqPtr))
+    uops(i).latterFtqOffset := Mux1H(latterHead, inVec.map(_.ftqOffset))
+    val formerRvc = (rvcMask & former) >> PriorityEncoder(former)
+    val latterRvc = (rvcMask & latter) >> PriorityEncoder(latter)
+    uops(i).instrRvcMask := formerRvc | (latterRvc << formerInstrCount(i))(RenameWidth - 1, 0)
+
     // iretire
     def traceIretire(mask: UInt, instrCount: UInt): UInt = {
       val nonRVCNum = PopCount(mask & nonRVCMask)

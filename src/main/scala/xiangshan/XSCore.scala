@@ -178,8 +178,6 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   backend.io.perf.perfEventsLsu := memBlock.io_perf
   backend.io.perf.perfEventsHc := memBlock.io.inner_hc_perfEvents
   backend.io.perf.perfEventsBackend := DontCare
-  backend.io.perf.hpmSamplePC := DontCare
-  backend.io.perf.hpmHeadCommit := DontCare
   backend.io.perf.retiredInstr := DontCare
 
   backend.io.mem.storeDebugInfo <> memBlock.io.mem_to_ooo.storeDebugInfo

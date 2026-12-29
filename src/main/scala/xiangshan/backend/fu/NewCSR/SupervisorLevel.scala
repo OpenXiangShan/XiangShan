@@ -171,8 +171,8 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
     ))
   }).setAddr(CSRs.scountovf)
 
-  // Forward both fields to CSR reads and read-modify-writes in the cycle
-  // following overflow. The delayed hardware write wins over an older CSR write.
+  // Forward the complete pair together on writeback. The CSR wrapper
+  // holds younger software accesses until this hardware update has retired.
   val shpmspc = Module(new CSRModule("Shpmspc", new ShpmspcBundle) with HasSspesaCaptureBundle {
     when (capture.fire) {
       reg.PC := capture.pc
@@ -182,12 +182,14 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
 
   val shpmsdata = Module(new CSRModule("Shpmsdata", new ShpmsdataBundle) with HasSspesaCaptureBundle {
     when (capture.fire) {
-      reg.CNTRID := capture.cntrId
-      reg.PRIV := capture.priv
-      reg.PCTYPE := capture.pcType
-      regOut.CNTRID := capture.cntrId
-      regOut.PRIV := capture.priv
-      regOut.PCTYPE := capture.pcType
+      reg.CNTRID     := capture.cntrId
+      reg.PRIV       := capture.priv
+      reg.PCTYPE     := capture.pcType
+      reg.SRCPRIV    := capture.srcPriv
+      regOut.CNTRID  := capture.cntrId
+      regOut.PRIV    := capture.priv
+      regOut.PCTYPE  := capture.pcType
+      regOut.SRCPRIV := capture.srcPriv
     }
   }).setAddr(CSRs.shpmsdata)
 
@@ -316,11 +318,12 @@ trait HasMhpmeventOfBundle { self: CSRModule[_] =>
 // Hardware sample captured by both Sspesa CSRs when an eligible overflow pends an LCOFI.
 trait HasSspesaCaptureBundle { self: CSRModule[_] =>
   val capture = IO(Input(new Bundle {
-    val fire   = Bool()
-    val pc     = UInt(XLEN.W)
-    val cntrId = UInt(5.W)
-    val priv   = UInt(3.W)
-    val pcType = UInt(2.W)
+    val fire    = Bool()
+    val pc      = UInt(XLEN.W)
+    val cntrId  = UInt(5.W)
+    val priv    = UInt(3.W)
+    val pcType  = UInt(2.W)
+    val srcPriv = UInt(3.W)
   }))
 }
 
@@ -334,14 +337,19 @@ class ShpmsdataBundle extends CSRBundle {
     .withDescription("ID of the counter whose overflow caused the sample to be captured.")
   val PRIV = SspesaSamplePrivilege(7, 5, wNoFilter).withReset(SspesaSamplePrivilege.U)
     .withDescription("Privilege mode and virtualization state at the time shpmspc was captured.")
-  val PCTYPE = WARL(9, 8, wNoFilter).withReset(0.U)
-    .withDescription("Sample PC source: reserved (0), ROB head, retired history, or unavailable.")
+  val PCTYPE = SamplePcType(9, 8).withReset(0.U)
+    .withDescription("Sample PC source: Precise, ROB head, commit history, or unavailable.")
+  val SRCPRIV = SspesaSamplePrivilege(12, 10, wNoFilter).withReset(SspesaSamplePrivilege.U)
+    .withDescription("Causal instruction privilege and virtualization state for precise samples, zero otherwise.")
+  val Reserved = RO(63, 13).withReset(0.U)
+    .withDescription("Reserved bits for future use.")
 }
 
-object SamplePcType {
-  val Reference   = 1.U(2.W)
-  val History     = 2.U(2.W)
-  val Unavailable = 3.U(2.W)
+object SamplePcType extends CSREnum with RWApply {
+  val Precise     = Value(0.U)
+  val Reference   = Value(1.U)
+  val History     = Value(2.U)
+  val Unavailable = Value(3.U)
 }
 
 object SspesaSamplePrivilege extends CSREnum with WARLApply {

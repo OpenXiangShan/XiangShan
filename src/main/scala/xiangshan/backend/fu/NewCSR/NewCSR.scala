@@ -12,6 +12,7 @@ import xiangshan.backend.fu.NewCSR.CSRDefines._
 import xiangshan.backend.fu.NewCSR.CSREnumTypeImplicitCast._
 import xiangshan.backend.fu.NewCSR.CSRFunc._
 import xiangshan.backend.fu.NewCSR.CSREvents.{CSREvents, DretEventSinkBundle, EventUpdatePrivStateOutput, MNretEventSinkBundle, MretEventSinkBundle, SretEventSinkBundle, SretEventSDTSinkBundle,  TargetPCBundle, TrapEntryDEventSinkBundle, TrapEntryEventInput, TrapEntryHSEventSinkBundle, TrapEntryMEventSinkBundle, TrapEntryMNEventSinkBundle, TrapEntryVSEventSinkBundle}
+import xiangshan.backend.fu.SspesaInfo
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles.{Vl, Vstart, Vxrm, Vxsat}
 import xiangshan.backend.fu.wrapper.CSRToDecode
@@ -167,6 +168,8 @@ class NewCSR(implicit val p: Parameters) extends Module
     val fromVecExcpMod = Input(new Bundle {
       val busy = Bool()
     })
+
+    val sspesaInfo = Input(new SspesaInfo)
 
     val perf = Input(new PerfCounterIO)
 
@@ -1195,9 +1198,9 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.status.interruptState.irToVS := intrMod.io.out.irToVS
   io.status.interruptState.virtualInterruptIsHvictlInject := intrMod.io.out.virtualInterruptIsHvictlInject
   io.status.wfiEvent := debugIntr || nmip.asUInt.orR ||
-                        (mtopi.regOut.IID.asUInt =/= 0.U) ||
-                        (stopi.regOut.IID.asUInt =/= 0.U) ||
-                        vstopi.regOut.asUInt.orR
+                        (RegNext(mtopi.regOut.IID.asUInt) =/= 0.U) ||
+                        (RegNext(stopi.regOut.IID.asUInt) =/= 0.U) ||
+                        RegNext(vstopi.regOut.asUInt).orR
   io.status.debugMode := debugMode
   io.status.singleStepFlag := !debugMode && dcsr.regOut.STEP
   io.status.satp.valid  := satp.w.wen
@@ -1491,10 +1494,20 @@ class NewCSR(implicit val p: Parameters) extends Module
   val ofFromPerfCntVec  = Wire(Vec(perfCntNum, Bool()))
   val lcofiReqVec       = Wire(Vec(perfCntNum, Bool()))
 
+  // T-1: align the R+2 retirement high bit with the mask used for countingEn.
+  private val precise38MaskEarly = io.sspesaInfo.precise38Mask
+  private val commitHiEarly = DelayN(io.perf.retiredInstr(6), SspesaPreciseResolver.EventDelay - 3)
+  // T: counters consume registered high bits. Arbitration needs the mask even for counts below 64.
+  private val backendCommitHi = RegNext(precise38MaskEarly & Fill(precise38MaskEarly.getWidth, commitHiEarly))
+  private val precise38Mask = RegNext(precise38MaskEarly)
+  private val sspesaMod = Module(new SspesaModule)
+
   for(i <- 0 until perfCntNum) {
+    val isBackend = i >= 8 && i < 16
     mhpmcounters(i) match {
       case m: HasPerfCounterBundle =>
         m.countingEn        := countingEn(i)
+        m.commitHi          := (if (isBackend) backendCommitHi(i - 8) else false.B)
         m.perf              := allPerfEvents(i)
         ofFromPerfCntVec(i) := m.toMhpmeventOF
       case _ =>
@@ -1510,11 +1523,18 @@ class NewCSR(implicit val p: Parameters) extends Module
     val mhpmevent = Wire(new MhpmeventBundle)
     mhpmevent := mhpmevents(i).rdata
 
-    countingEn(i) := (privState.isModeM && !mhpmevent.MINH) ||
-      (privState.isModeHS && !mhpmevent.SINH)  ||
-      (privState.isModeHU && !mhpmevent.UINH)  ||
-      (privState.isModeVS && !mhpmevent.VSINH) ||
-      (privState.isModeVU && !mhpmevent.VUINH)
+    def countIn(mode: PrivState): Bool = (mode.isModeM && !mhpmevent.MINH) ||
+      (mode.isModeHS && !mhpmevent.SINH)  ||
+      (mode.isModeHU && !mhpmevent.UINH)  ||
+      (mode.isModeVS && !mhpmevent.VSINH) ||
+      (mode.isModeVU && !mhpmevent.VUINH)
+    // T-1: filter single-source Backend 38 by retirement privilege and all other events by current privilege.
+    // Register only the selected enable so the T-cycle overflow path starts at countingEn.
+    if (isBackend) {
+      countingEn(i) := Mux(precise38MaskEarly(i - 8), countIn(sspesaMod.out.commitPriv), countIn(privState))
+    } else {
+      countingEn(i) := countIn(privState)
+    }
   }
 
   val lcofiReq = lcofiReqVec.asUInt.orR
@@ -1524,30 +1544,41 @@ class NewCSR(implicit val p: Parameters) extends Module
     case _ =>
   }
 
-  // Sspesa (Supervisor-level Precise Event Sample Attribution)
-  val sspesaMod = Module(new SspesaModule)
+  val backendCounterLo = Wire(Vec(8, UInt(6.W)))
+  for (i <- 0 until 8) {
+    backendCounterLo(i) := mhpmcounters(i + 8).rdata.asUInt(5, 0)
+  }
+  val delegationChanged = (menvcfg.w.wen && menvcfg.w.wdata(60) =/= menvcfg.regOut.CDE.asBool) ||
+    (mcounteren.w.wen && menvcfg.regOut.CDE.asBool && mcounteren.w.wdata(31, 3) =/= mcounteren.regOut.HPM.asUInt) ||
+    (mideleg.w.wen && mideleg.w.wdata(13) =/= mideleg.regOut.LCOFI.asBool) ||
+    (hideleg.w.wen && hideleg.w.wdata(13) =/= hideleg.regOut.LCOFI.asBool)
 
-  sspesaMod.in.lcofiReqVec    := lcofiReqVec.asUInt
-  sspesaMod.in.menvcfgCDE     := menvcfg.regOut.CDE.asBool
-  sspesaMod.in.mcounterenHPM  := mcounteren.regOut.HPM.asUInt
-  sspesaMod.in.midelegLCOFI   := mideleg.regOut.LCOFI.asBool
-  sspesaMod.in.hidelegLCOFI   := hideleg.regOut.LCOFI.asBool
-  sspesaMod.in.vsipLCOFIP     := vsip.regOut.LCOFIP.asBool
-  sspesaMod.in.sipLCOFIP      := sip.regOut.LCOFIP.asBool
-  sspesaMod.in.mipLCOFIP      := mip.regOut.LCOFIP.asBool
-  sspesaMod.in.contextChanged := hasTrap || entryDebugMode || xretTargetUpdate || satp.w.wen || vsatp.w.wen || hgatp.w.wen
-  sspesaMod.in.xretStart      := xretTargetUpdate
-  sspesaMod.in.privState      := privState
-  sspesaMod.in.hpmSamplePC    := io.perf.hpmSamplePC
-  sspesaMod.in.hpmHeadCommit  := io.perf.hpmHeadCommit
+  // Sspesa (Precise Event Sample Attribution)
+  sspesaMod.in.lcofiReqVec       := lcofiReqVec.asUInt
+  sspesaMod.in.menvcfgCDE        := menvcfg.regOut.CDE.asBool
+  sspesaMod.in.mcounterenHPM     := mcounteren.regOut.HPM.asUInt
+  sspesaMod.in.midelegLCOFI      := mideleg.regOut.LCOFI.asBool
+  sspesaMod.in.hidelegLCOFI      := hideleg.regOut.LCOFI.asBool
+  sspesaMod.in.vsipLCOFIP        := vsip.regOut.LCOFIP.asBool
+  sspesaMod.in.sipLCOFIP         := sip.regOut.LCOFIP.asBool
+  sspesaMod.in.mipLCOFIP         := mip.regOut.LCOFIP.asBool
+  sspesaMod.in.trap              := hasTrap || entryDebugMode
+  sspesaMod.in.contextChanged    := hasTrap || entryDebugMode || xretTargetUpdate || resetSatp
+  sspesaMod.in.delegationChanged := delegationChanged
+  sspesaMod.in.xretStart         := xretTargetUpdate
+  sspesaMod.in.privState         := privState
+  sspesaMod.in.sspesaInfo        := io.sspesaInfo
+  sspesaMod.in.sspesaInfo.precise38Mask := precise38Mask
+  sspesaMod.in.backendCounterLo  := backendCounterLo
 
   csrMods.foreach {
     case m: HasSspesaCaptureBundle =>
-      m.capture.fire   := sspesaMod.out.valid
-      m.capture.pc     := sspesaMod.out.bits.pc
-      m.capture.cntrId := sspesaMod.out.bits.id
-      m.capture.priv   := sspesaMod.out.bits.priv
-      m.capture.pcType := sspesaMod.out.bits.pcType
+      m.capture.fire    := sspesaMod.out.data.valid
+      m.capture.pc      := sspesaMod.out.data.bits.pc
+      m.capture.cntrId  := sspesaMod.out.data.bits.id
+      m.capture.priv    := sspesaMod.out.data.bits.priv
+      m.capture.pcType  := sspesaMod.out.data.bits.pcType
+      m.capture.srcPriv := sspesaMod.out.data.bits.srcPriv
     case _ =>
   }
   // Smcntrpmf extension
