@@ -1300,7 +1300,8 @@ bind Frontend frontend_funcov_hub #(
   .mmio_ifu_flush(inner_ifu.s2_flush),
   .mmio_wb_redirect(_inner_ifu_io_toFtq_wbRedirect_valid),
   .mmio_wb_path_valid(inner_ifu.wbValid),
-  .mmio_uncache_branch_type(inner_ifu.brAttribute_branchType),
+  .mmio_uncache_branch_type(inner_ifu.uncacheAttributeValid ?
+    inner_ifu.uncacheFlushWb_bits_attribute_branchType : 2'b0),
   .mmio_cfvec_valid(|{io_backend_cfVec_7_valid, io_backend_cfVec_6_valid,
                        io_backend_cfVec_5_valid, io_backend_cfVec_4_valid,
                        io_backend_cfVec_3_valid, io_backend_cfVec_2_valid,
@@ -1982,7 +1983,8 @@ bind Frontend frontend_ifu_uncache_transaction_funcov u_ifu_uncache_transaction_
   .a_user({auto_inner_instrUncache_client_out_a_bits_user_memBackType_MM,
     auto_inner_instrUncache_client_out_a_bits_user_memPageType_NC}),
   .uncache_redirect(inner_ifu.uncacheRedirect_valid),
-  .uncache_branch_type(inner_ifu.brAttribute_branchType),
+  .uncache_branch_type(inner_ifu.uncacheAttributeValid ?
+    inner_ifu.uncacheFlushWb_bits_attribute_branchType : 2'b0),
   .uncache_pc(inner_ifu.uncachePc_addr),
   .s0_saved_half(inner_ifu.s0_prevEndIsHalfRvi),
   .saved_half(inner_ifu.s2_prevEndIsHalfRviInfo_valid),
@@ -2999,8 +3001,8 @@ bind Frontend frontend_ifu_exception_metadata_funcov u_ifu_exception_metadata_fu
      inner_ibuffer.bypassExceptionMask_3, inner_ibuffer.bypassExceptionMask_2,
      inner_ibuffer.bypassExceptionMask_1, inner_ibuffer.bypassExceptionMask_0} : 8'b0),
   .ibuffer_dequeue_exception(!io_backend_toIBuf_resumingVType &&
-    (io_backend_toIBuf_decodeCanAccept || !inner_ibuffer.outputEntries_7_valid) ?
-    inner_ibuffer.deqHasExceptionOH : 8'b0),
+    (io_backend_toIBuf_decodeCanAccept || !inner_ibuffer.outputEntries_7_valid) &&
+    inner_ibuffer.deqHasException ? (8'b1 << inner_ibuffer.deqExceptionOffset) : 8'b0),
   .ibuffer_output_count(inner_ibuffer.outputEntriesValidNum),
   .decode_ready(u_ifu_cfvec_funcov.decode_ready),
   .backend_valid(u_ifu_cfvec_funcov.lane_valid),
