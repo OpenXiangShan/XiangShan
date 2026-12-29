@@ -49,6 +49,11 @@ object Bundles {
     def apply() = UInt(2.W)
   }
 
+  class NcViolation(implicit p: Parameters) extends XSBundle {
+    val raw = Bool()
+    val rar = Bool()
+  }
+
   class LsPipelineBundle(implicit p: Parameters) extends XSBundle
     with HasDCacheParameters
     with HasVLSUParameters {

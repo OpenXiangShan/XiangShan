@@ -87,6 +87,7 @@ class LoadToLsqIO(implicit p: Parameters) extends XSBundle {
   val ld_raw_data     = Input(new LoadDataFromLQBundle)
   // uncache-nc -> ldu
   val nc_ldin = Flipped(DecoupledIO(new LsPipelineBundle))
+  val ncViolation = Input(new NcViolation)
   // storequeue -> ldu
   val forward         = new PipeLoadForwardQueryIO
   // ldu -> lsq LQRAW
@@ -1197,6 +1198,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   val s2_pbmt = RegEnable(s1_pbmt, s1_fire)
   val s2_trigger_debug_mode = RegEnable(s1_trigger_debug_mode, false.B, s1_fire)
   val s2_nc_with_data = RegNext(s1_nc_with_data)
+  val s2_nc_violation = RegEnable(io.lsq.ncViolation, s1_fire)
   val s2_mmio_req = Wire(Valid(new MemExuOutput))
   val s2_tlb_hit = RegNext(s1_tlb_hit)
   s2_mmio_req.valid := RegNextN(io.lsq.uncache.fire, 2, Some(false.B))
@@ -1573,6 +1575,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   val s3_ld_valid_dup = RegEnable(s2_ld_valid_dup, s2_fire)
   val s3_fast_rep     = Wire(Bool())
   val s3_nc_with_data = RegNext(s2_nc_with_data)
+  val s3_nc_violation = RegEnable(s2_nc_violation, s2_fire)
   val s3_troublem     = GatedValidRegNext(s2_troublem)
   val s3_kill         = s3_in.uop.robIdx.needFlush(io.redirect)
   val s3_vecout       = Wire(new OnlyVecExuOutput)
@@ -1641,11 +1644,13 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   io.lsq.ldin.bits.dcacheRequireReplay  := s3_dcache_rep
 
   val s3_vp_match_fail = GatedValidRegNext(s2_fwd_vp_match_invalid) && s3_troublem
-  val s3_rep_frm_fetch = s3_vp_match_fail
+  val s3_nc_raw_violation = s3_nc_with_data && s3_nc_violation.raw
+  val s3_nc_rar_violation = s3_nc_with_data && s3_nc_violation.rar
+  val s3_rep_frm_fetch = s3_vp_match_fail || s3_nc_raw_violation
   val s3_ldld_rep_inst =
-      io.lsq.ldld_nuke_query.resp.valid &&
-      io.lsq.ldld_nuke_query.resp.bits.rep_frm_fetch &&
-      GatedValidRegNext(io.csrCtrl.ldld_vio_check_enable)
+    ((io.lsq.ldld_nuke_query.resp.valid && io.lsq.ldld_nuke_query.resp.bits.rep_frm_fetch) ||
+      s3_nc_rar_violation) &&
+    GatedValidRegNext(io.csrCtrl.ldld_vio_check_enable)
   val s3_flushPipe = s3_ldld_rep_inst
 
   val s3_lrq_rep_info = WireInit(s3_in.rep_info)
