@@ -202,6 +202,13 @@ class Ittage(implicit p: Parameters) extends BasePredictor with HasIttageParamet
   s3_ittageMeta.provider.bits  := s3_provider
   s3_ittageMeta.debug_predCycle.foreach(_ := GTimer())
 
+  private val s2_selectedCnt = Mux(s2_useAltPred, altProviderInfo.cnt, providerInfo.cnt)
+  private val s2_selectedIdx = Mux(s2_useAltPred, s2_altProvider, s2_provider)
+  s3_ittageMeta.standalone.hit        := io.prediction.hit
+  s3_ittageMeta.standalone.target     := s3_ittageTarget
+  s3_ittageMeta.standalone.confidence := RegEnable(s2_selectedCnt, s2_fire)
+  s3_ittageMeta.standalone.tableIdx   := RegEnable(s2_selectedIdx, s2_fire)
+
   /* *** train/update pipeline *** */
   // Select the indirect branch used by ITTAGE training before issuing a
   // training read.  FTQ guarantees that this vector is at most one-hot.

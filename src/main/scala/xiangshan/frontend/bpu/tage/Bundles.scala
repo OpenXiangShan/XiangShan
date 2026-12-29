@@ -151,8 +151,17 @@ class TageMetaEntry(implicit p: Parameters) extends TageBundle {
   val altTakenCtr:       SaturateCounter = TakenCounter()
 }
 
+class StandaloneTageMeta(implicit p: Parameters) extends TageBundle {
+  val firstTakenValid = Bool()
+  val firstTakenPos   = UInt(CfiPositionWidth.W)
+  val mbtbHit         = Bool()
+  val confidence      = TakenCounter()
+  val tableIdx        = UInt(TableIdxWidth.W)
+}
+
 class TageMeta(implicit p: Parameters) extends TageBundle {
   val entries: Vec[TageMetaEntry] = Vec(NumBtbResultEntries, new TageMetaEntry)
+  val standalone = new StandaloneTageMeta
 }
 
 class TageFoldedHist(implicit p: Parameters, info: TageTableInfo) extends TageBundle {
