@@ -84,12 +84,16 @@ class SYSCNT(params: SYSCNTParams, beatBytes: Int)(implicit p: Parameters) exten
     dontTouch(io)
     // increasing time define working on rtc_clock
     val time    = withClockAndReset(rtc_clock, rtc_reset)(RegInit(0.U(timeWidth.W)))
-    val time_sw = withClockAndReset(bus_clock, bus_reset)(RegInit(0.U(timeWidth.W))) // software config time register
-    val time_sw_req = withClockAndReset(bus_clock, bus_reset)(RegInit(false.B))
+    val time_sw         = withClockAndReset(bus_clock, bus_reset)(RegInit(0.U(timeWidth.W))) // software config time register
+    val time_sw_latched = withClockAndReset(bus_clock, bus_reset)(RegInit(0.U(timeWidth.W)))
+    val time_sw_req     = withClockAndReset(bus_clock, bus_reset)(RegInit(false.B))
+    val time_sw_pend    = withClockAndReset(bus_clock, bus_reset)(RegInit(false.B))
     // register define working on bus clock
     // freqidx bit[1:0] is incr width 0: 1GHz,1:500MHz,2:250MHz,3:125MHz,4:62.5MHz,..
-    val freqidx     = withClockAndReset(bus_clock, bus_reset)(RegInit(0.U(3.W)))
-    val freqidx_req = withClockAndReset(bus_clock, bus_reset)(RegInit(false.B))
+    val freqidx         = withClockAndReset(bus_clock, bus_reset)(RegInit(0.U(3.W)))
+    val freqidx_latched = withClockAndReset(bus_clock, bus_reset)(RegInit(0.U(3.W)))
+    val freqidx_req     = withClockAndReset(bus_clock, bus_reset)(RegInit(false.B))
+    val freqidx_pend    = withClockAndReset(bus_clock, bus_reset)(RegInit(false.B))
     // async process about soc signal
     val update_sync     = withClockAndReset(rtc_clock, rtc_reset)(AsyncResetSynchronizerShiftReg(io.update_en, 3, 0))
     val stop_sync       = withClockAndReset(rtc_clock, rtc_reset)(AsyncResetSynchronizerShiftReg(io.stop_en, 3, 0))
@@ -100,13 +104,19 @@ class SYSCNT(params: SYSCNTParams, beatBytes: Int)(implicit p: Parameters) exten
     val inccfg_vld         = freqidx_req_rtc & (!freqidx_req_rtc_1f)
     val time_req_rtc_1f    = withClockAndReset(rtc_clock, rtc_reset)(RegNext(time_sw_req_rtc, init = false.B))
     val time_req_rtc_ris   = time_sw_req_rtc & (!time_req_rtc_1f)
-    // async process from rtc clock to bus clock
+    // Hold the RTC acknowledgment level until bus_clock clears the request (4-phase handshake).
     val time_sw_update_bus =
-      withClockAndReset(bus_clock, bus_reset)(AsyncResetSynchronizerShiftReg(time_req_rtc_ris, 3, 0))
-    when(time_sw_update_bus)(time_sw_req := false.B)
+      withClockAndReset(bus_clock, bus_reset)(AsyncResetSynchronizerShiftReg(time_req_rtc_1f, 3, 0))
+    when(time_sw_update_bus) {
+      time_sw_req := false.B
+    }.elsewhen(!time_sw_req && time_sw_pend) {
+      time_sw_latched := time_sw
+      time_sw_req := true.B
+      time_sw_pend := false.B
+    }
     // inc freq will be active after freqidx request is set from 0 to 1.
     val incwidth = WireInit(0.U(3.W))
-    incwidth := withClockAndReset(rtc_clock, rtc_reset)(RegEnable(freqidx, inccfg_vld))
+    incwidth := withClockAndReset(rtc_clock, rtc_reset)(RegEnable(freqidx_latched, inccfg_vld))
     val inc_up_dis = withClockAndReset(rtc_clock, rtc_reset)(RegInit(false.B))
     // generate the low bit: time_low= time[incwidth-1:0]
     val time_low = Mux(incwidth === 0.U, 1.U, time & ((1.U << incwidth) - 1.U))
@@ -127,10 +137,20 @@ class SYSCNT(params: SYSCNTParams, beatBytes: Int)(implicit p: Parameters) exten
     when(inc_update) {
       incr_width_value := incwidth
     }
-    // async process about inc_update
-    val inc_update_bus = withClockAndReset(bus_clock, bus_reset)(AsyncResetSynchronizerShiftReg(inc_update, 3, 0))
+    // Hold the RTC acknowledgment level until bus_clock clears freqidx_req.
+    val inc_ack_rtc = withClockAndReset(rtc_clock, rtc_reset)(RegInit(false.B))
+    when(inc_update) {
+      inc_ack_rtc := true.B
+    }.elsewhen(!freqidx_req_rtc) {
+      inc_ack_rtc := false.B
+    }
+    val inc_update_bus = withClockAndReset(bus_clock, bus_reset)(AsyncResetSynchronizerShiftReg(inc_ack_rtc, 3, 0))
     when(inc_update_bus) {
       freqidx_req := false.B
+    }.elsewhen(!freqidx_req && freqidx_pend) {
+      freqidx_latched := freqidx
+      freqidx_req := true.B
+      freqidx_pend := false.B
     } // freqidx update cfg is cleared auto by hardware.
     val time_en      = withClockAndReset(rtc_clock, rtc_reset)(RegInit(false.B))
     val incwidth_mux = Mux(inc_update, incwidth, incr_width_value)
@@ -142,7 +162,7 @@ class SYSCNT(params: SYSCNTParams, beatBytes: Int)(implicit p: Parameters) exten
     }
 
     when(time_req_rtc_ris) {
-      time := time_sw
+      time := time_sw_latched
     }.elsewhen(stop_sync) {
       time := time
     }.elsewhen(update_sync) {
@@ -204,8 +224,8 @@ class SYSCNT(params: SYSCNTParams, beatBytes: Int)(implicit p: Parameters) exten
         Some("mtime frequency update Request Register"),
         Seq(RWNotify(
           1,
-          freqidx_req,
-          freqidx_req,
+          freqidx_req || freqidx_pend || inc_update_bus,
+          freqidx_pend,
           freqidx_req_rd,
           freqidx_req_wr,
           Some(RegFieldDesc("freqidxReq", "", reset = Some(0), volatile = true))
@@ -216,8 +236,8 @@ class SYSCNT(params: SYSCNTParams, beatBytes: Int)(implicit p: Parameters) exten
         Some("mtime software update Request Register"),
         Seq(RWNotify(
           1,
-          time_sw_req,
-          time_sw_req,
+          time_sw_req || time_sw_pend || time_sw_update_bus,
+          time_sw_pend,
           mtime_req_rd,
           mtime_req_wr,
           Some(RegFieldDesc("mtime_req", "", reset = Some(0), volatile = true))
