@@ -51,6 +51,10 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   io.lsu.store.replay_resp := DontCare
   io.lsu.store.main_pipe_hit_resp.valid := RegNext(io.lsu.store.req.valid)
   io.lsu.store.main_pipe_hit_resp.bits.id := RegEnable(io.lsu.store.req.bits.id, io.lsu.store.req.valid)
+  io.lsu.store.dbp.foreach { dbp =>
+    dbp.dead := false.B
+    dbp.reuse := false.B
+  }
   io.lsu.store.storeOffload.foreach { storeOffload =>
     // FakeDCache completes stores through its ordinary hit response.
     storeOffload.classified.valid := false.B

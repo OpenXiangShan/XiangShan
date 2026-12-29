@@ -303,21 +303,6 @@ class Sbuffer(
     false.B
   }
 
-  val storeOffloadLLCEnabled = WireDefault(false.B)
-  if (cfg.enableStoreOffloadLLC) {
-    storeOffloadLLCEnabled := Constantin.createRecord(
-      s"StoreOffloadLLCEnable_${p(XSCoreParamsKey).HartId}", initValue = true)
-  }
-
-  private val storeOffloadEnterThreshold = 4
-  private val storeOffloadExitThreshold = 8
-  private val storeOffloadLLCThreshold = 4096
-  val posStoreOffload = Option.when(EnableStoreOffload)(RegInit(0.U(64.W)))
-  val negStoreOffload = Option.when(EnableStoreOffload)(RegInit(0.U(64.W)))
-  val storeOffloadActive = posStoreOffload.map { pos =>
-    storeOffloadEnabled && pos >= storeOffloadEnterThreshold.U
-  }.getOrElse(false.B)
-
   /*
        idle --[flush]   --> drain   --[buf empty]--> idle
             --[buf full]--> replace --[dcache resp]--> idle
@@ -748,16 +733,28 @@ class Sbuffer(
 
   val sbuffer_out_s1_ready = Wire(Bool())
 
+  val dbpAllow = WireDefault(0.U(StoreBufferSize.W))
+  io.dcache.dbp.foreach { training =>
+    val dbp = Module(new StoreDbp)
+    val writes = writeReq.map(w => Mux(w.valid, w.bits.wvec.asUInt, 0.U))
+    dbp.io.enabled := storeOffloadEnabled
+    dbp.io.cache <> training
+    dbp.io.write := writes.reduce(_ | _)
+    dbpAllow := dbp.io.allow
+    XSPerfAccumulate("dbp_dead", dbp.io.dead)
+    XSPerfAccumulate("dbp_reuse", dbp.io.reuse)
+  }
+
   // Store Offload candidates
   // Avoid selecting entries written this cycle; prior writes complete before S1 reads data/mask.
   val storeOffloadStableFull = VecInit(widthMap { i =>
     val updating = writeReq.map(w => w.valid && w.bits.wvec(i)).reduce(_ || _)
-    stateVec(i).isDcacheReqCandidate() && mask(i).asUInt.andR && !updating
+    stateVec(i).isDcacheReqCandidate() && mask(i).asUInt.andR && !updating && dbpAllow(i)
   })
 
   val storeOffloadArb = Module(new RRArbiter(UInt(SbufferIndexWidth.W), StoreBufferSize))
   for (i <- 0 until StoreBufferSize) {
-    storeOffloadArb.io.in(i).valid := storeOffloadActive && storeOffloadStableFull(i)
+    storeOffloadArb.io.in(i).valid := storeOffloadEnabled && storeOffloadStableFull(i)
     storeOffloadArb.io.in(i).bits := i.U
   }
 
@@ -839,8 +836,8 @@ class Sbuffer(
   storeOffloadArb.io.out.ready := sbuffer_out_s0_fire && storeOffloadValid && !missqReplayHasTimeOut
   val sbuffer_out_s0_storeOffload = if (EnableStoreOffload) {
     val storeOffload = stateVec(sbuffer_out_s0_evictionIdx).storeOffload.get
-    // A timeout starts a new training window. Replays keep their original ownership.
-    val selectStoreOffload = storeOffloadActive && !sbuffer_out_s0_timeout &&
+    // Replays keep their original ownership.
+    val selectStoreOffload = storeOffloadEnabled && !missqReplayHasTimeOut && !sbuffer_out_s0_timeout &&
       storeOffloadStableFull(sbuffer_out_s0_evictionIdx)
     when(sbuffer_out_s0_fire && selectStoreOffload) {
       storeOffload.owned := true.B
@@ -916,38 +913,6 @@ class Sbuffer(
     id(log2Up(StoreBufferSize)-1, 0)
   }
 
-  if (EnableStoreOffload) {
-    val pos = posStoreOffload.get
-    val neg = negStoreOffload.get
-    val replay = RegEnable(missqReplayHasTimeOut, false.B, sbuffer_out_s0_fire)
-    val timeout = RegEnable(sbuffer_out_s0_timeout, false.B, sbuffer_out_s0_fire)
-
-    // Sample the final mask after any merge at S0. A replay carries the previous decision.
-    val observe = sbuffer_out_s1_fire && !replay
-    val fullLine = io.dcache.req.bits.mask.andR
-    val posBefore = Mux(timeout, 0.U, pos)
-    val negBefore = Mux(timeout, 0.U, neg)
-    val exitStoreOffload = observe && !fullLine && negBefore === (storeOffloadExitThreshold - 1).U
-    val acceptedByL1 = io.dcache.hit_resps.map { resp =>
-      resp.fire && stateVec(id_to_sbuffer_id(resp.bits.id)).storeOffload.get.owned
-    }.reduce(_ || _)
-    val sentPut = io.dcache.storeOffload.get.sent.map(_.valid).reduce(_ || _)
-
-    when(!storeOffloadEnabled || (sbuffer_state === x_drain_all && drainAllDone) || exitStoreOffload) {
-      pos := 0.U
-      neg := 0.U
-    }.otherwise {
-      when(observe) {
-        pos := Mux(fullLine, posBefore + 1.U, posBefore)
-        neg := Mux(fullLine, negBefore, negBefore + 1.U)
-      }
-      // A timeout sample belongs to the next window, even if an older store is accepted this cycle.
-      when((acceptedByL1 || sentPut) && !(observe && timeout)) {
-        neg := 0.U
-      }
-    }
-  }
-
   // hit resp
   io.dcache.hit_resps.map(resp => {
     val dcache_resp_id = resp.bits.id
@@ -1010,12 +975,6 @@ class Sbuffer(
     }
 
     // Sending Store Offload requests to the memory channels
-    val preferLLC = if (cfg.enableStoreOffloadLLC) {
-      storeOffloadEnabled && storeOffloadLLCEnabled && posStoreOffload.get >= storeOffloadLLCThreshold.U
-    } else {
-      false.B
-    }
-
     for (ch <- 0 until numMemChannels) {
       // Arbiter Logic
       val descriptors = Module(new RRArbiter(new StoreOffloadRequest, StoreBufferSize))
@@ -1026,8 +985,7 @@ class Sbuffer(
         descriptors.io.in(i).bits.id := i.U
         descriptors.io.in(i).bits.paddr := getAddr(ptag(i))
         descriptors.io.in(i).bits.vaddr := getAddr(vtag(i))
-        // The sender latches the current policy when it accepts the descriptor.
-        descriptors.io.in(i).bits.preferLLC := preferLLC
+        descriptors.io.in(i).bits.preferLLC := false.B
         when(descriptors.io.in(i).fire) { entryOffload.ready := false.B }
       }
 

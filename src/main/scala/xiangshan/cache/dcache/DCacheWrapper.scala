@@ -741,6 +741,7 @@ class DCacheToSbufferIO(implicit p: Parameters) extends DCacheBundle {
   //val refill_hit_resp = ValidIO(new DCacheLineResp)
 
   val replay_resp = ValidIO(new DCacheLineResp)
+  val dbp = Option.when(EnableStoreOffload)(new DbpToSbufferIO)
   val storeOffload = Option.when(EnableStoreOffload)(new StoreOffloadIO)
 
   //def hit_resps: Seq[ValidIO[DCacheLineResp]] = Seq(main_pipe_hit_resp, refill_hit_resp)
@@ -1445,6 +1446,15 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
       ldu(i).io.dwpu.resp(0).valid := false.B
       ldu(i).io.dwpu.resp(0).bits := DontCare
     }
+  }
+
+  // Keep per-port lookups and cache locations inside DCache.
+  io.lsu.store.dbp.foreach { sb =>
+    val tracker = Module(new DbpCacheTracker)
+    tracker.io.events.main := mainPipe.io.dbp.get
+    tracker.io.events.refillFullOverwrite := missQueue.io.s3FullOverwrite.get
+    tracker.io.events.loads := VecInit(ldu.map(_.io.dbp.get))
+    sb <> tracker.io.sbuffer
   }
 
   /** MissTrack observes all load ports and qualifies SpecMiss requests. */

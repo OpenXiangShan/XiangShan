@@ -412,6 +412,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val req_hasStore = Output(Bool())
 
     val forwardInfo = Output(new MissEntryForwardIO)
+    val fullOverwrite = Option.when(EnableStoreOffload)(Output(Bool()))
     val l2_pf_store_only = Input(Bool())
 
     // whether the pipeline reg has send out an acquire
@@ -508,6 +509,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   val should_refill_data = WireInit(should_refill_data_reg)
 
   val full_overwrite = Reg(Bool())
+  io.fullOverwrite.foreach(_ := full_overwrite)
 
   val (_, _, refill_done, refill_count) = edge.count(io.mem_grant)
   val grant_param = Reg(UInt(TLPermissions.bdWidth.W))
@@ -1035,6 +1037,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     val main_pipe_resp = Flipped(ValidIO(new MainPipeResp))
 
     val mainpipe_info = Input(new MainPipeInfoToMQ)
+    val s3FullOverwrite = Option.when(EnableStoreOffload)(Output(Bool()))
     val refill_info = ValidIO(new MissQueueRefillInfo)
     val refill_train = ValidIO(new TrainReqBundle)
 
@@ -1619,6 +1622,12 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     }
   }
   io.wfi.wfiSafe := (Seq(cmo_unit.io.wfi.wfiSafe) ++ entries.map(_.io.wfi.wfiSafe)).reduce(_&&_)
+
+  // Refill data always writes all banks. Only the original store tells us
+  // whether a full-line Sbuffer write contributed to this installation.
+  io.s3FullOverwrite.foreach { full =>
+    full := Mux1H(entries.map(e => (io.mainpipe_info.s3_miss_id === e.io.id) -> e.io.fullOverwrite.get))
+  }
 
   io.refill_info.valid := VecInit(entries.zipWithIndex.map{ case(e,i) => e.io.refill_info.valid && io.mainpipe_info.s2_valid && io.mainpipe_info.s2_miss_id === i.U}).asUInt.orR
   io.refill_info.bits := Mux1H(entries.zipWithIndex.map{ case(e,i) => (io.mainpipe_info.s2_miss_id === i.U) -> e.io.refill_info.bits })

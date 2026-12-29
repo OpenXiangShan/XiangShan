@@ -75,6 +75,9 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     val wbq_conflict_check = Valid(UInt())
     val wbq_block_miss_req = Input(Bool())
 
+    // Store DBP training observations
+    val dbp = Option.when(EnableStoreOffload)(Output(Valid(new DbpLocation)))
+
     // update state vec in replacement algo
     val replace_access = ValidIO(new ReplacementAccessBundle)
     // find the way to be replaced
@@ -524,6 +527,13 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
     s2_tag_match && s2_has_permission && s2_hit_coh === s2_new_hit_coh
   io.mtrack.s2.bits.vaddr := s2_vaddr
   io.mtrack.s2.bits.way := s2_real_way_en
+  io.dbp.foreach { hit =>
+    hit.valid := s2_valid && !io.lsu.s2_kill && !s2_tag_error && !s2_tl_error.asUInt.orR &&
+      s2_req.cmd === MemoryOpConstants.M_XRD && s2_req.instrtype === LOAD_SOURCE.U &&
+      s2_hit && !resp.bits.replay && !s2_nack_hit
+    hit.bits.set := s2_vaddr_set
+    hit.bits.way := s2_real_way_en
+  }
   resp.bits.debug_robIdx := s2_req.debug_robIdx
   // debug info
   io.lsu.debug_s2_real_way_num := OneHot.OHToUIntStartOne(s2_real_way_en)

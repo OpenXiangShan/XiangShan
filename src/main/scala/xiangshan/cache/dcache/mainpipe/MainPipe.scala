@@ -225,6 +225,9 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     val tag_write_ready_dup = Vec(nDupTagWriteReady, Input(Bool()))
     val tag_write_intend = Output(new Bool())
 
+    // Store DBP training observations
+    val dbp = Option.when(EnableStoreOffload)(Output(new DbpMainPipeIO))
+
     // update state vec in replacement algo
     val replace_access = ValidIO(new ReplacementAccessBundle)
     // find the way to be replaced
@@ -1229,6 +1232,19 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     new_coh.isValid() && !s3_l2_error_wb.asUInt.orR && !s3_error_wb
   io.misstrack_install.bits.vaddr := s3_req.vaddr
   io.misstrack_install.bits.way := s3_way_en
+
+  io.dbp.foreach { dbp =>
+    val storeHit = s3_normal_fire && s3_store_can_go && s3_store_hit && !s3_error_wb
+    val refill = s3_normal_fire && s3_req.miss
+    dbp.location.set := s3_idx
+    dbp.location.way := s3_way_en
+    dbp.storeHit := storeHit
+    // The registered merge mask selects bytes retained from the old line.
+    dbp.fullStoreHit := storeHit && !s3_merge_mask.asUInt.orR
+    dbp.readableRefill := refill && io.misstrack_install.valid
+    dbp.replace := s3_normal_fire && (miss_wb || (s3_req.replace && !s3_replace_nothing)) && !s3_error_wb
+    dbp.remove := refill || (s3_normal_fire && s3_req.replace) || (io.meta_write.fire && !new_coh.isValid())
+  }
 
   // The registered s2 intent is released on the original s3 commit cycle.
   io.misstrack_invalidate.valid := s3_misstrack_invalidate_intent
