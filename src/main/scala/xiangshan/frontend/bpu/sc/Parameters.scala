@@ -16,7 +16,6 @@
 package xiangshan.frontend.bpu.sc
 
 import chisel3.util._
-import scala.math.min
 import xiangshan.frontend.bpu.HasBpuParameters
 import xiangshan.frontend.bpu.ScTableInfo
 
@@ -33,22 +32,27 @@ case class ScParameters(
       new ScTableInfo(128, 4),
       new ScTableInfo(128, 8)
     ),
-    ImliTableInfo:       ScTableInfo = new ScTableInfo(128, 8),
-    BiasTableInfo:       ScTableInfo = new ScTableInfo(128, 0),
-    NumWays:             Int = 8,
-    BiasUseTageBitWidth: Int = 2,    // use tage_taken as index bits
-    PathEnable:          Boolean = true,
-    GlobalEnable:        Boolean = true,
-    BWEnable:            Boolean = true,
-    ImliEnable:          Boolean = true,
-    BiasEnable:          Boolean = true,
-    CtrWidth:            Int = 6,
-    ThresholdWidth:      Int = 13,
-    ThresholdInit:       Int = 1130, // magic number,greater than min and less than max
-    NumBanks:            Int = 2,
-    WriteBufferSize:     Int = 4,
-    EnableScTrace:       Boolean = false
-) {}
+    ImliTableInfo:         ScTableInfo = new ScTableInfo(128, 8),
+    BiasTableInfo:         ScTableInfo = new ScTableInfo(128, 0),
+    NumWays:               Int = 8,
+    BiasUseTageBitWidth:   Int = 2, // use tage_taken as index bits
+    PathEnable:            Boolean = true,
+    GlobalEnable:          Boolean = true,
+    BWEnable:              Boolean = true,
+    ImliEnable:            Boolean = true,
+    BiasEnable:            Boolean = true,
+    CtrWidth:              Int = 6,
+    ThresholdInit:         Int = 1130,
+    NumBanks:              Int = 2,
+    WriteBufferSize:       Int = 4,
+    EnableScTrace:         Boolean = false,
+    OverrideChooserEnable: Boolean = true
+) {
+  // Include one bias and one IMLI table. Each signed counter contributes 2 * ctr + 1.
+  val NumTables:      Int = PathTableInfos.size + GlobalTableInfos.size + BackwardTableInfos.size + 2
+  val MaxThreshold:   Int = (NumTables * ((1 << CtrWidth) - 1)) << 4 // threshold >> 3, high confidence >> 1
+  val ThresholdWidth: Int = log2Ceil(MaxThreshold + 1)
+}
 
 trait HasScParameters extends HasBpuParameters {
   def scParameters: ScParameters = bpuParameters.scParameters
@@ -73,22 +77,20 @@ trait HasScParameters extends HasBpuParameters {
   def NumGlobalTables:  Int              = GlobalTableInfos.length
 
   def ImliTableInfo: ScTableInfo = scParameters.ImliTableInfo
-  def NumImliTable:  Int         = 1
 
   def BiasTableInfo:       ScTableInfo = scParameters.BiasTableInfo
   def BiasUseTageBitWidth: Int         = scParameters.BiasUseTageBitWidth
   def BiasTableNumWays:    Int         = NumWays << BiasUseTageBitWidth // add tage_taken bits as wayIdx
-  def NumBiasTable:        Int         = 1
 
   def BackwardTableInfos: Seq[ScTableInfo] = scParameters.BackwardTableInfos
   def NumBWTables:        Int              = BackwardTableInfos.length
 
-  // If tage LowConf, the totalSum should be at least NumTables + 5, Threshold should be (NumTables + 5) << 6(threshold >> 3 + lowConf threshold >> 3)
-  // The value of ctr saturation is 63.
-  // If all ctrs are saturated, the corresponding Threshold should be (NumTables * 63) << 4(threshold >> 3 + highConf threshold >> 1)
-  def NumTables:     Int = NumPathTables + NumGlobalTables + NumBiasTable + NumBWTables + NumImliTable
-  def MinThreshold:  Int = (NumTables + 5) << 6
-  def MaxThreshold:  Int = min((NumTables * 63) << 4, (1 << ThresholdWidth) - 1)
+  def OverrideChooserEnable: Boolean = scParameters.OverrideChooserEnable
+  def ChooserIdxWidth:       Int     = 3 + log2Ceil(NumWays)
+  def NumTables:             Int     = scParameters.NumTables
+  // With the chooser disabled, retain the original low-confidence floor.
+  def MinThreshold:  Int = if (OverrideChooserEnable) 0 else (NumTables + 5) << 6
+  def MaxThreshold:  Int = scParameters.MaxThreshold
   def ThresholdInit: Int = scParameters.ThresholdInit
   require(
     ThresholdInit >= MinThreshold && ThresholdInit <= MaxThreshold,

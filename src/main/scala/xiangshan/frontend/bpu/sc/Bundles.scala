@@ -74,6 +74,10 @@ class ScMeta(implicit p: Parameters) extends ScBundle with HasScParameters {
   val sumAboveThres: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
 
   // for debug
+  val debug_predChooserIdx: Option[Vec[UInt]] =
+    Option.when(OverrideChooserEnable && !env.FPGAPlatform && env.EnablePerfDebug)(
+      Vec(NumBtbResultEntries, UInt(ChooserIdxWidth.W))
+    )
   val debug_scPathTakenVec:   Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
   val debug_scGlobalTakenVec: Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))
   val debug_scBWTakenVec:     Option[Vec[Bool]] = Some(Vec(NumBtbResultEntries, Bool()))

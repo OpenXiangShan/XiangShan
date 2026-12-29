@@ -24,12 +24,15 @@ import utility.ParallelSingedExpandingAdd
 import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfSeqAccumulate
+import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.bpu.BasePredictor
 import xiangshan.frontend.bpu.BasePredictorIO
 import xiangshan.frontend.bpu.FoldedHistoryInfo
+import xiangshan.frontend.bpu.HalfAlignHelper
 import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.ScTableInfo
+import xiangshan.frontend.bpu.SignedSaturateCounter
 import xiangshan.frontend.bpu.history.commonhr.CommonHREntry
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 import xiangshan.frontend.bpu.tage.{TakenCounter => TageTakenCounter}
@@ -37,7 +40,7 @@ import xiangshan.frontend.bpu.tage.{TakenCounter => TageTakenCounter}
 /**
  * This module is the implementation of the Statistical Corrector.
  */
-class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with Helpers {
+class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with Helpers with HalfAlignHelper {
 
   class ScIO(implicit p: Parameters) extends BasePredictorIO with HasScParameters {
     val mbtbResult: Vec[Valid[Prediction]] = Input(Vec(NumBtbResultEntries, Valid(new Prediction)))
@@ -90,6 +93,17 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     })
 
   private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
+
+  private val overrideChooser = Option.when(OverrideChooserEnable) {
+    RegInit(VecInit.fill(1 << ChooserIdxWidth)(SignedSaturateCounter.Zero(6)))
+  }
+
+  private def chooserIdx(startPc: PrunedAddr, position: UInt, wayIdx: UInt): UInt = {
+    val branchPc = getCfiPcFromPosition(startPc, position)
+    Cat(branchPc(7, 5) ^ branchPc(10, 8), wayIdx)
+  }
+
+  private def veto(counter: SignedSaturateCounter): Bool = counter.value(5, 4) === "b01".U // >= 16
 
   io.sramResetDone := (
     pathTable.map(_.io.sramResetDone) ++
@@ -242,6 +256,14 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   })
 
   private val s2_wayIdx = s2_mbtbResult.map(mbtbResult => getWayIdx(mbtbResult.bits.cfiPosition))
+  private val s2_chooserVeto = overrideChooser.map { chooser =>
+    val indices = VecInit(s2_mbtbResult.zip(s2_wayIdx).map { case (entry, way) =>
+      chooserIdx(s2_startPc, entry.bits.cfiPosition, way)
+    })
+    io.meta.debug_predChooserIdx.foreach(_ := RegEnable(indices, s2_fire))
+    val vetoMask = VecInit(chooser.map(veto))
+    VecInit(indices.map(idx => vetoMask(idx)))
+  }
   private val s2_biasIdxLowBits = VecInit(s2_providerCtr.zip(s2_providerValid).map { case (ctr, valid) =>
     getBiasIdxLowBits(ctr, valid)
   })
@@ -312,7 +334,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
-    s2_useScPred(i)     := conf && io.enable
+    s2_useScPred(i)     := conf && !s2_chooserVeto.map(_(i)).getOrElse(false.B) && io.enable
     s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
@@ -389,9 +411,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val t0_writeValidVec =
     VecInit(t0_branches.zip(t0_branchesScIdxHitVec).zip(t0_branchesScIdxVec).zip(t0_writeTakenVec).map {
       case (((b, hit), predIdx), taken) =>
+        // Keep read admission independent of the veto. Skip confident, correct agreements.
+        val above = if (OverrideChooserEnable) t0_meta.sumAboveThres(predIdx) else t0_meta.useScPred(predIdx)
         b.valid && b.bits.attribute.isConditional && hit && t0_meta.tagePredValid(predIdx) &&
-        (!(t0_meta.useScPred(predIdx) && t0_meta.scPred(predIdx) === taken) || !(t0_meta.useScPred(predIdx) &&
-          t0_meta.tagePredValid(predIdx) && t0_meta.scPred(predIdx) === t0_tagePred(predIdx)))
+        (!above || t0_meta.scPred(predIdx) =/= taken || t0_meta.scPred(predIdx) =/= t0_tagePred(predIdx))
     })
   private val t0_needWrite    = t0_writeValidVec.reduce(_ || _)
   private val t0_bankConflict = t0_needWrite && s0_fire && t0_bankMask === s0_bankMask
@@ -485,6 +508,39 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     s"t1_branchesWayIdxVec entry width: ${t1_branchesWayIdxVec(0).getWidth} " +
       s"should be the same as log2Ceil(NumWays): ${log2Ceil(NumWays)}"
   )
+
+  overrideChooser.foreach { chooser =>
+    val slots   = t1_branches.indices
+    val indices = slots.map(i => chooserIdx(t1_startPc, t1_branches(i).bits.cfiPosition, t1_branchesWayIdxVec(i)))
+    // Vetoed disagreements keep voting, even when a correct SC needs no table update.
+    val votes = slots.map { i =>
+      val pred = t1_branchesScIdxVec(i)
+      t1_writeValidVec(i) && t1_meta.tagePredValid(pred) && t1_meta.sumAboveThres(pred) &&
+      (t1_meta.scPred(pred) =/= t1_tagePred(pred))
+    }
+    val tageWins = slots.map(i => t1_tagePred(t1_branchesScIdxVec(i)) === t1_writeTakenVec(i))
+    val recovered = chooser.zipWithIndex.map { case (counter, idx) =>
+      // Combine aliases in this resolve group before saturating once.
+      val hits = slots.map(i => votes(i) && indices(i) === idx.U)
+      val inc  = PopCount(slots.map(i => hits(i) && tageWins(i)))
+      val dec  = PopCount(slots.map(i => hits(i) && !tageWins(i)))
+      val next = Mux(inc >= dec, counter.getIncrease(inc - dec), counter.getDecrease(dec - inc))
+      counter := next
+      veto(counter) && !veto(next)
+    }
+
+    XSPerfAccumulate("sc_chooser_tage_votes", PopCount(slots.map(i => votes(i) && tageWins(i))))
+    XSPerfAccumulate("sc_chooser_sc_votes", PopCount(slots.map(i => votes(i) && !tageWins(i))))
+    XSPerfAccumulate(
+      "sc_chooser_vetoes",
+      PopCount(slots.map(i => votes(i) && !t1_meta.useScPred(t1_branchesScIdxVec(i))))
+    )
+    XSPerfAccumulate("sc_chooser_recoveries", PopCount(recovered))
+    t1_meta.debug_predChooserIdx.foreach { predIdx =>
+      val mismatch = slots.map(i => t1_writeValidVec(i) && predIdx(t1_branchesScIdxVec(i)) =/= indices(i))
+      XSPerfAccumulate("sc_chooser_predIdx_diff_trainIdx", PopCount(mismatch))
+    }
+  }
 
   /************ get new threshold************/
   private val t1_thresholdOverflowVec  = WireInit(VecInit.fill(NumWays)(false.B))
@@ -861,6 +917,15 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(sc_path_predIdx_diff_trainIdx)
   dontTouch(sc_global_predIdx_diff_trainIdx)
   dontTouch(sc_bias_predIdx_diff_trainIdx)
+
+  private val bwIdxDiff = t1_meta.debug_predBWIdx.get.zip(t1_bwSetIdx).map {
+    case (predIdx, trainIdx) => predIdx =/= trainIdx
+  }.reduce(_ || _)
+  XSPerfAccumulate("sc_bw_predIdx_diff_trainIdx", t1_writeValid && BWEnable.B && t1_commonHR.valid && bwIdxDiff)
+  XSPerfAccumulate(
+    "sc_imli_predIdx_diff_trainIdx",
+    t1_writeValid && ImliEnable.B && t1_meta.debug_predImliIdx.get =/= t1_imliSetIdx
+  )
 
   XSPerfAccumulate("sc_global_table_invalid", s0_fire && !s0_commonHR.valid)
   XSPerfAccumulate("sc_global_table_valid", s0_fire && s0_commonHR.valid)
