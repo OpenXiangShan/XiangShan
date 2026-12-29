@@ -524,6 +524,8 @@ class StoreMisalignBuffer(implicit p: Parameters) extends XSModule
         }
       }
 
+      lowAddrStore.fullva := req.fullva
+      highAddrStore.fullva := Cat(req.fullva(XLEN - 1, 4) + 1.U, 0.U(4.W))
       splitStoreReqs(0) := lowAddrStore
       splitStoreReqs(1) := highAddrStore
     }

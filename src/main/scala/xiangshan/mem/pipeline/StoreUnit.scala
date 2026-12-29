@@ -193,7 +193,11 @@ class StoreUnit(implicit p: Parameters) extends XSModule
     Mux(
       s0_use_flow_vec,
       s0_vecstin.vaddr,
-      s0_vaddr
+      Mux(
+        s0_use_flow_ma,
+        io.misalign_stin.bits.fullva,
+        s0_vaddr
+      )
     )
   )
 
@@ -305,7 +309,7 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   val s1_paddr     = io.tlb.resp.bits.paddr(0)
   val s1_gpaddr    = io.tlb.resp.bits.gpaddr(0)
   val s1_fullva    = Mux(s1_frm_mabuf,
-    PointerMasking.clearTag16(s1_out.vaddr, io.tlb.resp.bits.pmTag16),
+    PointerMasking.clearTag16(s1_in.fullva, io.tlb.resp.bits.pmTag16),
     io.tlb.resp.bits.fullva)
   val s1_isForVSnonLeafPTE   = io.tlb.resp.bits.isForVSnonLeafPTE
   val s1_tlb_miss  = io.tlb.resp.bits.miss && io.tlb.resp.valid && s1_valid
