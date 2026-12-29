@@ -6,9 +6,9 @@ on:
 
 env:
   FUZZ_NUM: 20 # per json file
-  CKPT_BASE: /nfs/share/checkpoints_profiles
-  CKPT_BASE_LEGACY: /nfs/share/checkpoints_profiles/legacy
-  PROFILE_PATH: /nfs/share/ci-workloads/env-scripts/perf_trigger/profile/data
+  CKPT_BASE: /nfs/home/share/checkpoints_profiles
+  CKPT_BASE_LEGACY: /nfs/home/share/checkpoints_profiles/legacy
+  PROFILE_PATH: /nfs/home/share/ci-workloads/env-scripts/perf_trigger/profile/data
   ETA_THRESHOLD: 30000 # do not run checkpoints longer than this, in seconds, see PROFILE_PATH/xxx.json for ETA
 
 jobs:
