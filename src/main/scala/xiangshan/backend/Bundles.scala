@@ -12,6 +12,7 @@ import xiangshan.backend.datapath.WbConfig.PregWB
 import xiangshan.backend.decode.ImmUnion
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.fu.FuType
+import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles._
 import xiangshan.backend.issue._
@@ -22,6 +23,7 @@ import xiangshan.backend.rename.CompressType
 import xiangshan.backend.trace._
 import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.frontend.bpu.BranchAttribute
+import xiangshan.tracertl.TracertlInfo
 import xiangshan.mem.{LqPtr, SqPtr}
 import xiangshan.mem.VecMissalignedDebugBundle
 import utility._
@@ -126,6 +128,7 @@ object Bundles {
     val isLastInFtqEntry = Bool()
     val vtype = new VType()
     val specvtype = new VType()
+    val tracertlInfo = TracertlInfo()
     val instr = UInt(32.W)
     val debug = OptionWrapper(backendParams.debugEn, new DecodeInUopDebug())
 
@@ -158,6 +161,7 @@ object Bundles {
     val ftqPtr = new FtqPtr
     val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
     val isLastInFtqEntry = Bool()
+    val tracertlInfo = TracertlInfo()
     // DecodeOutUop also needs instr because the fusion decoder uses it.
     val instr = UInt(32.W)
     // commitType will be used in rob to calculate lsq commit count
@@ -192,6 +196,8 @@ object Bundles {
     val vxsatWen = Bool()
     val dirtyVs = Bool()
     val isMove = Bool()
+    val isNtlHint = Bool()
+    val ntl = Valid(NtlType())
     val uopIdx = UopIdx()
     val uopSplitType = UopSplitType()
     val isVset = Bool()
@@ -258,6 +264,7 @@ object Bundles {
     val slotNeedFlush = UInt(2.W)
     val interruptSafe = Bool()
     val commitType = CommitType()
+    val tracertlInfo = TracertlInfo()
 
     val srcType = Vec(numSrc, SrcType())
     val ldest = UInt(LogicRegsWidth.W)
@@ -282,6 +289,8 @@ object Bundles {
     val fflagsWen = Bool()
     val vxsatWen = Bool()
     val isMove = Bool()
+    val isNtlHint = Bool()
+    val ntl = Valid(NtlType())
     val uopIdx = UopIdx()
     val isVset = Bool()
     val vtype = VType()
@@ -410,6 +419,8 @@ object Bundles {
     val uopIdx = UopIdx()
     val lastUop = Bool()
     val latency = Latency()
+    val isNtlHint = Bool()
+    val ntl = Bool()
     // from rename
     val psrc = Vec(numSrc, UInt(PhyRegIdxWidth.W))
     val psrcV0 = UInt(V0PhyRegIdxWidth.W)
@@ -425,6 +436,7 @@ object Bundles {
     val chanelIdx = UInt(log2Up(RenameWidth).W)
     val numLsElem = NumLsElem()
     val rasAction = BranchAttribute.RasAction()
+    val tracertlInfo = TracertlInfo()
     // for mdp
     val storeSetHit = Bool()
     val waitSqIdx = new SqPtr
@@ -458,6 +470,7 @@ object Bundles {
     val predTaken  = Option.when(params.needTaken)(Bool())
     val ftqPtr     = Option.when(params.needFtqPtr)(new FtqPtr)
     val ftqOffset  = Option.when(params.needFtqPtr)(UInt(FetchBlockInstOffsetWidth.W))
+    val tracertlInfo  = TracertlInfo()
     // from decode
     val srcType  = Vec(numSrc, SrcType())
     val fuType   = FuType()
@@ -478,6 +491,7 @@ object Bundles {
     val uopIdx   = Option.when(params.inVfSchd || params.isMemAddrIQ)(UopIdx())
     val lastUop  = Option.when(params.inVfSchd || params.isMemAddrIQ)(Bool())
     val latency  = Latency()
+    val ntl      = Option.when(params.isMemAddrIQ)(Bool())
     // from rename
     val robIdx    = new RobPtr
     val chanelIdx = UInt(log2Up(RenameWidth).W)
@@ -514,6 +528,7 @@ object Bundles {
     // from frontend
     val isRVC      = Option.when(params.needIsRVC)(Bool())
     val predTaken  = Option.when(params.needTaken)(Bool())
+    val tracertlInfo  = TracertlInfo()
     // from decode
     val fuOpType = Opcode()
     val selImm   = Option.when(params.needImm)(SelImm())
@@ -525,6 +540,7 @@ object Bundles {
     val fflagsWen = Option.when(params.writeFflags)(Bool())
     val uopIdx   = Option.when(params.inVfSchd)(UopIdx())
     val lastUop  = Option.when(params.inVfSchd)(Bool())
+    val ntl      = Option.when(params.isMemAddrIQ)(Bool())
     // from rename
     val rasAction = Option.when(params.needRasAction)(BranchAttribute.RasAction())
     // for mdp
@@ -543,6 +559,7 @@ object Bundles {
     // from frontend
     val isRVC      = Option.when(params.needIsRVC)(Bool())
     val predTaken  = Option.when(params.needTaken)(Bool())
+    val tracertlInfo  = TracertlInfo()
     // from decode
     val fuOpType = FuOpType()
     val selImm   = Option.when(params.needImm)(SelImm())
@@ -553,6 +570,7 @@ object Bundles {
     val fflagsWen = Option.when(params.writeFflags)(Bool())
     val uopIdx   = Option.when(params.issueBlockParam.inVfSchd)(UopIdx())
     val lastUop  = Option.when(params.issueBlockParam.inVfSchd)(Bool())
+    val ntl      = Option.when(params.hasMemAddrFu)(Bool())
     // from rename
     val rasAction = Option.when(params.needRasAction)(BranchAttribute.RasAction())
     // psrc are used in datapath to generate regfile's bank Ren
@@ -576,6 +594,7 @@ object Bundles {
     // from frontend
     val ftqPtr     = Option.when(params.needFtqPtr)(new FtqPtr)
     val ftqOffset  = Option.when(params.needFtqPtrOffset)(UInt(FetchBlockInstOffsetWidth.W))
+    val tracertlInfo  = TracertlInfo()
     // from decode
     val srcType  = Vec(numSrc, SrcType())
     val fuType   = FuType()
@@ -624,6 +643,8 @@ object Bundles {
     val crossPageIPFFix = Bool()
     val ftqPtr          = new FtqPtr
     val ftqOffset       = UInt(FetchBlockInstOffsetWidth.W)
+    val stdwriteNeed    = Bool()
+    val tracertlInfo       = TracertlInfo()
     // passed from DecodeOutUop
     val srcType         = Vec(numSrc, SrcType())
     val ldest           = UInt(LogicRegsWidth.W)
@@ -653,6 +674,7 @@ object Bundles {
     val vlsInstr        = Bool()
     val fflagsWen       = Bool()
     val isMove          = Bool()
+    val ntl             = Bool()
     val isDropAmocasSta = Bool()
     val uopIdx          = UopIdx()
     val isVset          = Bool()
@@ -733,6 +755,8 @@ object Bundles {
     def connectRenameOutUop(source: RenameOutUop): Unit = {
       this := 0.U.asTypeOf(this)
       connectSamePort(this, source)
+      // Compress the decoded NTL variants into the DCache-supported hint bit.
+      this.ntl := NtlType.toDcacheNtl(source.ntl, source.fuType, source.fuOpType)
       source.debug.foreach(x => {
         this.pc := x.pc
         this.debug_seqNum := x.debug_seqNum
@@ -922,6 +946,7 @@ object Bundles {
     val flushPipe      = Option.when(exuParams.flushPipe)    (Bool())
     val ftqIdx         = Option.when(exuParams.needFtqPtr)   (new FtqPtr)
     val ftqOffset      = Option.when(exuParams.needFtqPtrOffset)(UInt(FetchBlockInstOffsetWidth.W))
+    val tracertlInfo      = TracertlInfo()
     // dataSources are used in issueQueue to generate regfile Ren
     val dataSources    = Vec(exuParams.numRegSrc, DataSource())
     val exuSources     = Option.when(exuParams.isIQWakeUpSink)(Vec(exuParams.numRegSrc, ExuSource(exuParams)))
@@ -955,6 +980,7 @@ object Bundles {
     val flushPipe      = Option.when(exuParams.flushPipe)    (Bool())
     val ftqIdx         = Option.when(exuParams.needFtqPtr)   (new FtqPtr)
     val ftqOffset      = Option.when(exuParams.needFtqPtrOffset)(UInt(FetchBlockInstOffsetWidth.W))
+    val tracertlInfo      = TracertlInfo()
     val dataSources    = Vec(exuParams.numRegSrc, DataSource())
     val exuSources     = Option.when(exuParams.isIQWakeUpSink)(Vec(exuParams.numRegSrc, ExuSource(exuParams)))
     val loadDependency = OptionWrapper(exuParams.needLoadDependency, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
@@ -970,6 +996,7 @@ object Bundles {
     val oldVType = Option.when(exuParams.writeVType)(VType())
     val vtype    = Option.when(exuParams.readVlRf)(VType())
     val fflagsWen = Option.when(exuParams.writeFflags)(Bool())
+    val ntl        = Option.when(exuParams.hasMemAddrFu)(Bool())
     val rasAction = Option.when(exuParams.needRasAction)(BranchAttribute.RasAction())
     val storeSetHit    = Option.when(exuParams.hasLoadExu || exuParams.hasStoreAddrExu)(Bool())
     val waitSqIdx      = Option.when(iqParams.isLdAddrIQ)(new SqPtr)
@@ -1061,6 +1088,7 @@ object Bundles {
       this.vm.foreach(_ := source.vm.get)
       this.uopIdx.foreach(_ := source.uopIdx.get)
       this.lastUop.foreach(_ := source.lastUop.get)
+      this.ntl.foreach(_ := source.ntl.get)
       this.vtype.foreach(_ := source.vtype.get)
       this.fflagsWen.foreach(_ := source.fflagsWen.get)
 
@@ -1189,6 +1217,7 @@ object Bundles {
     val ftqIdx        = if (params.needFtqPtr)    Some(new FtqPtr)                    else None
     val ftqOffset     = if (params.needFtqPtrOffset) Some(UInt(FetchBlockInstOffsetWidth.W))  else None
     val predictInfo   = if (params.needPdInfo)  Some(new PredictInfo) else None
+    val tracertlInfo     = TracertlInfo()
     val loadWaitBit    = OptionWrapper(params.hasLoadExu, Bool())
     val waitSqIdx      = OptionWrapper(params.hasLoadExu, new SqPtr) // store set predicted previous store sqIdx
     val storeSetHit    = OptionWrapper(params.hasLoadExu || params.hasStoreAddrExu, Bool()) // inst has been allocated an store set
@@ -1197,6 +1226,7 @@ object Bundles {
     // only vector load store need
     val lqIdx = OptionWrapper(params.hasLoadFu, new LqPtr)
     val sqIdx = OptionWrapper(params.hasLoadFu || params.hasStoreAddrFu || params.hasStdFu || params.hasVStdFu, new SqPtr)
+    val ntl   = OptionWrapper(params.hasMemAddrFu, Bool())
     val dataSources = Vec(params.numRegSrc, DataSource())
     val exuSources = OptionWrapper(params.isIQWakeUpSink, Vec(params.numRegSrc, ExuSource(params)))
     val loadDependency = OptionWrapper(params.needLoadDependency, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
@@ -1239,6 +1269,8 @@ object Bundles {
       this.ssid          .foreach(_ := source.ssid.get)
       this.lqIdx         .foreach(_ := source.lqIdx.get)
       this.sqIdx         .foreach(_ := source.sqIdx.get)
+      this.tracertlInfo     .foreach(_ := source.tracertlInfo.get)
+      this.ntl           .foreach(_ := source.ntl.get)
     }
 
     def toDynInst(): DynInst = {
@@ -1268,12 +1300,14 @@ object Bundles {
       uop.sqIdx          := this.sqIdx.getOrElse(0.U.asTypeOf(new SqPtr))
       uop.ftqPtr         := this.ftqIdx.getOrElse(0.U.asTypeOf(new FtqPtr))
       uop.ftqOffset      := this.ftqOffset.getOrElse(0.U)
+      uop.tracertlInfo.foreach(_ := this.tracertlInfo.get)
       uop.perfDebugInfo  := this.perfDebugInfo.getOrElse(0.U.asTypeOf(new PerfDebugInfo))
       uop.debug_seqNum   := this.debug_seqNum.getOrElse(0.U.asTypeOf(InstSeqNum()))
       uop.vtype          := this.vtype.getOrElse(0.U.asTypeOf(VType()))
       uop.frm            := this.frm.getOrElse(0.U.asTypeOf(Frm()))
       uop.isRVC          := this.isRVC.getOrElse(false.B)
       uop.rasAction      := this.rasAction.getOrElse(0.U)
+      uop.ntl            := this.ntl.getOrElse(false.B)
       uop
     }
   }
@@ -1305,6 +1339,7 @@ object Bundles {
     val ftqIdx         = Option.when(params.needFtqPtr)(new FtqPtr)
     val ftqOffset      = Option.when(params.needFtqPtrOffset)(UInt(FetchBlockInstOffsetWidth.W))
     val predictInfo    = Option.when(params.needPdInfo)(new PredictInfo)
+    val tracertlInfo      = TracertlInfo()
     val dataSources    = Vec(params.numRegSrc, DataSource())
     val exuSources     = Option.when(params.isIQWakeUpSink)(Vec(params.numRegSrc, ExuSource(params)))
     val loadDependency = Option.when(params.needLoadDependency)(Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
@@ -1350,6 +1385,7 @@ object Bundles {
     val ssid           = Option.when(params.hasLoadExu || params.hasStoreAddrExu)(UInt(SSIDWidth.W))
     val lqIdx          = Option.when(params.hasLoadExu)(new LqPtr)
     val sqIdx          = Option.when(params.hasLoadExu || params.hasStoreAddrFu || params.hasStdFu || params.hasVStdFu)(new SqPtr)
+    val ntl            = Option.when(params.hasMemAddrFu)(Bool())
     val perfDebugInfo  = Option.when(backendParams.debugEn)(new PerfDebugInfo())
     val debug_seqNum   = Option.when(backendParams.debugEn)(InstSeqNum())
   }
@@ -1734,13 +1770,14 @@ object Bundles {
     val isFetchMalAddr = Bool()
     val gpaddr = UInt(XLEN.W)
     val crossPageIPFFix = Bool()
-    val isInterrupt = Bool()
+    val interruptState = new InterruptState
     val isHls = Bool()
     val vls = Bool()
     val trigger = TriggerAction()
     val isForVSnonLeafPTE = Bool()
     // Identifies the faulting slot when two instructions share one ROB entry.
     val isFormer = Bool()
+    val tracertlInfo = TracertlInfo()
   }
 
   object UopIdx extends NamedUInt(3)

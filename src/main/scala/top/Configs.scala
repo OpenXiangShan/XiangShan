@@ -24,7 +24,7 @@ import utils._
 import utility._
 import system._
 import org.chipsalliance.cde.config._
-import freechips.rocketchip.tile.{BusErrorUnit, BusErrorUnitParams, MaxHartIdBits, XLen}
+import freechips.rocketchip.tile.{MaxHartIdBits, XLen}
 import xiangshan.frontend.FrontendParameters
 import xiangshan.frontend.bpu.BpuParameters
 import xiangshan.frontend.bpu.TageTableInfo
@@ -40,6 +40,7 @@ import xiangshan.frontend.bpu.ras.RasParameters
 import xiangshan.frontend.ftq.FtqParameters
 import xiangshan.frontend.icache.ICacheParameters
 import xiangshan.frontend.ibuffer.IBufferParameters
+import xiangshan.tracertl.{TraceRTLParamKey, TraceRTLParameters}
 import freechips.rocketchip.devices.debug._
 import xscache.openLLC.OpenLLCParam
 import zhujiang.ZJParameters
@@ -70,6 +71,7 @@ private[top] object CacheSizeParser {
 class BaseConfig(n: Int) extends Config((site, here, up) => {
   case XLen => 64
   case DebugOptionsKey => DebugOptions()
+  case TraceRTLParamKey => TraceRTLParameters()
   case SoCParamsKey => SoCParameters()
   case CVMParamsKey => CVMParameters()
   case PMParameKey => PMParameters()
@@ -99,7 +101,6 @@ class MinimalConfig(n: Int = 1) extends Config(
         p => p.copy(
           DecodeWidth = 8,
           RenameWidth = 8,
-          RobCommitWidth = 8,
           // FetchWidth = 4, // NOTE: make sure that FTQ SRAM width is not a prime number bigger than 256.
           VirtualLoadQueueSize = 24,
           LoadQueueRARSize = 24,
@@ -209,8 +210,7 @@ class MinimalConfig(n: Int = 1) extends Config(
             nReleaseEntries = 8,
             nMaxPrefetchEntry = 2,
             enableTagEcc = true,
-            enableDataEcc = true,
-            cacheCtrlAddressOpt = Some(AddressSet(0x38022000, 0x7f))
+            enableDataEcc = true
           )),
           itlbParameters = TLBParameters(
             name = "itlb",
@@ -303,8 +303,7 @@ case class WithNKBL1D(n: Int, ways: Int = 8, numMemChannels: Int = 1) extends Co
         nMaxPrefetchEntry = 6,
         numMemChannels = numMemChannels,
         enableTagEcc = true,
-        enableDataEcc = true,
-        cacheCtrlAddressOpt = Some(AddressSet(0x38022000, 0x7f))
+        enableDataEcc = true
       ))
     ))
 })
@@ -623,7 +622,7 @@ class XSNoCDiffTopMinimalConfig(n: Int = 1) extends Config(
 class FpgaDefaultConfig(n: Int = 1) extends Config(
   (OpenLLCConfig("3MB", banks = 1, ways = 6)
     ++ L2CacheConfig("1MB", inclusive = true, banks = 4)
-    ++ WithNKBL1D(64, ways = 4)
+    ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)).alter((site, here, up) => {
     case DebugOptionsKey => up(DebugOptionsKey).copy(
       AlwaysBasicDiff = false,
@@ -635,7 +634,7 @@ class FpgaDefaultConfig(n: Int = 1) extends Config(
 class FpgaDiffDefaultConfig(n: Int = 1) extends Config(
   (OpenLLCConfig("3MB", banks = 1, ways = 6)
     ++ L2CacheConfig("1MB", inclusive = true, banks = 4, tp = false)
-    ++ WithNKBL1D(64, ways = 4)
+    ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)).alter((site, here, up) => {
     case DebugOptionsKey => up(DebugOptionsKey).copy(
       AlwaysBasicDiff = true,

@@ -559,10 +559,10 @@ class InterruptFilter extends Module {
   io.out.interruptVec.valid := intrValid || debugIntrReg
   io.out.interruptVec.bits := intrVecReg
   io.out.debug := debugIntrReg
-  io.out.nmi := nmiReg
+  io.out.nmi := nmiReg && !debugIntrReg
   io.out.virtualInterruptIsHvictlInject := vsIsHvictlInject && !disableAllIntrReg && !nmiReg && !debugIntrReg
-  io.out.irToHS := irToHS & !nmiReg
-  io.out.irToVS := irToVS & !nmiReg
+  io.out.irToHS := irToHS & !nmiReg && !debugIntrReg
+  io.out.irToVS := irToVS & !nmiReg && !debugIntrReg
 
   dontTouch(hsip)
   dontTouch(hsie)

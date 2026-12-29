@@ -20,6 +20,7 @@ import org.chipsalliance.cde.config
 import org.chipsalliance.cde.config.Parameters
 import chisel3._
 import chisel3.util._
+import device.reri.XSRERIErrors
 import xscache.coupledL2.{L2ToL1PfCtrl, PrefetchCtrlFromCore}
 import freechips.rocketchip.diplomacy.{BundleBridgeSource, LazyModule, LazyModuleImp}
 import freechips.rocketchip.tile.HasFPUParameters
@@ -72,6 +73,7 @@ abstract class XSCoreBase()(implicit p: config.Parameters) extends LazyModule
   if (icacheCtrlEnabled) {
     frontend.inner.icache.ctrlUnitOpt.get.node := memBlock.inner.frontendBridge.icachectrl_node
   }
+  p(xiangshan.ext.CoreExtPluginsKey).foreach(_.onCoreLazyElaborated(this))
 }
 
 class XSCore()(implicit p: config.Parameters) extends XSCoreBase
@@ -102,7 +104,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
     val l2PfCtrl = Output(new PrefetchCtrlFromCore)
     val l2_fdbk_pf_ctrl = Input(new L2ToL1PfCtrl)
     val perfEvents = Input(Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent))
-    val beu_errors = Output(new XSL1BusErrors())
+    val reri_errors = Output(new XSRERIErrors())
     val l2_hint = Input(Vec(numMemChannelsFromDcache, Valid(new L2ToL1Hint())))
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
     val l2_pmp_resp = new PMPRespBundle
@@ -192,7 +194,7 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   memBlock.io.fromTopToBackend.reset_mtvec.foreach(_ := io.reset_mtvec.get)
   memBlock.io.outer_hc_perfEvents := io.perfEvents
   // frontend -> memBlock
-  memBlock.io.inner_beu_errors_icache <> frontend.io.error
+  memBlock.io.inner_reri_errors_icache <> frontend.io.error
   memBlock.io.ooo_to_mem.backendToTopBypass := backend.io.toTop
   memBlock.io.ooo_to_mem.intIssue <> backend.io.mem.intIssue
   memBlock.io.ooo_to_mem.wakeupToLRQ <> backend.io.mem.wakeupToLRQ
@@ -203,7 +205,8 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   memBlock.io.ooo_to_mem.intIssue.flatten.foreach { case x => x.bits.flushPipe.foreach(_ := false.B) }
   memBlock.io.ooo_to_mem.storePc := backend.io.mem.storePcRead
   memBlock.io.ooo_to_mem.hybridPc := backend.io.mem.hyuPcRead
-  memBlock.io.ooo_to_mem.flushSb := backend.io.fenceio.sbuffer.flushSb
+  val extFlushSbs = p(xiangshan.ext.CoreExtPluginsKey).map(_ => WireInit(false.B))
+  memBlock.io.ooo_to_mem.flushSb := backend.io.fenceio.sbuffer.flushSb || extFlushSbs.foldLeft(false.B)(_ || _)
 
   memBlock.io.ooo_to_mem.sfence <> backend.io.mem.sfence
 
@@ -212,6 +215,8 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   memBlock.io.ooo_to_mem.tlbCsr := backend.io.mem.tlbCsr
   memBlock.io.ooo_to_mem.lsqio.pendingPtr       := backend.io.mem.robLsqIO.pendingPtr
   memBlock.io.ooo_to_mem.lsqio.pendingPtrNext   := backend.io.mem.robLsqIO.pendingPtrNext
+  memBlock.io.ooo_to_mem.lsqio.headIsLoad       := backend.io.mem.robLsqIO.headIsLoad
+  backend.io.mem.lrqCreditUpdate := memBlock.io.mem_to_ooo.lrqCreditUpdate
   memBlock.io.ooo_to_mem.isVlsException         := backend.io.mem.isVlsException
 
   memBlock.io.fetch_to_mem.itlb <> frontend.io.ptw
@@ -242,10 +247,10 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   io.teemsiAck zip memBlock.io.outer_teemsi_ack foreach { case (io_teemsiAck, memBlock_outer_teemsi_ack) =>
     io_teemsiAck := memBlock_outer_teemsi_ack
   }
-  io.beu_errors.icache <> memBlock.io.outer_beu_errors_icache
-  io.beu_errors.dcache <> memBlock.io.dcacheError
-  io.beu_errors.uncache <> memBlock.io.uncacheError
-  io.beu_errors.l2 <> DontCare
+  io.reri_errors := 0.U.asTypeOf(io.reri_errors)
+  io.reri_errors.icache := memBlock.io.outer_reri_errors_icache
+  io.reri_errors.dcache := memBlock.io.dcacheError
+  io.reri_errors.uncache := memBlock.io.uncacheError
   io.l2PfCtrl := memBlock.io.outer_l2PfCtrl
 
   memBlock.io.resetInFrontendBypass.fromFrontend := frontend.io.resetInFrontend
@@ -274,4 +279,5 @@ class XSCoreImp(outer: XSCoreBase) extends LazyModuleImp(outer)
   frontend.io.dft_reset.zip(memBlock.io.dft_reset_frnt).foreach({ case (a, b) => a := b })
   backend.io.dft.zip(memBlock.io.dft_bcknd).foreach({ case (a, b) => a := b })
   backend.io.dft_reset.zip(memBlock.io.dft_reset_bcknd).foreach({ case (a, b) => a := b })
+  xiangshan.ext.ExtCoreHelper.elaborate(this, extFlushSbs)
 }

@@ -262,10 +262,13 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   when(io.fromBpu.meta.valid) {
     val s3BpuPtr = io.fromBpu.s3FtqPtr.value
-    // One lookup's recovery state is shared by every block in its prediction group.
+    // Recovery state belongs to every entry of a group, not just the one the lookup started from. A redirect can name
+    // any of them, and rebuilds its history and return stack from what that entry records, so an entry left holding
+    // whatever the index last had would recover to a state that never existed. Bpu supplies one redirect meta per
+    // block, as block i's path history starts after the i taken blocks before it.
     (0 until MaxPredictionNum).foreach { i =>
       when(i.U < io.fromBpu.s3NumBlocks) {
-        metaQueueRedirect((io.fromBpu.s3FtqPtr + i.U).value) := io.fromBpu.meta.bits.redirectMeta
+        metaQueueRedirect((io.fromBpu.s3FtqPtr + i.U).value) := io.fromBpu.meta.bits.redirectMeta(i)
       }
     }
     metaQueueResolve(s3BpuPtr)      := io.fromBpu.meta.bits.resolveMeta
@@ -424,6 +427,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
   io.toIfu.redirect.valid := backendRedirect.valid
   // TODO: only valid should be needed
   io.toIfu.redirect.bits := DontCare
+  // TraceRTL rewinds the trace to the redirecting instruction.
+  if (env.TraceRTLMode) io.toIfu.redirect.bits := backendRedirect.bits
 
   io.toBpu.redirect.valid          := redirect.valid
   io.toBpu.redirect.bits.cfiPc     := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)

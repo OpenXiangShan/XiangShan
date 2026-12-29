@@ -19,6 +19,7 @@ package xiangshan
 import chisel3._
 import chisel3.experimental.BundleLiterals._
 import chisel3.util._
+import device.reri.SeverityLevel
 import utility._
 import utils._
 import _root_.utils.{OptionWrapper, NamedUInt}
@@ -31,6 +32,7 @@ import xiangshan.frontend.bpu.BranchAttribute
 import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.frontend.ftq.FtqToCtrlIO
 import xiangshan.frontend.FrontendRedirect
+import xiangshan.tracertl.TracertlInfo
 import xiangshan.backend.Bundles.DynInst
 import xiangshan.backend.Bundles.UopIdx
 import xiangshan.backend.{BackendToIBufBundle, CtrlToFtqIO}
@@ -111,6 +113,7 @@ class CtrlFlow(implicit p: Parameters) extends XSBundle {
   val isLastInFtqEntry = Bool()
   val vtype = VType()
   val specvtype = VType()
+  val tracertlInfo = TracertlInfo()
   val debug_seqNum = InstSeqNum()
 }
 
@@ -221,6 +224,7 @@ class Redirect(implicit p: Parameters) extends FrontendRedirect {
   val debug_runahead_checkpoint_id = Option.when(backendParams.debugEn)(UInt(64.W))
   val debugIsCtrl = Bool()
   val debugIsMemVio = Bool()
+  val tracertlInfo = TracertlInfo()
 
   def flushItself() = RedirectLevel.flushItself(level)
 
@@ -333,14 +337,14 @@ class RobCommitInfo(implicit p: Parameters) extends RobCommitEntryBundle
 
 class RobCommitIO(implicit p: Parameters) extends XSBundle {
   val isCommit = Bool()
-  val commitValid = Vec(CommitWidth, Bool())
+  val commitValid = Vec(RobCommitWidth, Bool())
 
   val isWalk = Bool()
   // valid bits optimized for walk
-  val walkValid = Vec(CommitWidth, Bool())
+  val walkValid = Vec(RobCommitWidth, Bool())
 
-  val info = Vec(CommitWidth, new RobCommitInfo)
-  val robIdx = Vec(CommitWidth, new RobPtr)
+  val info = Vec(RobCommitWidth, new RobCommitInfo)
+  val robIdx = Vec(RobCommitWidth, new RobPtr)
 
   def hasWalkInstr: Bool = isWalk && walkValid.asUInt.orR
   def hasCommitInstr: Bool = isCommit && commitValid.asUInt.orR
@@ -529,12 +533,20 @@ class TlbCsrBundle(implicit p: Parameters) extends XSBundle {
   }
   val mPBMTE = Bool()
   val hPBMTE = Bool()
+  val pfRefresh = new Bundle {
+    val enable = Bool()
+  }
   val pmm = new Bundle {
     val mseccfg = UInt(2.W)
     val menvcfg = UInt(2.W)
     val henvcfg = UInt(2.W)
     val hstatus = UInt(2.W)
     val senvcfg = UInt(2.W)
+  }
+
+  def isMmuFlush(sfence: SfenceBundle): Bool = {
+    sfence.valid || satp.changed || vsatp.changed || hgatp.changed ||
+      priv.virtChanged || (if (HasMptCheck) mmpt.changed else false.B)
   }
 
   override def toPrintable: Printable = {
@@ -729,7 +741,7 @@ object AddrTransType {
 }
 
 class L1CacheErrorInfo(implicit p: Parameters) extends XSBundle {
-  // L1CacheErrorInfo is also used to encode customized CACHE_ERROR CSR
+  // Legacy CACHE_ERROR CSR encoding; cache reports use device.reri.RERIErrorInfo.
   val source = Output(new Bundle() {
     val tag = Bool() // l1 tag array
     val data = Bool() // l1 data array
@@ -745,16 +757,9 @@ class L1CacheErrorInfo(implicit p: Parameters) extends XSBundle {
   })
   val paddr = Output(UInt(PAddrBits.W))
 
-  // report error and paddr to beu
-  // bus error unit will receive error info iff ecc_error.valid
+  // Retained for the legacy CACHE_ERROR CSR layout.
   val report_to_beu = Output(Bool())
-
-  def toL1BusErrorUnitInfo(valid: Bool): L1BusErrorUnitInfo = {
-    val beu_info = Wire(new L1BusErrorUnitInfo)
-    beu_info.ecc_error.valid := valid && report_to_beu
-    beu_info.ecc_error.bits := paddr
-    beu_info
-  }
+  val severity = Output(SeverityLevel())
 }
 
 object TriggerAction extends NamedUInt(4) {

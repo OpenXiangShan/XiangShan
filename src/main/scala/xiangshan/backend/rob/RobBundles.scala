@@ -29,6 +29,7 @@ import xiangshan.backend.fu.vector.Bundles.{Nf, VLmul, VSew}
 import xiangshan.backend.rename.CompressType
 import xiangshan.backend.trace._
 import xiangshan.frontend.ftq.FtqPtr
+import xiangshan.tracertl.TracertlInfo
 
 class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val valid = Bool()
@@ -84,6 +85,7 @@ class RobSlotInfo(implicit p: Parameters) extends XSBundle {
   val commitType = CommitType()
   val fuType = FuType()
   val fuOpType = FuOpType()
+  val tracertlInfo = TracertlInfo()
 
   def isVectorMemory: Bool = FuType.isLoadStore(fuType) && LSUOpType.isVecMemOp(fuOpType)
 
@@ -115,7 +117,6 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val commitType = OptionWrapper(backendParams.debugEn, CommitType())
   val debug_pc = OptionWrapper(backendParams.debugEn, UInt(VAddrBits.W))
   val basicDebug = OptionWrapper(backendParams.basicDebugEn, new BasicDebugInfo)
-  val debug_otherPdest = OptionWrapper(backendParams.basicDebugEn, Vec(7, UInt(PhyRegIdxWidth.W)))
   val debug_fuType = OptionWrapper(backendParams.debugEn, FuType())
   // debug_end
 

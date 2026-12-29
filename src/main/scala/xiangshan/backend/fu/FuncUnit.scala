@@ -16,6 +16,7 @@ import xiangshan.backend.fu.wrapper.{CSRInput, CSRToDecode}
 import xiangshan.frontend.bpu.{BranchAttribute, BranchInfo}
 import xiangshan.backend.fu.fpu.Bundles._
 import yunsuan.fpu.fmul.utils.FMULToFADDCtrlBundle
+import xiangshan.tracertl.TracertlInfo
 
 trait HasFuLatency {
   val latencyVal: Option[Int]
@@ -73,6 +74,7 @@ class FuncUnitCtrlInput(cfg: FuConfig)(implicit p: Parameters) extends XSBundle 
   val lastUop     = OptionWrapper(cfg.needVecCtrl, Bool())
   val vtype       = OptionWrapper(cfg.needVecCtrl, VType())
   val oldVType    = Option.when(cfg.writeVType)(VType())
+  val tracertlInfo   = TracertlInfo()
 }
 
 class FuncUnitCtrlOutput(cfg: FuConfig)(implicit p: Parameters) extends XSBundle {
@@ -161,6 +163,7 @@ class FuncUnitIO(cfg: FuConfig)(implicit p: Parameters) extends XSBundle {
   val csrToDecode = OptionWrapper(cfg.isCsr, Output(new CSRToDecode))
   val toFrontendBJUResolve = OptionWrapper(cfg.isBrh || cfg.isJmp, Output(Valid(new Resolve)))
   val fenceio = OptionWrapper(cfg.isFence, new FenceIO)
+  val extExec = OptionWrapper(cfg.isExtProxy, new xiangshan.ext.ExtExecIO)
   val frm = OptionWrapper(cfg.needSrcFrm, Input(Frm()))
   val vxrm = OptionWrapper(cfg.needSrcVxrm, Input(UInt(2.W)))
   val vtype = OptionWrapper(cfg.writeVlRf, (Valid(new VType)))

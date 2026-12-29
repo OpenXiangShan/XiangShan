@@ -34,6 +34,7 @@ import xiangshan.ExceptionNO._
 import xiangshan.mem.Bundles._
 import xiangshan.mem.StoreStage._
 import xiangshan.mem.prefetch._
+import xiangshan.tracertl.{TraceRTLChoose, TraceRTLDontCareValue}
 
 class StoreUnitS0(param: ExeUnitParams)(
   implicit p: Parameters,
@@ -83,8 +84,9 @@ class StoreUnitS0(param: ExeUnitParams)(
   // 1. scalar store requests issued from the issue queue
   val stin = io.stin.bits
   val stinUop = stin.toDynInst()
-  val stinVAddr = stin.src(0) + SignExt(stin.imm(11,0), VAddrBits)
-  val stinFullva = stin.src(0) + SignExt(stin.imm(11,0), XLEN)
+  def stinTraceVAddr = stinUop.tracertlInfo.get.memoryAddrVA
+  val stinVAddr = TraceRTLChoose(stin.src(0) + SignExt(stin.imm(11,0), VAddrBits), stinTraceVAddr(VAddrBits - 1, 0))
+  val stinFullva = TraceRTLChoose(stin.src(0) + SignExt(stin.imm(11,0), XLEN), SignExt(stinTraceVAddr, XLEN))
   val stinSize = Cat(0.U, LSUOpType.size(stinUop.fuOpType))
   scalarIssue.valid := io.stin.valid
   scalarIssue.bits.entrance := StoreEntrance.scalarIssue.U
@@ -133,7 +135,7 @@ class StoreUnitS0(param: ExeUnitParams)(
   val isUnalignTail = StoreEntrance.isUnalignTail(entrance)
   val isVector = accessType.isVector()
   val isScalar = accessType.isScalar()
-  val isHwPrefetch = accessType.isPrefetch()
+  val isHwPrefetch = StoreEntrance.isHWPrefetch(entrance)
   val isCbo = accessType.isCbo
   val isCboNoZero = accessType.isCboNoZero
   sink.bits.illegalIssue := !sink.bits.uop.sqIdx.withInPhysicalQueue(io.sqDeqPtr)
@@ -216,12 +218,9 @@ class StoreUnitS0(param: ExeUnitParams)(
   io.tlbReq.bits.cmd := Mux(isCboNoZero, TlbCmd.read, TlbCmd.write)
   io.tlbReq.bits.hyperinst := LSUOpType.isHsv(uop.fuOpType)
   io.tlbReq.bits.hlvx := false.B
-  io.tlbReq.bits.isPrefetch := isHwPrefetch
+  io.tlbReq.bits.fromHwPrefetch := isHwPrefetch
   io.tlbReq.bits.size := sink.bits.size
   io.tlbReq.bits.kill := false.B
-  io.tlbReq.bits.memidx.is_ld := false.B
-  io.tlbReq.bits.memidx.is_st := true.B
-  io.tlbReq.bits.memidx.idx := uop.sqIdx.value
   io.tlbReq.bits.no_translate := false.B
   io.tlbReq.bits.pmp_addr := DontCare
   // TODO: Should be fixed later; see https://github.com/OpenXiangShan/XiangShan/pull/5610
@@ -314,7 +313,7 @@ class StoreUnitS1(param: ExeUnitParams)(
   val isUnalignTail = StoreEntrance.isUnalignTail(entrance)
   val isVector = accessType.isVector()
   val isScalar = accessType.isScalar()
-  val isHwPrefetch = accessType.isPrefetch()
+  val isHwPrefetch = StoreEntrance.isHWPrefetch(entrance)
   val isCbo = accessType.isCbo
   val isCboNoZero = accessType.isCboNoZero
   val align = in.align.get
@@ -336,8 +335,13 @@ class StoreUnitS1(param: ExeUnitParams)(
   val isHyper = tlbResp.bits.excp(0).isHyper
   val isForVSnonLeafPTE = tlbResp.bits.isForVSnonLeafPTE
   val pbmt = Mux(tlbHit, tlbResp.bits.pbmt.head, Pbmt.pma)
-  val paddr = tlbResp.bits.paddr(0)
-  val gpaddr = tlbResp.bits.gpaddr(0)
+  // The tail inherits the head's trace PA but issues its own TLB request.
+  def selectPAddr(translated: UInt): UInt = TraceRTLChoose(
+    translated,
+    Mux(isUnalignTail || isHwPrefetch, translated, SignExt(uop.tracertlInfo.get.memoryAddrPA, PAddrBits))
+  )
+  val paddr = selectPAddr(tlbResp.bits.paddr(0))
+  val gpaddr = selectPAddr(tlbResp.bits.gpaddr(0))
   val fullva = tlbResp.bits.fullva
   val tlbException = tlbResp.bits.excp.head
   // The reason for considering the ld case is because of CboNoZero
@@ -479,10 +483,10 @@ class StoreUnitS1(param: ExeUnitParams)(
   stageInfo.needRSReplay.get := needRSReplay
   stageInfo.hasException.get := hasException || bp
   stageInfo.uop.trigger := triggerAction
-  stageInfo.uop.exceptionVec(breakPoint) := bp
-  stageInfo.uop.exceptionVec(storePageFault) := pf
-  stageInfo.uop.exceptionVec(storeGuestPageFault) := gpf
-  stageInfo.uop.exceptionVec(storeAccessFault) := af
+  stageInfo.uop.exceptionVec(breakPoint) := TraceRTLDontCareValue(bp)
+  stageInfo.uop.exceptionVec(storePageFault) := TraceRTLDontCareValue(pf)
+  stageInfo.uop.exceptionVec(storeGuestPageFault) := TraceRTLDontCareValue(gpf)
+  stageInfo.uop.exceptionVec(storeAccessFault) := TraceRTLDontCareValue(af)
   stageInfo.uop.perfDebugInfo.tlbRespTime := Mux(
     tlbHit,
     GTimer(),
@@ -562,6 +566,8 @@ class StoreUnitS2(param: ExeUnitParams)(
     // Exception info and memory type to to Store Queue
     val toSqAddrRe = Output(new StoreAddrIO)
 
+    val staS2HeadNukeQueryReq = ValidIO(new StoreNukeQueryReq)
+
     // unalign head sent tlb info to unalign tail
     val unalignHeadTlbHit = Output(Bool())
 
@@ -583,7 +589,7 @@ class StoreUnitS2(param: ExeUnitParams)(
   val isUnalignTail = StoreEntrance.isUnalignTail(entrance)
   val isVector = accessType.isVector()
   val isScalar = accessType.isScalar()
-  val isHwPrefetch = accessType.isPrefetch()
+  val isHwPrefetch = StoreEntrance.isHWPrefetch(entrance)
   val isCbo = accessType.isCbo
   val isCboNoZero = accessType.isCboNoZero
   val tlbException = in.tlbException.get
@@ -646,8 +652,8 @@ class StoreUnitS2(param: ExeUnitParams)(
 
   val stageInfo = Wire(chiselTypeOf(pipeOut.bits))
   connectSamePort(stageInfo, in)
-  stageInfo.uop.exceptionVec(storeAddrMisaligned) := am
-  stageInfo.uop.exceptionVec(storeAccessFault) := af
+  stageInfo.uop.exceptionVec(storeAddrMisaligned) := TraceRTLDontCareValue(am)
+  stageInfo.uop.exceptionVec(storeAccessFault) := TraceRTLDontCareValue(af)
   stageInfo.hasException.get := hasException
   stageInfo.nc.get := isNC
   stageInfo.mmio.get := isMMIO
@@ -663,6 +669,14 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.dcacheKill := killDCache
   io.dcachePC := uop.pc
   io.dcacheResp.ready := true.B
+
+  val s2HeadNukeValid = pipeIn.valid && !kill && tlbHit && isUnalignHead && !isHwPrefetch
+  io.staS2HeadNukeQueryReq.valid := s2HeadNukeValid
+  io.staS2HeadNukeQueryReq.bits.robIdx := robIdx
+  io.staS2HeadNukeQueryReq.bits.sqIdx := uop.sqIdx
+  io.staS2HeadNukeQueryReq.bits.paddr := in.paddr.get
+  io.staS2HeadNukeQueryReq.bits.mask := in.mask
+  io.staS2HeadNukeQueryReq.bits.matchType := StLdNukeMatchType.Normal
 
   io.toSqAddrRe.memBackTypeMM := memBackTypeMM
   io.toSqAddrRe.mmio := isMMIO
@@ -734,7 +748,7 @@ class StoreUnitS3(param: ExeUnitParams)(
   val isUnalignTail = StoreEntrance.isUnalignTail(entrance)
   val isVector = accessType.isVector()
   val isScalar = accessType.isScalar()
-  val isHwPrefetch = accessType.isPrefetch()
+  val isHwPrefetch = StoreEntrance.isHWPrefetch(entrance)
   val isCbo = accessType.isCbo
   val isMMIO = in.mmio.get
   val hasException = in.hasException.get
@@ -871,6 +885,7 @@ class StoreUnitIO(val param: ExeUnitParams)(implicit p: Parameters) extends XSBu
   val toUnalignQueue = DecoupledIO(new UnalignQueueIO)
   // Nuke check req to LoadUnit
   val staNukeQueryReq = ValidIO(new StoreNukeQueryReq)
+  val staS2HeadNukeQueryReq = ValidIO(new StoreNukeQueryReq)
   // Prefetch Train
   val prefetchTrainHintS1 = Output(Bool())
   val prefetchTrainHintS2 = Output(Bool())
@@ -924,6 +939,7 @@ class NewStoreUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSM
   io.dcache.s1_kill := s1.io.dcacheKill
   io.updateLFST := s1.io.updateLFST
   io.staNukeQueryReq := s1.io.staNukeQueryReq
+  io.staS2HeadNukeQueryReq := s2.io.staS2HeadNukeQueryReq
   io.toSqAddr := s1.io.toSqAddr
   io.debugInfo := s1.io.debugInfo
   io.prefetchTrainHintS1 := s1.io.prefetchTrainHint

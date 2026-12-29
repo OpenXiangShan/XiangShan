@@ -19,6 +19,7 @@ import xiangshan.backend.rename.RatReadPort
 import xiangshan.backend.vector.Decoder.Types.DecodeSelImm
 import xiangshan.backend.vector.LatDecoder
 import xiangshan.ExceptionNO._
+import xiangshan.tracertl.TraceRTLChoose
 
 class DecodeStage()(implicit p: Parameters) extends LazyModule {
   override def shouldBeInlined: Boolean = false
@@ -97,6 +98,25 @@ class DecodeStageImp(
   debug.in.exception := in.exception
   out.icountEvent <> debug.out.icountEvent
 
+  // Bind to the next accepted architectural instruction before uop selection
+  // and buffering, so all uops split from a memory instruction keep its hint.
+  val pendingNtl = RegInit(0.U.asTypeOf(Valid(NtlType())))
+  val ntlAfterSlot = Wire(Vec(DecodeWidth + 1, Valid(NtlType())))
+  ntlAfterSlot(0) := pendingNtl
+  for (i <- in.mop.indices) {
+    val ntlHint = decodeChannels.out.ntlHints(i)
+    val ctrl = decodeChannels.in.mops(i).bits.ctrl
+    ctrl.isNtlHint := ntlHint.valid
+    ctrl.ntl := ntlAfterSlot(i)
+    ntlAfterSlot(i + 1) := ntlAfterSlot(i)
+    when(in.mop(i).fire) {
+      ntlAfterSlot(i + 1) := ntlHint
+    }
+  }
+  pendingNtl := ntlAfterSlot(DecodeWidth)
+  when(in.redirect.valid) {
+    pendingNtl.valid := false.B
+  }
 
   for (i <- decodeChannels.in.mops.indices) {
     val inMopBits = in.mop(i).bits
@@ -131,6 +151,7 @@ class DecodeStageImp(
         ctrl.vtype            := inMopBits.vtype
         ctrl.oldVType         := inMopBits.specvtype
         ctrl.rawInst          := inMopBits.instr
+        ctrl.tracertlInfo.foreach(_ := inMopBits.tracertlInfo.get)
         ctrl.debug.foreach(_  := inMopBits.debug.get)
     }
   }
@@ -164,6 +185,7 @@ class DecodeStageImp(
         bits.ftqOffset := mopInfo.ftqOffset
         bits.isLastInFtqEntry := mopInfo.isLastInFtqEntry
         bits.instr := mopInfo.rawInst
+        bits.tracertlInfo.foreach(_ := mopInfo.tracertlInfo.get)
         bits.commitType := uopInfo.commitType
         bits.srcType :=
           Seq(uopInfo.src1Ren, uopInfo.src2Ren, uopInfo.src3Ren)
@@ -204,6 +226,8 @@ class DecodeStageImp(
         bits.vxsatWen := uopInfo.vxsatWen
         bits.dirtyVs := uopInfo.dirtyVs
         bits.isMove := uopInfo.isMove
+        bits.isNtlHint := mopInfo.isNtlHint
+        bits.ntl := mopInfo.ntl
         bits.uopIdx := uopInfo.uopIdx
         bits.uopSplitType := 0.U // Todo: remove
         bits.isVset := uopInfo.isVset
@@ -217,6 +241,11 @@ class DecodeStageImp(
           x.pc := mopInfo.debug.get.pc
           x.debug_seqNum.seqNum := mopInfo.debug.get.debug_seqNum.seqNum
           x.debug_seqNum.uopIdx := uopInfo.uopIdx
+        }
+        // TraceRTL raises every traced exception as an illegal instruction
+        bits.tracertlInfo.foreach { t =>
+          bits.exceptionVec := 0.U.asTypeOf(bits.exceptionVec)
+          bits.exceptionVec(illegalInstr) := t.hasException
         }
     }
   }

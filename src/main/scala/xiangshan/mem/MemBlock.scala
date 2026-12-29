@@ -18,7 +18,8 @@ package xiangshan.mem
 
 import chisel3._
 import chisel3.util._
-import xscache.coupledL2.{L2ToL1PfCtrl, PrefetchCtrlFromCore, PrefetchRecv}
+import device.reri.RERIErrorInfo
+import xscache.coupledL2.{L2PrefetchRecv, L2ToL1PfCtrl, PrefetchCtrlFromCore, PrefetchRecv}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts.{IntSinkNode, IntSinkPortSimple}
 import freechips.rocketchip.tile.HasFPUParameters
@@ -186,6 +187,7 @@ class ooo_to_mem(implicit p: Parameters) extends MemBlockBundle {
   val lsqio = new Bundle {
     val pendingPtr = Input(new RobPtr)
     val pendingPtrNext = Input(new RobPtr)
+    val headIsLoad = Input(Bool())
   }
 
   val isVlsException = Input(Bool())
@@ -204,6 +206,7 @@ class ooo_to_mem(implicit p: Parameters) extends MemBlockBundle {
 }
 
 class mem_to_ooo(implicit p: Parameters) extends MemBlockBundle {
+  val lrqCreditUpdate = Output(new Bundles.LrqCreditUpdate)
   val topToBackendBypass = new TopToBackendBundle
 
   // used by VLSU issue queue, the vector store would wait all store before it, and the vector load would wait all load
@@ -336,8 +339,12 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   )
 
   // NOTE: we currently only use one output port to L2 and L3 prefetch sender respectively
-  val l2_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
-    Some(BundleBridgeSource(() => new PrefetchRecv)) else None
+  // The L2 prefetch sideband is part of the general L1->L2 prefetch path: it
+  // exists whenever the L2 has a prefetch receiver (hardware prefetchers or an
+  // L1D that may source sbuffer hints), independently of the hint enable knob.
+  val l2_pf_sender_opt = if (coreParams.L2CacheParamsOpt.isDefined &&
+    (coreParams.prefetcher.nonEmpty || coreParams.dcacheParametersOpt.isDefined))
+    Some(BundleBridgeSource(() => new L2PrefetchRecv)) else None
   val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
   val frontendBridge = LazyModule(new FrontendBridge)
@@ -346,15 +353,12 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   val debug_int_sink = IntSinkNode(IntSinkPortSimple(1, 1))
   val plic_int_sink = IntSinkNode(IntSinkPortSimple(2, 1))
   val nmi_int_sink = IntSinkNode(IntSinkPortSimple(1, (new NonmaskableInterruptIO).elements.size))
-  val beu_local_int_sink = IntSinkNode(IntSinkPortSimple(1, 1))
+  val reri_nmi_int_sink = IntSinkNode(IntSinkPortSimple(1, 1))
 
   if (!coreParams.softPTW) {
     ptw_to_l2_buffer.node := ptw.node
   }
   uncache_xbar := TLBuffer() := uncache.clientNode
-  if (dcache.uncacheNode.isDefined) {
-    dcache.uncacheNode.get := TLBuffer.chainNode(2) := uncache_xbar
-  }
   uncache_port := TLBuffer.chainNode(2) := uncache_xbar
 
   lazy val module = new MemBlockInlinedImp(this)
@@ -382,13 +386,17 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val ifetchPrefetch = Vec(LduCnt, ValidIO(new SoftIPrefetchBundle))
 
     // misc
-    val dcacheError = Output(new L1BusErrorUnitInfo())
-    val uncacheError = Output(new L1BusErrorUnitInfo())
+    val dcacheError = Output(Valid(new RERIErrorInfo()))
+    val uncacheError = Output(Valid(new RERIErrorInfo()))
     val debug_ls = new DebugLSIO
     val l2_hint = Input(Vec(numMemChannelsFromDcache, Valid(new L2ToL1Hint())))
     val l2_fdbk_pf_ctrl = Input(new L2ToL1PfCtrl)
     val l2PfqBusy = Input(Bool())
     val l2_tlb_req = Flipped(new TlbRequestIO(nRespDups = 2))
+    val extExceptionInfo = Option.when(coreParams.HasExtExec)(Flipped(ValidIO(new MemExceptionInfo)))
+    val extTlb = Vec(l2tlbParams.ptwWidth - 2, Flipped(new TlbPtwIO))
+    val extSfence = Option.when(l2tlbParams.ptwWidth > 2)(Output(Bool()))
+    val extTlbCsr = Option.when(l2tlbParams.ptwWidth > 2)(Output(new TlbCsrBundle))
     val l2_pmp_resp = new PMPRespBundle
     val l2_flush_done = Input(Bool())
 
@@ -414,8 +422,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val outer_cpu_critical_error = Output(Bool())
     val outer_msi_ack = Output(Bool())
     val outer_teemsi_ack = Option.when(soc.IMSICParams.HasTEEIMSIC)(Output(Bool()))
-    val inner_beu_errors_icache = Input(new L1BusErrorUnitInfo)
-    val outer_beu_errors_icache = Output(new L1BusErrorUnitInfo)
+    val inner_reri_errors_icache = Input(Valid(new RERIErrorInfo))
+    val outer_reri_errors_icache = Output(Valid(new RERIErrorInfo))
     val inner_hc_perfEvents = Output(Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent))
     val outer_hc_perfEvents = Input(Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent))
     val outer_l2PfCtrl = Output(new PrefetchCtrlFromCore)
@@ -478,8 +486,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   dontTouch(io.outer_l2_flush_en)
   dontTouch(io.outer_power_down_en)
   dontTouch(io.outer_cpu_critical_error)
-  dontTouch(io.inner_beu_errors_icache)
-  dontTouch(io.outer_beu_errors_icache)
+  dontTouch(io.inner_reri_errors_icache)
+  dontTouch(io.outer_reri_errors_icache)
   dontTouch(io.inner_hc_perfEvents)
   dontTouch(io.outer_hc_perfEvents)
 
@@ -493,12 +501,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val csrCtrl = DelayN(io.ooo_to_mem.csrCtrl, 2)
   dcache.io.l2_pf_store_only := RegNext(io.ooo_to_mem.csrCtrl.pfCtrl.l2_pf_store_only, false.B)
-  val dcacheError = DelayNWithValid(dcache.io.error, 2)
-  io.dcacheError <> dcacheError.bits.toL1BusErrorUnitInfo(dcacheError.valid)
-  io.uncacheError.ecc_error <> DelayNWithValid(uncache.io.busError.ecc_error, 2)
+  io.dcacheError := DelayN(dcache.io.error, 2)
+  io.uncacheError := DelayN(uncache.io.reriError, 2)
   when(!csrCtrl.cacheErrorEnable){
-    io.dcacheError.ecc_error.valid := false.B
-    io.uncacheError.ecc_error.valid := false.B
+    io.dcacheError.valid := false.B
+    io.uncacheError.valid := false.B
   }
 
   val newLoadUnits = Seq.tabulate(LduCnt)(i => Module(new NewLoadUnit(ldaParams(i))))
@@ -578,6 +585,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
 
   val lsq     = Module(new LsqWrapper)
+  io.mem_to_ooo.lrqCreditUpdate := lsq.io.lrqCreditUpdate
   val sbuffer = Module(new Sbuffer)
 
   // Violation rollback: same-ROB redirects that flush themselves take priority.
@@ -705,7 +713,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
 
   val ptw_resp_next = RegEnable(ptwio.resp.bits, ptwio.resp.valid)
-  val ptw_resp_v = RegNext(ptwio.resp.valid && !(sfence.valid || tlbcsr.satp.changed || tlbcsr.vsatp.changed || tlbcsr.hgatp.changed || tlbcsr.priv.virtChanged), init = false.B)
+  val ptw_resp_v = RegNext(ptwio.resp.valid && !tlbcsr.isMmuFlush(sfence), init = false.B)
   ptwio.resp.ready := true.B
 
   val tlbreplay = WireInit(VecInit(Seq.fill(LdExuCnt)(false.B)))
@@ -746,8 +754,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   dtlb_st.foreach(_.ptw.resp.bits.getGpa := Cat(ptw_resp_next.getGpa.slice(TlbStartVec(dtlb_st_idx), TlbEndVec(dtlb_st_idx))).orR)
   dtlb_prefetch.foreach(_.ptw.resp.bits.getGpa := Cat(ptw_resp_next.getGpa.slice(TlbStartVec(dtlb_pf_idx), TlbEndVec(dtlb_pf_idx))).orR)
 
-  val dtlbRepeater  = PTWNewFilter(ldtlbParams.fenceDelay, ptwio, ptw.io.tlb(1), sfence, tlbcsr, l2tlbParams.dfilterSize)
+  val dtlbRepeater  = PTWFilter(ldtlbParams.fenceDelay, ptwio, ptw.io.tlb(1), sfence, tlbcsr, l2tlbParams.dfilterSize, isITLB = false)
   val itlbRepeater3 = PTWRepeaterNB(passReady = false, itlbParams.fenceDelay, io.fetch_to_mem.itlb, ptw.io.tlb(0), sfence, tlbcsr)
+  private val extFenceDelay = ldtlbParams.fenceDelay
+  val extTlbRepeaters = ptw.io.tlb.drop(2).zip(io.extTlb).map { case (ptwPort, extPort) =>
+    PTWRepeaterNB(passReady = false, extFenceDelay, extPort, ptwPort, sfence, tlbcsr)
+  }
+  io.extSfence.foreach(_ := DelayN(tlbcsr.isMmuFlush(sfence), extFenceDelay))
+  io.extTlbCsr.foreach(_ := DelayN(tlbcsr, extFenceDelay))
 
   lsq.io.debugTopDown.robHeadMissInDTlb := dtlbRepeater.io.rob_head_miss_in_tlb
 
@@ -808,16 +822,23 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     prefetcher.io.pmp_resp(i) := pmp_check(k).resp
   }
   l1_pf_req <> prefetcher.io.l1_pf_to_l1
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l2.addr_valid)
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l2.addr)
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l2.pf_source)
-  outer.l2_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l2.pf_en)
+  val l2ReadPrefetch = if (coreParams.prefetcher.nonEmpty) prefetcher.io.l1_pf_to_l2
+    else 0.U.asTypeOf(new L2PrefetchRecv)
+  outer.l2_pf_sender_opt.foreach { sender =>
+    val request = sbuffer.io.earlyHint.map { hint =>
+      val sideband = Module(new SbufferEarlyHintSideband)
+      sideband.io.hint <> hint
+      sideband.io.readPrefetch := l2ReadPrefetch
+      sideband.io.out
+    }.getOrElse(l2ReadPrefetch)
+    sender.out.head._1 := request
+  }
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l3.addr_valid)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l3.addr)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l3.pf_source)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l3.pf_en)
   XSPerfAccumulate("prefetch_fire_l1", l1_pf_req.fire)
-  XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
+  XSPerfAccumulate("prefetch_fire_l2", outer.l2_pf_sender_opt.isDefined.B && l2ReadPrefetch.addr_valid)
   XSPerfAccumulate("prefetch_fire_l3", outer.l3_pf_sender_opt.map(_.out.head._1.addr_valid).getOrElse(false.B))
 
   /** prefetcher site in L2 */
@@ -843,14 +864,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     else l1_pf_req.valid && !canAcceptPrefetch.take(i).reduce(_ || _)
   }
 
-  l1_pf_req.ready := dcache.io.prefetch_req.ready
+  l1_pf_req.ready := dcache.io.prefetch_req.ready && !lsq.io.specialMode
   newLoadUnits.zipWithIndex.foreach { case(u, i) => {
     u.io.prefetchReq.valid <> false.B
     u.io.prefetchReq.bits <> DontCare
   }}
 
   // move hw prefetch to mainpipe
-  dcache.io.prefetch_req.valid <> l1_pf_req.valid
+  dcache.io.prefetch_req.valid := l1_pf_req.valid && !lsq.io.specialMode
   dcache.io.prefetch_req.bits <> l1_pf_req.bits
 
   /** l1 pf fuzzer interface */
@@ -920,7 +941,12 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
     // Perf-only head/full qualifiers for MDP counters.
     newLoadUnits(i).io.perfRobHeadPtr := io.ooo_to_mem.lsqio.pendingPtr
-    newLoadUnits(i).io.robHeadPtr := io.ooo_to_mem.lsqio.pendingPtr
+    newLoadUnits(i).io.lqHeadPtr := lsq.io.lqDeqPtr
+    lsq.io.lrqAlloc(i) := newLoadUnits(i).io.lrqAlloc
+    newLoadUnits(i).io.lrqAllocIndex := lsq.io.lrqAllocIndex(i)
+    XSError(newLoadUnits(i).io.lrqAlloc.valid =/=
+      (issueLda(i).fire && !LSUOpType.isPrefetch(issueLda(i).bits.fuOpType)),
+      p"LRQ S0 transfer/allocation mismatch: load=$i\n")
     newLoadUnits(i).io.perfLqHeadPtr := lsq.io.lqDeqPtr
     newLoadUnits(i).io.perfLqFull := lsq.io.lqFull
     newLoadUnits(i).io.specialMode := lsq.io.specialMode
@@ -949,6 +975,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     newLoadUnits(i).io.pmp <> pmp_check(i).resp
     // st-ld violation query
     newLoadUnits(i).io.staNukeQueryReq <> storeUnits.map(_.io.staNukeQueryReq)
+    newLoadUnits(i).io.staS2HeadNukeQueryReq <> storeUnits.map(_.io.staS2HeadNukeQueryReq)
 
     // load replay
     newLoadUnits(i).io.replay <> lsq.io.replay(i)
@@ -977,7 +1004,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     newLoadUnits(i).io.csrTrigger.debugMode := debugMode
   }
 
-  lsq.io.fast_tlb_hint <> dtlbRepeater.io.fastHint
+  lsq.io.fast_tlb_hint <> dtlbRepeater.io.fastHint.get
 
   lsq.io.cmoOpReq <> dcache.io.cmoOpReq
   lsq.io.cmoOpResp <> dcache.io.cmoOpResp
@@ -1055,6 +1082,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.mem_to_ooo.lsqio.mmioBusy   := lsq.io.rob.mmioBusy
   lsq.io.rob.pendingPtr          := io.ooo_to_mem.lsqio.pendingPtr
   lsq.io.rob.pendingPtrNext      := io.ooo_to_mem.lsqio.pendingPtrNext
+  lsq.io.rob.headIsLoad          := io.ooo_to_mem.lsqio.headIsLoad
 
   //  lsq.io.rob            <> io.lsqio.rob
   lsq.io.enq            <> io.ooo_to_mem.enqLsq
@@ -1262,7 +1290,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val exceptionInfo = newLoadUnits.map(_.io.exceptionInfo) ++ storeUnits.map(_.io.exceptionInfo) ++
     Seq(lsq.io.stExceptionInfo) ++ Seq(lsq.io.ldExceptionInfo) ++
-    Seq(atomicsUnit.io.exceptionInfo)
+    Seq(atomicsUnit.io.exceptionInfo) ++ io.extExceptionInfo
 
   exceptionInfoGen.io.req.zip(exceptionInfo).map{case (sink, source) =>
     sink := source
@@ -1276,7 +1304,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     x.externalInterrupt.meip  := RegNext(outer.plic_int_sink.in.head._1(0))
     x.externalInterrupt.seip  := RegNext(outer.plic_int_sink.in.last._1(0))
     x.externalInterrupt.debug := RegNext(outer.debug_int_sink.in.head._1(0))
-    x.externalInterrupt.nmi.nmi_31 := RegNext(outer.nmi_int_sink.in.head._1(0) | outer.beu_local_int_sink.in.head._1(0))
+    x.externalInterrupt.nmi.nmi_31 := RegNext(outer.nmi_int_sink.in.head._1(0) | outer.reri_nmi_int_sink.in.head._1(0))
     x.externalInterrupt.nmi.nmi_43 := RegNext(outer.nmi_int_sink.in.head._1(1))
     x.msiInfo           := DelayNWithValid(io.fromTopToBackend.msiInfo, 1)
     x.teemsiInfo zip io.fromTopToBackend.teemsiInfo foreach { case (x_teemsiInfo, io_teemsiInfo) =>
@@ -1296,7 +1324,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.outer_teemsi_ack zip io.ooo_to_mem.backendToTopBypass.teemsiAck foreach { case (teemsi_ack, teemsiAck) =>
     teemsi_ack := teemsiAck
   }
-  io.outer_beu_errors_icache := RegNext(io.inner_beu_errors_icache)
+  io.outer_reri_errors_icache := RegNext(io.inner_reri_errors_icache)
   io.inner_hc_perfEvents <> RegNext(io.outer_hc_perfEvents)
   io.outer_l2PfCtrl := DelayN(io.ooo_to_mem.csrCtrl.pfCtrl.toL2PrefetchCtrl(), 2)
 

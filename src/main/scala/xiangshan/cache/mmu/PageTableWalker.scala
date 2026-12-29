@@ -125,7 +125,7 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val current_mode = current_satp.mode
   val mode = satp.mode
   val hgatp = io.csr.hgatp
-  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
+  val flush = io.csr.isMmuFlush(io.sfence)
   // changes in mpt flush all
   val s2xlate = enableS2xlate && !onlyS1xlate
   val level = RegInit(3.U(log2Up(Level + 1).W))
@@ -268,7 +268,7 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   ptw_resp.apply(resp_pf, resp_af, resp_level, resp_pte, vpn, satp.asid, hgatp.vmid, vpn(sectortlbwidth - 1, 0), not_super = false, not_merge = false, bitmap_checkfailed.asBool)
 
   val normal_resp = mem_addr_update && !need_last_s2xlate && (guestFault || (w_mem_resp && find_pte) || (s_pmp_check && accessFault) || onlyS2xlate || (if (HasMptCheck) (mpt_af) else false.B))
-  val stageHit_resp = hptw_resp_stage2
+  val stageHit_resp = hptw_resp_stage2 || (gvpn_gpf && mem_addr_update)
   io.resp.valid := !idle && Mux(stage1Hit, stageHit_resp, normal_resp)
   io.resp.bits.source := source
   io.resp.bits.resp := Mux(stage1Hit || (l3Hit || l2Hit) && guestFault && !pte_valid, stage1, ptw_resp)
@@ -326,7 +326,7 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   io.refill.req_info.source := source
   if (HasMptCheck) { io.refill.req_info.mptOnly.get := DontCare }
 
-  io.hptw.req.valid := !s_hptw_req || !s_last_hptw_req
+  io.hptw.req.valid := (!s_hptw_req || !s_last_hptw_req) && !gvpn_gpf
   io.hptw.req.bits.id := FsmReqID.U(bMemID.W)
   io.hptw.req.bits.gvpn := get_pn(gpaddr)
   io.hptw.req.bits.source := source
@@ -354,6 +354,7 @@ class PTW()(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
     need_last_s2xlate := false.B
     hptw_pageFault := false.B
     hptw_accessFault := false.B
+    pte_valid := false.B
     full_gvpn_reg := io.req.bits.stage1.genPPN()
   }
 
@@ -804,7 +805,7 @@ class LLPTW(implicit p: Parameters) extends XSModule with HasPtwConst with HasPe
   val mbmc = io.csr.mbmc
   val bitmap_enable = (if (HasBitmapCheck) true.B else false.B) && mbmc.BME === 1.U && mbmc.CMODE === 0.U
 
-  val flush = io.sfence.valid || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.hgatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
+  val flush = io.csr.isMmuFlush(io.sfence)
   val entries = RegInit(VecInit(Seq.fill(l2tlbParams.llptwsize)(0.U.asTypeOf(new LLPTWEntry()))))
   val state_idle :: state_hptw_req :: state_hptw_resp :: state_addr_check :: state_mem_req :: state_mem_waiting :: state_mem_out :: state_last_hptw_req :: state_last_hptw_resp :: state_cache :: state_bitmap_check :: state_bitmap_resp :: stage_mpt_req ::stage_mpt_resp :: Nil = Enum(14)
   val state = RegInit(VecInit(Seq.fill(l2tlbParams.llptwsize)(state_idle)))
@@ -1389,7 +1390,7 @@ class HPTW()(implicit p: Parameters) extends XSModule with HasPtwConst {
   val hgatp = io.csr.hgatp
   val mpbmte = io.csr.mPBMTE
   val sfence = io.sfence
-  val flush = sfence.valid || hgatp.changed || io.csr.satp.changed || io.csr.vsatp.changed || io.csr.priv.virtChanged || (if (HasMptCheck) io.csr.mmpt.changed else false.B)
+  val flush = io.csr.isMmuFlush(sfence)
   val mode = hgatp.mode
 
   val mptEn = if (HasMptCheck) (io.csr.mmpt.mode =/= 0.U) else false.B // mpt bare mode will generate the circuit but not using it

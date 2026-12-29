@@ -22,7 +22,7 @@ case class DiffRatStateParams()(implicit p: Parameters) {
   val vlEntries: Int = 1
   val robEntries: Int = coreParams.RobSize
   val renameWidth: Int = coreParams.RenameWidth
-  val commitWidth: Int = coreParams.CommitWidth
+  val commitWidth: Int = coreParams.RobCommitWidth
 
   require(Seq(intEntries, fpEntries, vecEntries, vlEntries).forall(_ > 0))
   require(coreParams.IntLogicRegs >= intEntries)

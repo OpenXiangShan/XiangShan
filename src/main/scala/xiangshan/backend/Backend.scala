@@ -48,6 +48,7 @@ import xiangshan.backend.trace.TraceCoreInterface
 import xiangshan.backend.vector.{Exu, VecIssueQueue, VecRegionImp, VecRegionModule}
 import xiangshan.backend.float.{FltExu, FltIssueQueue, FltRegionImp, FltRegionModule}
 import xiangshan.frontend.ftq.FtqPtr
+import xiangshan.mem.Bundles.LrqCreditUpdate
 import xiangshan.mem.{LqPtr, LsqEnqIO, SqPtr, StoreQueueDataWrite, ToLsqEnqCtrl}
 
 
@@ -224,6 +225,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   println(s"[Backend] ctrlBlock.io.fromWB.wbData.size = ${ctrlBlock.io.fromWB.wbData.size}, wbDataPathToCtrlBlock.size = ${wbDataPathToCtrlBlock.size}")
   assert(ctrlBlock.io.fromWB.wbData.size == wbDataPathToCtrlBlock.size, "ctrlBlock.io.fromWB.wbData.size == wbDataPathToCtrlBlock.size")
   ctrlBlock.io.fromWB.wbData.zip(wbDataPathToCtrlBlock.sortBy(_.bits.params.exuIdx)).map(x => x._1 := x._2)
+  // TraceRTL raises exceptions only from the trace (at decode)
+  if (env.TraceRTLMode) ctrlBlock.io.fromWB.wbData.foreach(wb => wb.bits.exceptionVec := 0.U.asTypeOf(wb.bits.exceptionVec))
   ctrlBlock.io.fromWB.delayedOldestExuRedirect := intRegion.io.wbDataPathToCtrlBlock.delayedOldestExuRedirect.get
   ctrlBlock.io.fromMem.stIn <> io.mem.stIn
   ctrlBlock.io.fromMem.violation <> io.mem.memoryViolation
@@ -271,7 +274,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   ctrlBlock.io.toDispatch.vlWriteBackInfo.vlFromIntIsVlmax := vlFromIntIsVlmax
   ctrlBlock.io.csrCtrl <> intRegion.io.csrio.get.customCtrl
   private val csr2rob = ctrlBlock.io.robio.csr.csr2rob
-  csr2rob.intrBitSet := csrio.interrupt
+  csr2rob.interruptState := csrio.interruptState
   csr2rob.trapTarget := csrio.trapTarget
   csr2rob.wfiEvent := csrio.wfiEvent
   csr2rob.criticalErrorState := csrio.criticalErrorState
@@ -289,6 +292,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   intRegion.io.hartId := io.fromTop.hartId
   intRegion.io.flush := ctrlBlock.io.toIssueBlock.flush
+  intRegion.io.lrqCreditUpdate.get := io.mem.lrqCreditUpdate
+  intRegion.io.robHeadPtr.get := io.mem.robLsqIO.pendingPtr
   intRegion.io.fromDispatch.flatten.zip(ctrlBlock.io.toIssueBlock.intUops).map { case (sink, source) => {
     sink.valid := source.valid
     connectSamePort(sink.bits, source.bits)
@@ -569,6 +574,8 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csrio.perf.retiredInstr := rob2csr.perfinfo.retiredInstr
   private val fenceio = intRegion.io.fenceio.get
   io.fenceio <> fenceio
+  io.extExec.zip(intRegion.io.extExec).foreach { case (out, in) => out <> in }
+  io.extRobCommit.zip(ctrlBlock.io.extRobCommit).foreach { case (out, in) => out := in }
 
   intRegion.io.frm := csrio.fpu.frm
   intRegion.io.vxrm := csrio.vpu.vxrm
@@ -808,6 +815,7 @@ class BackendMemIO(implicit p: Parameters, params: BackendParams) extends XSBund
 
   val wfi = new WfiReqBundle
 
+  val lrqCreditUpdate = Input(new LrqCreditUpdate)
   val intIssue: MixedVec[MixedVec[DecoupledIO[ExuInput]]] = intSchdParams.genExuInputBundle(DecoupledIO(_), _.hasMemFu)
   val wakeupToLRQ = Vec(params.StaCnt + params.StdCnt, ValidIO(new IssueQueueLRQWakeUpBundle))
   val wakeupToLRQCancel = Vec(params.StaCnt + params.StdCnt, new IssueQueueLRQWakeUpCancelBundle)
@@ -870,4 +878,8 @@ class BackendIO(implicit p: Parameters, params: BackendParams) extends XSBundle 
   val topDownInfo = new TopDownInfo
   val dft = Option.when(hasDFT)(Input(new SramBroadcastBundle))
   val dft_reset = Option.when(hasMbist)(Input(new DFTResetSignals()))
+  val extExec = Option.when(params.intSchdParams.exists(_.hasExtProxy))(new xiangshan.ext.ExtExecIO)
+  val extRobCommit = Option.when(p(xiangshan.ext.CoreExtPluginsKey).nonEmpty)(
+    Output(new xiangshan.ext.ExtRobCommitIO)
+  )
 }

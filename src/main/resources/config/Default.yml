@@ -8,8 +8,8 @@ PMAConfigs:
   - { baseAddr: 0x3A000000, a: 1 }
   - { baseAddr: 0x39002000, a: 1, w: true, r: true }
   - { baseAddr: 0x39000000, a: 1, w: true, r: true }
-  - { baseAddr: 0x38022000, a: 1, w: true, r: true }
   - { baseAddr: 0x38021000, a: 1, x: true, w: true, r: true }
+  # This TOR region includes RERI at 0x38010000..0x38010FFF.
   - { baseAddr: 0x38020000, a: 1, w: true, r: true }
   - { baseAddr: 0x20000000, a: 1, x: true, w: true, r: true }
   - { baseAddr: 0x10000000, a: 1, w: true, r: true }

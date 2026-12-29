@@ -28,14 +28,14 @@ $(STANDALONE_DEVICES_PATH): $(SCALA_FILE)
 	echo $@
 	echo $(notdir $(@D))
 	mkdir -p $(@D)
-	$(TIME_CMD) mill -i xiangshan.runMain device.standalone.Main \
+	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' device.standalone.Main \
 		-td $(@D) --num-cores $(NUM_CORES) $(RELEASE_ARGS) $(DEVICE_ARGS) \
 		--standalone-device $(GOALS) --device-base-addr $(DEVICE_BASE_ADDR) \
 		--device-addr-width $(DEVICE_ADDR_WIDTH) --device-data-width $(DEVICE_DATA_WIDTH)
 	@git log -n 1 >> .__head__
 	@git diff >> .__diff__
-	@sed -i 's/^/\/\// ' .__head__
-	@sed -i 's/^/\/\//' .__diff__
+	@sed -i 's/^/\/\/ | /' .__head__
+	@sed -i 's/^/\/\/ | /' .__diff__
 	@cat .__head__ .__diff__ $@ > .__out__
 	@mv .__out__ $@
 	@rm .__head__ .__diff__

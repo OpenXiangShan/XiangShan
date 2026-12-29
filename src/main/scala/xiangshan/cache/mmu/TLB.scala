@@ -33,6 +33,8 @@ import utils._
 import utility._
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.fu.util.HasCSRConst
+import xiangshan.tracertl.TraceFakeMMU
+import freechips.rocketchip.rocket.PMPConfig
 
 /** TLB module
   * Accepts a virtual address request and returns its translated physical address in the next cycle;
@@ -51,7 +53,6 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val resp = io.requestor.map(_.resp)
   val ptw = io.ptw
   val pmp = io.pmp
-  val refill_to_mem = io.refill_to_mem
 
   /** Sfence.vma & Svinval
     * Sfence.vma will 1. flush old entries 2. flush inflight 3. flush pipe
@@ -62,8 +63,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val sfence = DelayN(io.sfence, q.fenceDelay)
   val csr = DelayN(io.csr, q.fenceDelay)
 
-  val flush_mmu = sfence.valid || csr.satp.changed || csr.vsatp.changed || csr.hgatp.changed || csr.priv.virtChanged ||
-  (if (HasMptCheck) csr.mmpt.changed else false.B)
+  val flush_mmu = csr.isMmuFlush(sfence)
   val flush_pipe = io.flushPipe
   val redirect = io.redirect
   val req_in = req
@@ -156,7 +156,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     }
     info
   }
-  val pmpMode = (0 until Width).map(i => Mux(req_out(i).isPrefetch, mode_tmp, accessInfo(i).mode))
+  val pmpMode = (0 until Width).map(i => Mux(req_out(i).fromHwPrefetch, mode_tmp, accessInfo(i).mode))
   val isRobMatch = (0 until Width).map(i => req_out(i).debug.robIdx === io.robPendingPtr)
   val canGetGpa = (0 until Width).map(i => isRobMatch(i) || TlbCmd.isExec(req_out(i).cmd) || req_out(i).frm_mabuf)
 
@@ -164,14 +164,18 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     resp(i).bits.fullva := RegEnable(preCheck(i).effectiveVa, req(i).valid)
   }
 
-  val refill = ptw.resp.fire && !(ptw.resp.bits.getGpa) && !need_gpa && !maybe_need_gpa_not_allow_refill && !flush_mmu || (if (HasMptCheck) (ptw.resp.fire && BareMode.get) else false.B)
+  val refill = ptw.resp.fire &&
+    (!(ptw.resp.bits.getGpa) && !need_gpa && !maybe_need_gpa_not_allow_refill ||
+      (if (HasMptCheck) BareMode.get else false.B)) &&
+    !flush_mmu
   // mpt only mode also returns and save to l1tlb
   // prevent ptw refill when: 1) it's a getGpa request; 2) l1tlb is in need_gpa state; 3) mmu is being flushed.
 
-  refill_to_mem := DontCare
   val entries = Module(new TlbStorageWrapper(Width, q, nRespDups))
   entries.io.base_connect(sfence, csr, csr.satp)
   if (q.outReplace) { io.replace <> entries.io.replace }
+  val pfClear = if (q.fetchi) Cat(flush_pipe).orR else Mux(need_gpa, need_gpa_robidx.needFlush(redirect), redirect.valid && !need_gpa_wire)
+  entries.io.pfClear := pfClear
   entries.io.w_apply(refill, ptw.resp.bits)
   for (i <- 0 until Width) {
     entries.io.r.req(i).valid := io.requestor(i).req.valid
@@ -209,6 +213,33 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   (0 until Width).foreach(handle_nonblock)
   io.ptw.resp.ready := true.B
 
+  // TraceRTL translates with the trace's address map and never raises translation faults.
+  if (env.TraceRTLMode) {
+    (0 until Width).foreach { idx =>
+      val fakeMMU = Module(new TraceFakeMMU)
+      fakeMMU.io.valid := req(idx).valid
+      fakeMMU.io.vaddr := req(idx).bits.vaddr
+
+      val fakePaddr = fakeMMU.io.paddr
+
+      // Only replace translated addresses. Bare (e.g. M-mode) accesses keep the
+      // native vaddr-as-paddr so the trace's vpn-keyed map cannot alias them
+      // (and their PMA check) onto a user page with the same vpn.
+      when (accessInfo(idx).translateEnable) {
+        resp(idx).bits.paddr.foreach(_ := fakePaddr(PAddrBits - 1, 0))
+        resp(idx).bits.gpaddr.foreach(_ := fakePaddr)
+      }
+
+      resp(idx).bits.excp.foreach { excp =>
+        excp.pf := 0.U.asTypeOf(excp.pf)
+        excp.af := 0.U.asTypeOf(excp.af)
+        excp.gpf := 0.U.asTypeOf(excp.gpf)
+        excp.vaNeedExt := false.B
+        excp.isHyper := false.B
+      }
+    }
+  }
+
   /************************  main body above | method/log/perf below ****************************/
   def TLBRead(i: Int) = {
     val storage = entries.io.r.resp(i).bits
@@ -219,13 +250,13 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     val isOnlys2xlate = accessInfo(i).s2xlate === onlyStage2
     val need_gpa_req_match = need_gpa_vpn === get_pn(req_out(i).vaddr) && need_gpa_s2xlate === accessInfo(i).s2xlate
     val isitlb = TlbCmd.isExec(req_out(i).cmd)
-    val isPrefetch = req_out(i).isPrefetch
+    val fromHwPrefetch = req_out(i).fromHwPrefetch
     val currentRedirect = req_out(i).debug.robIdx.needFlush(redirect)
     val lastCycleRedirect = req_out(i).debug.robIdx.needFlush(RegNext(redirect))
 
     when (
       (!isitlb && need_gpa_robidx_valid && need_gpa_robidx.needFlush(redirect)) ||
-      (isitlb && flush_pipe(i)) || need_clear_need_gpa || need_gpa_count_full
+      (isitlb && flush_pipe(i)) || need_clear_need_gpa || need_gpa_count_full || entries.io.multiHit
     ) {
       need_gpa := false.B
       need_gpa_state_clear_vec(i) := true.B
@@ -235,7 +266,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     }.elsewhen (
       req_out_v(i) && !bypass.hit && !(resp_gpa_refill && need_gpa_req_match) &&
         !isOnlys2xlate && hasGpf(i) && need_gpa === false.B &&
-        !io.requestor(i).req_kill && !isPrefetch && !currentRedirect && !lastCycleRedirect
+        !io.requestor(i).req_kill && !fromHwPrefetch && !currentRedirect && !lastCycleRedirect
     ) {
       when(canGetGpa(i)) {
         maybe_need_gpa_not_allow_refill := true.B
@@ -272,7 +303,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     result.hit := storage.hit || bypass.hit
     result.miss := (!result.hit && enable) || hasGpf(i) && !bypass.hit &&
       !(resp_gpa_refill && need_gpa_req_match) && !isOnlys2xlate &&
-      !isPrefetch && !lastCycleRedirect ||
+      !fromHwPrefetch && !lastCycleRedirect ||
       (if (HasMptCheck) mptOnlyEnable.get && !result.hit else false.B) // for mpt only either hit or miss
     result.hit.suggestName(s"hit_read_${i}")
     result.miss.suggestName(s"miss_read_${i}")
@@ -318,7 +349,6 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     resp(i).bits.gpaddr := result.gpaddr
     resp(i).bits.miss := result.miss
     resp(i).bits.ptwBack := ptw.resp.fire
-    resp(i).bits.memidx := RegEnable(req_in(i).bits.memidx, req_in(i).valid)
     resp(i).bits.fastMiss := !result.hit && enable
 
     XSDebug(req_out_v(i), p"(${i.U}) hit:${result.hit} miss:${result.miss} ppn:${Hexadecimal(ppn(0))} perm:${result.perm(0)}\n")
@@ -414,7 +444,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     io.ptw.req(idx).bits.vpn := get_pn(req_out(idx).vaddr)
     io.ptw.req(idx).bits.s2xlate := req_s2xlate
     io.ptw.req(idx).bits.getGpa := ptw_getGpa
-    io.ptw.req(idx).bits.memidx := req_out(idx).memidx
+    io.ptw.req(idx).bits.fromHwPrefetch := req_out(idx).fromHwPrefetch
   }
 
   // Bypass the PTW response when the corresponding TLB entry is still being refilled
@@ -657,6 +687,7 @@ class TlbRequestPrepare(q: TLBParameters)(implicit p: Parameters) extends TlbMod
     (Sv39vsEnable || Sv48vsEnable || Sv39x4Enable || Sv48x4Enable) && (premode < ModeM)
   io.resp.query.vpn := get_pn(req.vaddr)
   io.resp.query.s2xlate := getS2xlate(virt_in || req.hyperinst, csr.vsatp.mode, csr.hgatp.mode)
+  io.resp.query.fromHwPrefetch := req.fromHwPrefetch
   io.resp.preFault := 0.U.asTypeOf(new TlbPreFault)
   val pmm = WireInit(0.U(2.W))
 

@@ -88,13 +88,13 @@ class ExceptionGen(params: BackendParams)(implicit p: Parameters) extends XSModu
   val enq_s0_valid = VecInit(enqAllExcept.map(e => e.valid && e.bits.has_excp && !lastCycleFlush))
   val enq_s0_bits = WireInit(VecInit(enqAllExcept.map(_.bits)))
 
-  // s0: compare wb in 6 groups
-  val csr_wb = wbAllExcept.zip(wbExuParams).filter(_._2.fuConfigs.filter(t => t.isCsr).nonEmpty).map(_._1)
+  // s0: group integer exception sources by EXU so a shared CSR/ExtProxy port appears only once.
+  val int_wb = wbAllExcept.zip(wbExuParams).collect { case (wb, exu) if exu.hasCSR || exu.hasExtProxy => wb }
   val load_wb = wbAllExcept.zip(wbExuParams).filter(_._2.fuConfigs.filter(_.fuType == FuType.ldu).nonEmpty).map(_._1)
   val store_wb = wbAllExcept.zip(wbExuParams).filter(_._2.fuConfigs.filter(t => t.isSta || t.fuType == FuType.mou).nonEmpty).map(_._1)
   val varith_wb = wbAllExcept.zip(wbExuParams).filter(_._2.fuConfigs.filter(_.isVecArith).nonEmpty).map(_._1)
 
-  val writebacks = Seq(csr_wb, load_wb, store_wb, varith_wb).filter(_.nonEmpty)
+  val writebacks = Seq(int_wb, load_wb, store_wb, varith_wb).filter(_.nonEmpty)
   val in_wb_valids = writebacks.map(_.map(w => w.valid && w.bits.has_excp && !lastCycleFlush))
   val wb_valid = in_wb_valids.zip(writebacks).map { case (valid, wb) =>
     valid.zip(wb.map(_.bits)).map { case (v, bits) => v && !(bits.robIdx.needFlush(in.redirect) || in.flush) }.reduce(_ || _)

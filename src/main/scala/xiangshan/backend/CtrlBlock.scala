@@ -38,6 +38,7 @@ import xiangshan.backend.rob.{Rob, RobPtr}
 import xiangshan.backend.rob.Rob.{RobCSRIO, RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO}
 import xiangshan.frontend.ftq.{FtqPtr, FtqRead, HasFtqParameters}
 import xiangshan.frontend.GuardedPc
+import xiangshan.tracertl.TraceRTLDontCareValue
 import xiangshan.mem.{LqPtr, LsqEnqCtrl, LsqEnqIO, SqPtr, ToLsqEnqCtrl}
 import xiangshan.backend.trace._
 import xiangshan.frontend.bpu.BranchAttribute
@@ -413,9 +414,9 @@ class CtrlBlockImp(
   val s4_trapTargetIGPF = s4_csrIsTrap && s4_trapTargetFromCsr.raiseIGPF
   when (s5_flushFromRobValid) {
     io.frontend.toFtq.redirect.bits.target := RegEnable(flushTarget, s4_flushFromRobValidAhead)
-    io.frontend.toFtq.redirect.bits.backendIAF := RegEnable(s4_trapTargetIAF, s4_flushFromRobValidAhead)
-    io.frontend.toFtq.redirect.bits.backendIPF := RegEnable(s4_trapTargetIPF, s4_flushFromRobValidAhead)
-    io.frontend.toFtq.redirect.bits.backendIGPF := RegEnable(s4_trapTargetIGPF, s4_flushFromRobValidAhead)
+    io.frontend.toFtq.redirect.bits.backendIAF := TraceRTLDontCareValue(RegEnable(s4_trapTargetIAF, s4_flushFromRobValidAhead))
+    io.frontend.toFtq.redirect.bits.backendIPF := TraceRTLDontCareValue(RegEnable(s4_trapTargetIPF, s4_flushFromRobValidAhead))
+    io.frontend.toFtq.redirect.bits.backendIGPF := TraceRTLDontCareValue(RegEnable(s4_trapTargetIGPF, s4_flushFromRobValidAhead))
   }
 
   for (i <- 0 until DecodeWidth) {
@@ -668,7 +669,7 @@ class CtrlBlockImp(
     decodePipeRename(i).ready := rename.io.in(i).ready
     rename.io.in(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i)
     rename.io.in(i).bits := decodePipeRename(i).bits
-    dispatch.io.renameIn(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i) && !decodePipeRename(i).bits.isMove
+    dispatch.io.renameIn(i).valid := decodePipeRename(i).valid && !fusionDecoder.io.clear(i) && !decodePipeRename(i).bits.isMove && !decodePipeRename(i).bits.isNtlHint
     dispatch.io.renameIn(i).bits := decodePipeRename(i).bits
     rename.io.validVec(i) := decodePipeRename(i).valid
     rename.io.isFusionVec(i) := false.B
@@ -915,6 +916,12 @@ class CtrlBlockImp(
 
   val criticalErrors = rob.getCriticalErrors
   generateCriticalErrors()
+  io.extRobCommit.foreach { c =>
+    c.isCommit    := rob.out.commits.isCommit
+    c.commitValid := rob.out.commits.commitValid
+    c.robIdx      := rob.out.commits.robIdx
+    c.debug_pc.foreach(_ := rob.out.diffCommitPc.get)
+  }
 }
 
 class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBundle {
@@ -1052,6 +1059,9 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   }
   val debugRolling = new RobDebugRollingIO
   val debugEnqLsq = Input(new LsqEnqIO)
+  val extRobCommit = Option.when(p(xiangshan.ext.CoreExtPluginsKey).nonEmpty)(
+    Output(new xiangshan.ext.ExtRobCommitIO)
+  )
 }
 
 class NamedIndexes(namedCnt: Seq[(String, Int)]) {

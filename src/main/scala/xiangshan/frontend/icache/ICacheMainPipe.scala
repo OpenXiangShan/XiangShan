@@ -17,6 +17,9 @@ package xiangshan.frontend.icache
 
 import chisel3._
 import chisel3.util._
+import device.reri.ErrorSource
+import device.reri.RERIErrorInfo
+import device.reri.SeverityLevel
 import difftest.DiffRefillEvent
 import difftest.DifftestModule
 import org.chipsalliance.cde.config.Parameters
@@ -25,7 +28,6 @@ import utility.DataHoldBypass
 import utility.ValidHold
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
-import xiangshan.L1CacheErrorInfo
 import xiangshan.TopDownCounters
 import xiangshan.cache.mmu.Pbmt
 import xiangshan.cache.mmu.TlbCmd
@@ -67,8 +69,8 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     val pmp: PmpCheckBundle = new PmpCheckBundle
     // Ifu
     val toIfu: MainPipeToIfuIO = new MainPipeToIfuIO
-    // backend/Beu
-    val error: Valid[L1CacheErrorInfo] = Output(ValidIO(new L1CacheErrorInfo))
+    // RERI error reporting
+    val error: Valid[RERIErrorInfo] = Output(Valid(new RERIErrorInfo))
 
     val topdownOverride: Valid[TopdownOverrideBundle] = Flipped(Valid(new TopdownOverrideBundle))
 
@@ -477,19 +479,22 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
   // NOTE: s2 is used only for parity check, this s2_valid is used for assertion etc.,
   //       the actual s2_valid is controlled in Ifu, so we don't need an accurate s2_fire here.
   //       also, s1_fire does not need to consider s2_ready, the actual s2_ready is io.toIfu.req.ready.
-  private val s2_valid          = ValidHold(s1_fire, false.B, s2_flush)
-  private val s2_wayLookupEntry = RegEnable(s1_wayLookupEntry, s1_fire)
-  private val s2_pTag           = RegEnable(s1_pTag, s1_fire)
-  private val s2_reqValid       = RegEnable(VecInit(s1_req.map(_.valid)), s1_fire)
-  private val s2_wayMask        = RegEnable(s1_wayMask, s1_fire)
-  private val s2_vAddr          = RegEnable(VecInit(s1_req.map(_.vAddr)), s1_fire)
-  private val s2_sramDatas      = RegEnable(s1_sramDatas, s1_fire)
-  private val s2_sramCodes      = RegEnable(s1_sramCodes, s1_fire)
-  private val s2_offset         = RegEnable(s1_offset, s1_fire)
-  private val s2_blkEndOffset   = RegEnable(s1_blkEndOffset, s1_fire)
-  private val s2_bankSramValid  = RegEnable(s1_bankSramValid, s1_fire)
-  private val s2_sramHits       = RegEnable(s1_sramHits, s1_fire)
-  private val s2_isCrossLine    = RegEnable(s1_isCrossLine, s1_fire)
+  private val s2_valid = ValidHold(s1_sramRespValid, false.B, s2_flush)
+  // For the similar reason, s2_fire is not a standard valid && ready, just "fire" to toIfu.corrupt and BEU
+  private val s2_fire = RegNext(s1_fire)
+
+  private val s2_wayLookupEntry = RegEnable(s1_wayLookupEntry, s1_sramRespValid)
+  private val s2_pTag           = RegEnable(s1_pTag, s1_sramRespValid)
+  private val s2_reqValid       = RegEnable(VecInit(s1_req.map(_.valid)), s1_sramRespValid)
+  private val s2_wayMask        = RegEnable(s1_wayMask, s1_sramRespValid)
+  private val s2_vAddr          = RegEnable(VecInit(s1_req.map(_.vAddr)), s1_sramRespValid)
+  private val s2_sramDatas      = RegEnable(s1_sramDatas, s1_sramRespValid)
+  private val s2_sramCodes      = RegEnable(s1_sramCodes, s1_sramRespValid)
+  private val s2_offset         = RegEnable(s1_offset, s1_sramRespValid)
+  private val s2_blkEndOffset   = RegEnable(s1_blkEndOffset, s1_sramRespValid)
+  private val s2_bankSramValid  = RegEnable(s1_bankSramValid, s1_sramRespValid)
+  private val s2_sramHits       = RegEnable(s1_sramHits, s1_sramRespValid)
+  private val s2_isCrossLine    = RegEnable(s1_isCrossLine, s1_sramRespValid)
 
   // make corrupt-related info as a bundle for easier selection
   private class CorruptedInfo extends Bundle {
@@ -532,8 +537,12 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     }
 
     VecInit((0 until PortNumber).map { portIdx =>
-      // send result to Ifu, Ifu only use this 1 cycle after toIfu.req.fire, no need for a valid control
-      io.toIfu.corrupt(reqIdx)(portIdx) := metaCorrupt(portIdx) || dataCorrupt(portIdx)
+      // Send result to Ifu
+      // NOTE: s2_valid is set to true in RegNext(s1_sramRespValid), but at this point, s1 may be blocked due to
+      // an IFU pipeline stall. In this case, we should not update toIfu.corrupt until s1_fire.
+      // So here we use a DataHoldBypass like a real s2-stage (aligned with Ifu s1), which is updated in
+      // the same cycle as s2_fire (RegNext(s1_fire)) and holds until the next update.
+      io.toIfu.corrupt(reqIdx)(portIdx) := DataHoldBypass(metaCorrupt(portIdx) || dataCorrupt(portIdx), s2_fire)
 
       val info = Wire(Valid(new CorruptedInfo))
       info.valid        := metaCorrupt(portIdx) || dataCorrupt(portIdx)
@@ -552,7 +561,7 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
   })
   (toMetaFlush zip s2_firstCorruptReqInfo).foreach { case (flush, info) =>
     if (EnableCorruptRefetch) {
-      flush.valid        := info.valid && RegNext(s1_fire)
+      flush.valid        := info.valid && s2_fire
       flush.bits.vSetIdx := info.bits.vSetIdx
       // if is meta corrupt, clear all way (since waymask may be unreliable)
       // if is data corrupt, only clear the way that has error
@@ -568,17 +577,13 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     println("Warn: ICache corrupt re-fetch is being rewritten, not working now")
   }
 
-  // BEU supports only 1 error report per cycle, so here we just select the first port in the first req
+  // RERI accepts one ICache event per cycle, so select the first corrupt port.
   private val s2_firstCorruptPortInfo = PriorityMux(s2_firstCorruptReqInfo.map(info => info.valid -> info))
-  io.error.valid              := s2_firstCorruptPortInfo.valid && RegNext(s1_fire)
-  io.error.bits.report_to_beu := s2_firstCorruptPortInfo.valid && RegNext(s1_fire)
-  io.error.bits.paddr         := getPAddrFromPTag(s2_firstCorruptPortInfo.bits.vAddr, s2_pTag).toUInt
-  io.error.bits.source        := DontCare
-  io.error.bits.source.tag    := s2_firstCorruptPortInfo.bits.isMeta
-  io.error.bits.source.data   := s2_firstCorruptPortInfo.bits.isData
-  io.error.bits.source.l2     := false.B
-  io.error.bits.opType        := DontCare
-  io.error.bits.opType.fetch  := true.B
+  io.error.valid           := s2_firstCorruptPortInfo.valid && s2_fire
+  io.error.bits.severity   := Mux(io.error.valid, SeverityLevel.UEC, SeverityLevel.NONE)
+  io.error.bits.errorPaddr := getPAddrFromPTag(s2_firstCorruptPortInfo.bits.vAddr, s2_pTag).toUInt
+  io.error.bits.errorSource :=
+    Mux(s2_firstCorruptPortInfo.bits.isMeta, ErrorSource.addressError, ErrorSource.dataError)
 
   s2_flush := io.flush
 

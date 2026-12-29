@@ -34,6 +34,7 @@ import xiangshan.mem.Bundles._
 import xiangshan.cache.mmu.Pbmt
 import xiangshan.cache.{AtomicWordIO, HasDCacheParameters, MemoryOpConstants, TLError}
 import xiangshan.cache.mmu.{TlbCmd, TlbRequestIO}
+import xiangshan.tracertl.TraceRTLChoose
 import difftest._
 
 class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSModule
@@ -149,7 +150,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   when (state === s_invalid) {
     when (io.in.fire) {
       uop := io.in.bits.toDynInst()
-      rs1 := io.in.bits.src(0)
+      rs1 := TraceRTLChoose(io.in.bits.src(0), SignExt(io.in.bits.toDynInst().tracertlInfo.get.memoryAddrVA, XLEN))
       state := s_tlb_and_flush_sbuffer_req
       have_sent_first_tlb_req := false.B
     }
@@ -359,6 +360,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   val dcache_resp_data  = Reg(UInt())
   val dcache_resp_id    = Reg(UInt())
   val dcache_resp_tl_error = Reg(new TLError())
+  val dcache_resp_error = Reg(Bool())
 
   when (state === s_cache_resp) {
     // when not miss
@@ -379,6 +381,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
         dcache_resp_data := io.dcache.resp.bits.data
         dcache_resp_id := io.dcache.resp.bits.id
         dcache_resp_tl_error := io.dcache.resp.bits.tl_error
+        dcache_resp_error := io.dcache.resp.bits.error
         state := s_cache_resp_latch
       }
     }
@@ -400,11 +403,14 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
       ))
     )
 
-    val canTriggerCacheError = dcache_resp_tl_error.asUInt.orR && io.csrCtrl.cacheErrorEnable
+    val canTriggerCacheError =
+      (dcache_resp_error || dcache_resp_tl_error.asUInt.orR) && io.csrCtrl.cacheErrorEnable
 
     exceptionVec(loadAccessFault)  := canTriggerCacheError && isLr && dcache_resp_tl_error.tl_denied
     exceptionVec(storeAccessFault) := canTriggerCacheError && !isLr && dcache_resp_tl_error.tl_denied
-    exceptionVec(hardwareError)    := canTriggerCacheError && dcache_resp_tl_error.tl_corrupt && !dcache_resp_tl_error.tl_denied
+    exceptionVec(hardwareError) :=
+      canTriggerCacheError && (dcache_resp_error || dcache_resp_tl_error.tl_corrupt) &&
+        !dcache_resp_tl_error.tl_denied
 
     resp_data := resp_data_wire
     state := s_finish
@@ -496,6 +502,7 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.dtlb.req.bits.checkfullva := true.B
   io.dtlb.resp.ready      := true.B
   io.dtlb.req.bits.cmd    := Mux(isLr, TlbCmd.atom_read, TlbCmd.atom_write)
+  io.dtlb.req.bits.fromHwPrefetch := false.B
   io.dtlb.req.bits.debug.pc := uop.pc
   io.dtlb.req.bits.debug.robIdx := uop.robIdx
   io.dtlb.req.bits.debug.isFirstIssue := false.B
@@ -574,7 +581,9 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   ))
 
   pipe_req.miss := false.B
+  pipe_req.replace := false.B
   pipe_req.probe := false.B
+  pipe_req.local_evict := false.B
   pipe_req.probe_need_data := false.B
   pipe_req.source := AMO_SOURCE.U
   pipe_req.addr   := get_block_addr(paddr)

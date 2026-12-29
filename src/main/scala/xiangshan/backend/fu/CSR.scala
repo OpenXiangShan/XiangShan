@@ -32,6 +32,7 @@ import xiangshan.backend.Bundles.{ExceptionInfo, TrapInstInfo}
 import xiangshan.backend.fu.NewCSR.{IcountEvent, IcountResponse}
 import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
 import xiangshan.backend.fu.NewCSR.CSRNamedConstant.ContextStatus
+import xiangshan.backend.fu.NewCSR.CSRBundles.InterruptState
 import xiangshan.backend.rob.RobPtr
 import utils.MathUtils.{BigIntGenMask, BigIntNot}
 import xiangshan.backend.trace._
@@ -88,7 +89,7 @@ class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
   val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
   // to ROB
   val trapTarget = Output(new TargetPCBundle)
-  val interrupt = Output(Bool())
+  val interruptState = Output(new InterruptState)
   val wfiEvent = Output(Bool())
   //trace
   val traceCSR = Output(new TraceCSR)

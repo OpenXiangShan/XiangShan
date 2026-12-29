@@ -21,7 +21,7 @@ import chisel3._
 import chisel3.util._
 import freechips.rocketchip.tilelink.ClientMetadata
 import utility.{XSDebug, XSPerfAccumulate, HasPerfEvents}
-import xiangshan.L1CacheErrorInfo
+import device.reri.RERIErrorInfo
 
 class DcacheStoreRequestIO(implicit p: Parameters) extends DCacheBundle {
   val cmd = UInt(M_SZ.W)
@@ -81,11 +81,11 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
     val replace_way = new ReplacementWayReqIO
 
     // ecc error
-    val error = Output(ValidIO(new L1CacheErrorInfo))
+    val error = Output(Valid(new RERIErrorInfo))
   })
 
   // TODO: error
-  io.error := 0.U.asTypeOf(ValidIO(new L1CacheErrorInfo))
+  io.error := 0.U.asTypeOf(io.error)
 
 /** S0:
   *   send tag and meta read req
@@ -179,6 +179,7 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
   // only send out a prefetch write to Dcache
   io.miss_req.bits.source := DCACHE_PREFETCH_SOURCE.U
   io.miss_req.bits.pf_source := L1_HW_PREFETCH_STORE
+  io.miss_req.bits.isNtl := false.B
   io.miss_req.bits.cmd := MemoryOpConstants.M_PFW
   io.miss_req.bits.addr := get_block_addr(s2_paddr)
   io.miss_req.bits.vaddr := s2_req.vaddr
