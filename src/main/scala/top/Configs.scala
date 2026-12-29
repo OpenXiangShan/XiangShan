@@ -420,12 +420,20 @@ case class LLCConfig(llc: String) extends Config((site, here, up) => {
     }
 })
 
-case class ZhuJiangConfig(size: String, ways: Int = 16) extends Config((site, here, up) => {
+case class ZhuJiangConfig(
+  size: String,
+  ways: Int = 16,
+  enableCapacity: Boolean = true,
+  enableBandwidth: Boolean = true
+) extends Config((site, here, up) => {
   case SoCParamsKey =>
     val soc = up(SoCParamsKey)
     soc.copy(ZhuJiangParams = soc.ZhuJiangParams.copy(
       cacheSizeInB = CacheSizeParser.toBytes(size),
-      cacheWays = ways
+      cacheWays = ways,
+      M = if (enableCapacity || enableBandwidth) 11 else if (soc.ZhuJiangParams.enableCBQRI) 0 else soc.ZhuJiangParams.M,
+      enableCapacity = enableCapacity,
+      enableBandwidth = enableBandwidth
     ))
 })
 
