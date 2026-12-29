@@ -391,11 +391,15 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   }, MLP_L2_SIZE))
   val l3_pf_req_arb = Module(new TwoLevelRRArbiter(new L3PrefetchReq, MLP_L3_SIZE))
 
-  val l1_opt_replace_vec = VecInit(l1_array.zip(l1_valids).map{case (e, v) => e.may_be_replace(v)})
+  // A pending allocation already owns its victim. Do not merge into or reuse that slot.
+  val l1_allocating = Wire(Vec(MLP_L1_SIZE, Bool()))
+  val l1_opt_replace_vec = VecInit((0 until MLP_L1_SIZE).map { i =>
+    !l1_allocating(i) && l1_array(i).may_be_replace(l1_valids(i))
+  })
   val l2_opt_replace_vec = VecInit(l2_array.zip(l2_valids).map{case (e, v) => e.may_be_replace(v)})
   val l3_opt_replace_vec = VecInit(l3_array.zip(l3_valids).map{case (e, v) => e.may_be_replace(v)})
   // if we have something to replace, then choose it, otherwise follow the plru manner
-  val l1_real_replace_vec = Mux(Cat(l1_opt_replace_vec).orR, l1_opt_replace_vec, VecInit(Seq.fill(MLP_L1_SIZE)(true.B)))
+  val l1_real_replace_vec = Mux(l1_opt_replace_vec.asUInt.orR, l1_opt_replace_vec, VecInit(l1_allocating.map(!_)))
   val l2_real_replace_vec = Mux(Cat(l2_opt_replace_vec).orR, l2_opt_replace_vec, VecInit(Seq.fill(MLP_L2_SIZE)(true.B)))
   val l3_real_replace_vec = Mux(Cat(l3_opt_replace_vec).orR, l3_opt_replace_vec, VecInit(Seq.fill(MLP_L3_SIZE)(true.B)))
 
@@ -405,7 +409,10 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s0_l1_valid = io.l1_prefetch_req.valid && s0_l1_can_accept
   val s0_l1_region = io.l1_prefetch_req.bits.region
   val s0_l1_region_hash = region_hash_tag(s0_l1_region)
-  val s0_l1_match_vec = l1_array.zip(l1_valids).map{ case (e, v) => e.tag_match(v, s0_l1_valid, s0_l1_region_hash)}
+  val s0_l1_match_vec = (0 until MLP_L1_SIZE).map { i =>
+    val matchable = l1_valids(i) && !l1_allocating(i)
+    l1_array(i).tag_match(matchable, s0_l1_valid, s0_l1_region_hash)
+  }
   val s0_l1_hit = VecInit(s0_l1_match_vec).asUInt.orR
   val s0_l1_index = Wire(UInt(log2Up(MLP_L1_SIZE).W))
   val s0_l1_prefetch_req = (new MLPReqFilterBundle).fromStreamPrefetchReqBundle(io.l1_prefetch_req.bits)
@@ -432,6 +439,8 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s1_l1_alloc = s1_l1_valid && !s1_l1_hit
   val s1_l1_update = s1_l1_valid && s1_l1_hit
   s0_l1_can_accept := !(s1_l1_valid && s1_l1_alloc && (s0_l1_region_hash === s1_l1_region_hash))
+
+  l1_allocating := VecInit((0 until MLP_L1_SIZE).map(i => s1_l1_alloc && s1_l1_index === i.U))
 
   updateFilterEntry(
     l1_array(s1_l1_index),
@@ -658,7 +667,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     !s1_tlb_fire_vec(i) && !s2_tlb_fire_vec(i) && !s3_tlb_fire_vec(i)
   })
   for(i <- 0 until MLP_L1_SIZE) {
-    val l1_evict = s1_l1_alloc && (s1_l1_index === i.U)
+    val l1_evict = l1_allocating(i)
     connectTlbReq(
       l1_tlb_req_arb.io.in(i),
       l1_array(i),
@@ -801,7 +810,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s0_pf_candidate_oh = get_candidate_oh(l1_pf_req_arb.io.out.bits.req.paddr)
 
   for(i <- 0 until MLP_L1_SIZE) {
-    val evict = s1_l1_alloc && (s1_l1_index === i.U)
+    val evict = l1_allocating(i)
     val issue_forward_sent_vec = Mux(s1_pf_valid && s1_l1_pf_chosen_oh(i), s1_l1_pf_candidate_oh, 0.U)
     val forward_sent_vec = l1_array(i).sent_vec | issue_forward_sent_vec
     l1_pf_req_arb.io.in(i).valid := l1_array(i).can_send_pf(l1_valids(i), forward_sent_vec) && !evict
@@ -847,7 +856,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   l1_pf_req_arb.io.out.ready := s1_pf_can_go || !s1_pf_valid
 
   for (i <- 0 until MLP_L1_SIZE) {
-    val evict = s1_l1_alloc && (s1_l1_index === i.U)
+    val evict = l1_allocating(i)
     when(s1_pf_fire && s1_l1_pf_chosen_oh(i) && !evict) {
       l1_array(i).sent_vec := l1_array(i).sent_vec | s1_l1_pf_candidate_oh
     }
