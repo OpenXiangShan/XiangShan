@@ -423,7 +423,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   XSPerfAccumulate("s0_l1_cannot_enq", io.l1_prefetch_req.valid && !s0_l1_can_accept)
 
   // s1: alloc or update
-  val s1_l1_valid = RegNext(s0_l1_valid)
+  val s1_l1_valid = RegNext(s0_l1_valid, false.B)
   val s1_l1_region = RegEnable(s0_l1_region, s0_l1_valid)
   val s1_l1_region_hash = RegEnable(s0_l1_region_hash, s0_l1_valid)
   val s1_l1_hit = RegEnable(s0_l1_hit, s0_l1_valid)
@@ -788,7 +788,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   XSPerfAccumulate("s3_tlb_resp_uncache", s3_update_valid && (Pbmt.isUncache(s3_tlb_resp.pbmt.head) || s3_pmp_resp.mmio))
 
   // l1 pf
-  val s1_pf_valid = Reg(Bool())
+  val s1_pf_valid = RegInit(false.B)
   val s1_l1_pf_chosen_oh = RegInit(0.U(MLP_L1_SIZE.W))
   val s1_l1_pf_candidate_oh = RegInit(0.U(BIT_VEC_WITDH.W))
 
