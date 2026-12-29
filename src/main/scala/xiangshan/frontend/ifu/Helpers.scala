@@ -83,7 +83,7 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
     ))
 
   def getInstrPc(instr: Instruction, fetchBlock: Vec[FetchBlock]): GuardedPc = {
-    val pcLower = instr.lowerPC
+    val pcLower = instr.lowerPc
     Mux(
       instr.isCrossBlockInstr,
       GuardedPcInit(fetchBlock(1).startVAddr.toUInt - 2.U),
@@ -209,16 +209,16 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
   // The PC comparison splits the address at the cache line boundary (low bits come from
   // `Instruction.index`, the high bits are compared once per fetch block).
   def frontendTriggerHighCmp(fetchBlock: FetchBlock, tdata: UInt): FrontendTriggerHighCmp = {
-    val highPC    = fetchBlock.pcUpperBits(VAddrBits - PcCutPoint - 1, 0)
-    val highPC1   = fetchBlock.pcUpperBitsPlus1(VAddrBits - PcCutPoint - 1, 0)
-    val highTdata = tdata(VAddrBits - 1, PcCutPoint)
-    val result    = Wire(new FrontendTriggerHighCmp)
-    result.pcEq  := highPC === highTdata
-    result.pc1Eq := highPC1 === highTdata
-    result.pcGt  := highPC > highTdata
-    result.pc1Gt := highPC1 > highTdata
-    result.pcLt  := highPC < highTdata
-    result.pc1Lt := highPC1 < highTdata
+    val upper      = fetchBlock.pcUpperBits(VAddrBits - PcCutPoint - 1, 0)
+    val upperPlus1 = fetchBlock.pcUpperBitsPlus1(VAddrBits - PcCutPoint - 1, 0)
+    val upperTdata = tdata(VAddrBits - 1, PcCutPoint)
+    val result     = Wire(new FrontendTriggerHighCmp)
+    result.upperEq      := upper === upperTdata
+    result.upperPlus1Eq := upperPlus1 === upperTdata
+    result.upperGt      := upper > upperTdata
+    result.upperPlus1Gt := upperPlus1 > upperTdata
+    result.upperLt      := upper < upperTdata
+    result.upperPlus1Lt := upperPlus1 < upperTdata
     result
   }
 
@@ -230,73 +230,29 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
       matchType:  UInt,
       enable:     Bool
   ): Vec[Bool] = {
-    // Only the two possible high parts (orig and orig + 1) need to be compared.
-    val pcVecWidth = instrVec.length
-    val highBits   = PcCutPoint
-    val lowTdata   = tdata(highBits - 1, 0)
+    val lowTdata = tdata(PcCutPoint - 1, 0)
+    VecInit(instrVec.map { instr =>
+      val high    = Mux(instr.blockSel, secondHigh, firstHigh)
+      val lowerPc = instr.lowerPc
+      val carry   = lowerPc(PcCutPoint)
+      val lowPc   = lowerPc(PcCutPoint - 1, 0)
+      val lowPcEq = lowPc === lowTdata
+      val lowPcGe = lowPc >= lowTdata
+      val lowPcLt = lowPc < lowTdata
 
-    val highPCEqualVec    = Wire(Vec(pcVecWidth, Bool()))
-    val highPC1EqualVec   = Wire(Vec(pcVecWidth, Bool()))
-    val highPCGreaterVec  = Wire(Vec(pcVecWidth, Bool()))
-    val highPC1GreaterVec = Wire(Vec(pcVecWidth, Bool()))
-    val highPCLessVec     = Wire(Vec(pcVecWidth, Bool()))
-    val highPC1LessVec    = Wire(Vec(pcVecWidth, Bool()))
+      val overallEq = !carry && high.upperEq && lowPcEq || carry && high.upperPlus1Eq && lowPcEq
+      val overallGe = !carry && (high.upperGt || high.upperEq && lowPcGe) ||
+        carry && (high.upperPlus1Gt || high.upperPlus1Eq && lowPcGe)
+      val overallLt = !carry && (high.upperLt || high.upperEq && lowPcLt) ||
+        carry && (high.upperPlus1Lt || high.upperPlus1Eq && lowPcLt)
 
-    for (i <- 0 until pcVecWidth) {
-      val high = Mux(instrVec(i).blockSel, secondHigh, firstHigh)
-      highPCEqualVec(i)    := high.pcEq
-      highPC1EqualVec(i)   := high.pc1Eq
-      highPCGreaterVec(i)  := high.pcGt
-      highPC1GreaterVec(i) := high.pc1Gt
-      highPCLessVec(i)     := high.pcLt
-      highPC1LessVec(i)    := high.pc1Lt
-    }
-
-    val lowPCVec = Wire(Vec(pcVecWidth, UInt(highBits.W)))
-    lowPCVec.zipWithIndex.foreach { case (low, i) => low := instrVec(i).lowerPC(PcCutPoint - 1, 0) }
-
-    val carryVec = Wire(Vec(pcVecWidth, Bool()))
-    carryVec.zipWithIndex.foreach { case (carry, i) =>
-      carry := instrVec(i).lowerPC(PcCutPoint)
-    }
-
-    val lowPCEqualVec   = Wire(Vec(pcVecWidth, Bool()))
-    val lowPCGreaterVec = Wire(Vec(pcVecWidth, Bool()))
-    val lowPCLessVec    = Wire(Vec(pcVecWidth, Bool()))
-
-    lowPCEqualVec.zipWithIndex.foreach { case (l, i) => l := lowPCVec(i) === lowTdata }
-    lowPCGreaterVec.zipWithIndex.foreach { case (l, i) => l := lowPCVec(i) >= lowTdata }
-    lowPCLessVec.zipWithIndex.foreach { case (l, i) => l := lowPCVec(i) < lowTdata }
-
-    val overallEqualVec   = Wire(Vec(pcVecWidth, Bool()))
-    val overallGreaterVec = Wire(Vec(pcVecWidth, Bool()))
-    val overallLessVec    = Wire(Vec(pcVecWidth, Bool()))
-
-    overallEqualVec.zipWithIndex.foreach { case (o, i) =>
-      o := !carryVec(i) && highPCEqualVec(i) && lowPCEqualVec(i) ||
-        carryVec(i) && highPC1EqualVec(i) && lowPCEqualVec(i)
-    }
-
-    overallGreaterVec.zipWithIndex.foreach { case (o, i) =>
-      o := !carryVec(i) && (highPCGreaterVec(i) || highPCEqualVec(i) && lowPCGreaterVec(i)) ||
-        carryVec(i) && (highPC1GreaterVec(i) || highPC1EqualVec(i) && lowPCGreaterVec(i))
-    }
-
-    overallLessVec.zipWithIndex.foreach { case (o, i) =>
-      o := !carryVec(i) && (highPCLessVec(i) || highPCEqualVec(i) && lowPCLessVec(i)) ||
-        carryVec(i) && (highPC1LessVec(i) || highPC1EqualVec(i) && lowPCLessVec(i))
-    }
-
-    val ret = Wire(Vec(pcVecWidth, Bool()))
-    ret.zipWithIndex.foreach { case (r, i) =>
-      r := MuxLookup(matchType, false.B)(
+      MuxLookup(matchType, false.B)(
         Seq(
-          TrigMatch.EQ.asUInt -> overallEqualVec(i),
-          TrigMatch.GE.asUInt -> overallGreaterVec(i),
-          TrigMatch.LT.asUInt -> overallLessVec(i)
+          TrigMatch.EQ.asUInt -> overallEq,
+          TrigMatch.GE.asUInt -> overallGe,
+          TrigMatch.LT.asUInt -> overallLt
         )
       ) && enable
-    }
-    ret
+    })
   }
 }

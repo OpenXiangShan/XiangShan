@@ -31,8 +31,9 @@ class FrontendTriggerTest extends AnyFlatSpec with Matchers with ChiselSim {
     val tdata2     = 0x1234_567f // same cache line, low 6 bits == 0x3f
     simulate(new FrontendTrigger()(defaultConfig)) {
       m: FrontendTrigger =>
-        // 1) load trigger #1, enable only #1, keep s1 quiet this cycle
-        m.io.s1_fire.poke(false.B)
+        // Load and enable trigger #1 without issuing a request.
+        val req = m.io.req
+        req.valid.poke(false.B)
         m.io.frontendTrigger.debugMode.poke(false.B)
         m.io.frontendTrigger.tEnableVec.map(_.poke(false.B))
         m.io.frontendTrigger.tEnableVec(1).poke(true.B)
@@ -47,27 +48,31 @@ class FrontendTriggerTest extends AnyFlatSpec with Matchers with ChiselSim {
         m.io.frontendTrigger.tUpdate.bits.tdata.timing.poke(false.B)
         m.clock.step()
 
-        // 2) s1: feed fetch-block high bits and per-lane low offsets, latch hits into s2
+        // Issue one request with all lanes in the same cache line.
         m.io.frontendTrigger.tUpdate.valid.poke(false.B)
-        for (i <- 0 until m.io.s1_fetchBlock.length) {
-          m.io.s1_fetchBlock(i).startVAddr.addr.poke((blockStart >> 1).U)
-          m.io.s1_fetchBlock(i).pcUpperBitsPlus1.poke(((blockStart >> 6) + 1).U)
+        for (block <- req.bits.fetchBlock) {
+          block.startVAddr.addr.poke((blockStart >> 1).U)
+          block.pcUpperBitsPlus1.poke(((blockStart >> 6) + 1).U)
         }
-        val idxMask = (1 << m.io.s1_instr(0).index.getWidth) - 1
-        for (i <- 0 until m.io.s1_instr.length) {
-          m.io.s1_instr(i).index.poke((i & idxMask).U)
-          m.io.s1_instr(i).blockSel.poke(false.B)
+        val carry = 1 << (req.bits.instr(0).index.getWidth - 1)
+        for ((instr, i) <- req.bits.instr.zipWithIndex) {
+          instr.index.poke((i % carry).U)
+          instr.blockSel.poke(false.B)
         }
-        m.io.s1_prevEndHalfRviInfo.valid.poke(false.B)
-        m.io.s1_shiftNum.poke(0.U)
-        m.io.s1_fire.poke(true.B)
+        req.bits.prevEndHalfRviInfo.valid.poke(false.B)
+        req.bits.shiftNum.poke(0.U)
+        req.valid.poke(true.B)
         m.clock.step()
-        m.io.s1_fire.poke(false.B)
+        m.io.triggered.foreach(_.expect(TriggerAction.FetchTrigger))
 
-        // 4) all lanes match, print the resulting trigger action of each lane
-        m.io.triggered.zipWithIndex.map { case (action, i) =>
-          println(s"out.triggerAction${i}: " + action.peek().litValue.toString(16) + "\n")
-        }
+        // Moving to the next line must only affect the result on a valid request.
+        req.valid.poke(false.B)
+        req.bits.instr.foreach(_.index.poke(carry.U))
+        m.clock.step()
+        m.io.triggered.foreach(_.expect(TriggerAction.FetchTrigger))
+        req.valid.poke(true.B)
+        m.clock.step()
+        m.io.triggered.foreach(_.expect(TriggerAction.None))
     }
     println("test done")
   }

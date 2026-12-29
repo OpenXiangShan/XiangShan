@@ -141,7 +141,7 @@ class Instruction(implicit p: Parameters) extends IfuBundle with HasICacheParame
   val isCrossBlockInstr: Bool = Bool()
   // Compatible with miniConfig
   val index: UInt = UInt(log2Ceil(ICacheLineBytes).W)
-  def lowerPC: UInt =
+  def lowerPc: UInt =
     Cat(index, 0.U(1.W))
   def cacheIndex: UInt =
     index(log2Ceil(ICacheLineBytes / 2) - 1, 0)
@@ -198,6 +198,15 @@ class InstrCompactBundle(width: Int)(implicit p: Parameters) extends IfuBundle {
   val instrEndOffset: Vec[UInt]            = Vec(width, UInt(log2Ceil(FetchBlockInstNum).W))
 }
 
+class FrontendTriggerReq(implicit p: Parameters) extends IfuBundle {
+  val fetchBlock:         Vec[FetchBlock]       = Vec(FetchPorts, new FetchBlock)
+  val instr:              Vec[Instruction]      = Vec(IBufferEnqueueWidth, new Instruction)
+  val prevEndHalfRviInfo: Valid[EndHalfRviInfo] = Valid(new EndHalfRviInfo)
+  val shiftNum:           UInt                  = UInt(log2Ceil(IfuAlignWidth).W)
+}
+
 class FrontendTriggerHighCmp(implicit p: Parameters) extends IfuBundle {
-  val pcEq, pc1Eq, pcGt, pc1Gt, pcLt, pc1Lt = Bool()
+  val upperEq, upperPlus1Eq = Bool()
+  val upperGt, upperPlus1Gt = Bool()
+  val upperLt, upperPlus1Lt = Bool()
 }

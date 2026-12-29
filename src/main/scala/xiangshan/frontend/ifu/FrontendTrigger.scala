@@ -30,13 +30,10 @@ import xiangshan.backend.fu.util.SdtrigExt
 // Actual triggering is determined by the backend (pre-match stage).
 class FrontendTrigger(implicit p: Parameters) extends IfuModule with SdtrigExt with IfuHelper {
   class FrontendTriggerIO(implicit p: Parameters) extends IfuBundle {
-    val frontendTrigger:       FrontendTdataDistributeIO = Input(new FrontendTdataDistributeIO)
-    val triggered:             Vec[UInt]                 = Output(Vec(IBufferEnqueueWidth, TriggerAction()))
-    val s1_fire:               Bool                      = Input(Bool())
-    val s1_fetchBlock:         Vec[FetchBlock]           = Input(Vec(FetchPorts, new FetchBlock))
-    val s1_instr:              Vec[Instruction]          = Input(Vec(IBufferEnqueueWidth, new Instruction))
-    val s1_prevEndHalfRviInfo: Valid[EndHalfRviInfo]     = Input(Valid(new EndHalfRviInfo))
-    val s1_shiftNum:           UInt                      = Input(UInt(log2Ceil(IfuAlignWidth).W))
+    val frontendTrigger: FrontendTdataDistributeIO = Input(new FrontendTdataDistributeIO)
+    val req:             Valid[FrontendTriggerReq] = Input(Valid(new FrontendTriggerReq))
+    // One cycle after a valid request; held until the next request.
+    val triggered: Vec[UInt] = Output(Vec(IBufferEnqueueWidth, TriggerAction()))
   }
   val io: FrontendTriggerIO = IO(new FrontendTriggerIO)
 
@@ -55,29 +52,30 @@ class FrontendTrigger(implicit p: Parameters) extends IfuModule with SdtrigExt w
   private val debugMode            = io.frontendTrigger.debugMode
   private val triggerCanRaiseBpExp = io.frontendTrigger.triggerCanRaiseBpExp
 
-  private val s1_firstHighCmpVec =
-    VecInit((0 until TriggerNum).map(j => frontendTriggerHighCmp(io.s1_fetchBlock(0), tdataVec(j).tdata2)))
-  private val s1_secondHighCmpVec =
-    VecInit((0 until TriggerNum).map(j => frontendTriggerHighCmp(io.s1_fetchBlock(1), tdataVec(j).tdata2)))
+  private val req = io.req.bits
+  private val firstHighCmpVec =
+    VecInit((0 until TriggerNum).map(j => frontendTriggerHighCmp(req.fetchBlock(0), tdataVec(j).tdata2)))
+  private val secondHighCmpVec =
+    VecInit((0 until TriggerNum).map(j => frontendTriggerHighCmp(req.fetchBlock(1), tdataVec(j).tdata2)))
 
-  private val s1_triggerHitVec = Wire(Vec(IBufferEnqueueWidth, Vec(TriggerNum, Bool())))
+  private val triggerHitVec = Wire(Vec(IBufferEnqueueWidth, Vec(TriggerNum, Bool())))
   for (j <- 0 until TriggerNum) {
     val hitVec = frontendTriggerCmpConsecutive(
-      io.s1_instr,
+      req.instr,
       tdataVec(j).tdata2,
-      s1_firstHighCmpVec(j),
-      s1_secondHighCmpVec(j),
+      firstHighCmpVec(j),
+      secondHighCmpVec(j),
       tdataVec(j).matchType,
       triggerEnableVec(j)
     )
     for (i <- 0 until IBufferEnqueueWidth) {
-      s1_triggerHitVec(i)(j) := hitVec(i) && !tdataVec(j).select && !debugMode
+      triggerHitVec(i)(j) := hitVec(i) && !tdataVec(j).select && !debugMode
     }
   }
 
-  private val s1_prevEndHalfHitVec = VecInit((0 until TriggerNum).map { j =>
+  private val prevEndHalfHitVec = VecInit((0 until TriggerNum).map { j =>
     val hit = TriggerCmp(
-      io.s1_prevEndHalfRviInfo.bits.pc.toUInt,
+      req.prevEndHalfRviInfo.bits.pc.toUInt,
       tdataVec(j).tdata2,
       tdataVec(j).matchType,
       triggerEnableVec(j)
@@ -85,23 +83,23 @@ class FrontendTrigger(implicit p: Parameters) extends IfuModule with SdtrigExt w
     hit && !tdataVec(j).select && !debugMode
   })
   for (i <- 0 until IfuAlignWidth) {
-    when(io.s1_prevEndHalfRviInfo.valid && io.s1_shiftNum === i.U) {
-      s1_triggerHitVec(i) := s1_prevEndHalfHitVec
+    when(req.prevEndHalfRviInfo.valid && req.shiftNum === i.U) {
+      triggerHitVec(i) := prevEndHalfHitVec
     }
   }
 
-  private val s2_tdataVec             = RegEnable(tdataVec, io.s1_fire)
-  private val s2_triggerHitVec        = RegEnable(s1_triggerHitVec, io.s1_fire)
-  private val s2_triggerCanRaiseBpExp = RegEnable(triggerCanRaiseBpExp, io.s1_fire)
-  private val s2_triggerTimingVec     = VecInit(s2_tdataVec.map(_.timing))
-  private val s2_triggerChainVec      = VecInit(s2_tdataVec.map(_.chain))
+  private val tdataVecNext             = RegEnable(tdataVec, io.req.valid)
+  private val triggerHitVecNext        = RegEnable(triggerHitVec, io.req.valid)
+  private val triggerCanRaiseBpExpNext = RegEnable(triggerCanRaiseBpExp, io.req.valid)
+  private val triggerTimingVecNext     = VecInit(tdataVecNext.map(_.timing))
+  private val triggerChainVecNext      = VecInit(tdataVecNext.map(_.chain))
   for (i <- 0 until IBufferEnqueueWidth) {
     val triggerCanFireVec = Wire(Vec(TriggerNum, Bool()))
-    TriggerCheckCanFire(TriggerNum, triggerCanFireVec, s2_triggerHitVec(i), s2_triggerTimingVec, s2_triggerChainVec)
+    TriggerCheckCanFire(TriggerNum, triggerCanFireVec, triggerHitVecNext(i), triggerTimingVecNext, triggerChainVecNext)
 
-    val actionVec     = VecInit(s2_tdataVec.map(_.action))
+    val actionVec     = VecInit(tdataVecNext.map(_.action))
     val triggerAction = Wire(TriggerAction())
-    TriggerUtil.triggerActionGen(triggerAction, triggerCanFireVec, actionVec, s2_triggerCanRaiseBpExp)
+    TriggerUtil.triggerActionGen(triggerAction, triggerCanFireVec, actionVec, triggerCanRaiseBpExpNext)
 
     // Priority may select last when no trigger fire.
     io.triggered(i) := triggerAction
