@@ -59,6 +59,8 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
 
     val fdip: Fdip = Input(new Fdip)
 
+    val flush: Bool = Input(Bool())
+
     // dequeue, directly to ICache
     val deq: DecoupledIO[Dequeue] = DecoupledIO(new Dequeue)
   }
@@ -75,7 +77,7 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
   /* *** enqueue *** */
   io.enq.zipWithIndex.foreach { case (enqPort, i) =>
     val numEnqueued = PopCount(io.enq.take(i).map(_.valid)) // number of valid ports before this port
-    enqPort.ready := numEnqueued < numAvailable
+    enqPort.ready := numEnqueued < numAvailable && !io.flush
     val enqIdx = (enqPtr + numEnqueued).value
     when(enqPort.fire) {
       mem(enqIdx).valid := true.B
@@ -161,7 +163,7 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
   )
 
   // send back to Ftq when has at least 1 prefetch req
-  io.deq.valid                := selectedPrefetch.has1
+  io.deq.valid                := selectedPrefetch.has1 && !io.flush
   io.deq.bits.req             := VecInit(selectedPrefetch.req.map(_.bits))
   io.deq.bits.twoPrefetchCase := selectedPrefetch.twoPrefetchCase
   io.deq.bits.numFdip         := selectedPrefetch.numFdip
@@ -173,6 +175,12 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
         mem((deqPtr + i.U).value).valid := false.B
       }
     }
+  }
+
+  when(io.flush) {
+    mem.foreach(_.valid := false.B)
+    enqPtr := PrefetchQueuePtr(false.B, 0.U)
+    deqPtr := PrefetchQueuePtr(false.B, 0.U)
   }
 
   /* *** sanity check & perf *** */

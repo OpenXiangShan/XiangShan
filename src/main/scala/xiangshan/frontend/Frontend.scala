@@ -146,6 +146,13 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   private val csrCtrl = DelayN(io.csrCtrl, CsrCtrlPortDelay)
   private val sfence  = DelayN(io.sfence, SfencePortDelay)
 
+  // A software prefetch must not be checked under a later translation or permission context.
+  // Distributed CSR writes include PMP/PMA updates; flush conservatively on every such write.
+  private val prefetchContextFlush = tlbCsr.isMmuFlush(sfence) ||
+    tlbCsr.priv.imode =/= RegNext(tlbCsr.priv.imode, 0.U) ||
+    tlbCsr.priv.debug =/= RegNext(tlbCsr.priv.debug, false.B) ||
+    csrCtrl.distributeCsr.w.valid || io.fencei
+
   // trigger
   ifu.io.frontendTrigger := csrCtrl.frontendTrigger
 
@@ -217,6 +224,8 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   // Ftq-Memblock
   ftq.io.softPrefetch <> io.softPrefetch
+  ftq.io.prefetchContextFlush    := prefetchContextFlush
+  icache.io.prefetchContextFlush := prefetchContextFlush
 
   // wfi (backend-icache, backend-instrUncache)
   private val wfiReq = DelayN(io.backend.wfi.wfiReq, WfiReqPortDelay)
