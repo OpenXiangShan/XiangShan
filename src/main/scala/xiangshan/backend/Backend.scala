@@ -40,7 +40,8 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.dispatch.CoreDispatchTopDownIO
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.fu.vector.Bundles.VType
-import xiangshan.backend.fu.{FenceIO, FuConfig, PerfCounterIO}
+import xiangshan.backend.fu.wrapper.PerfCounterIO
+import xiangshan.backend.fu.{FenceIO, FuConfig}
 import xiangshan.backend.fu.NewCSR.PFEvent
 import xiangshan.backend.regfile.RfWritePortBundle
 import xiangshan.backend.rob.RobPtr

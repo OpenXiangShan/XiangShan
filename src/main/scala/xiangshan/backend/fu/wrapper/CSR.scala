@@ -1,3 +1,19 @@
+/***************************************************************************************
+* Copyright (c) 2020-2021 Institute of Computing Technology, Chinese Academy of Sciences
+* Copyright (c) 2020-2021 Peng Cheng Laboratory
+*
+* XiangShan is licensed under Mulan PSL v2.
+* You can use this software according to the terms and conditions of the Mulan PSL v2.
+* You may obtain a copy of Mulan PSL v2 at:
+*          http://license.coscl.org.cn/MulanPSL2
+*
+* THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+* EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+* MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+*
+* See the Mulan PSL v2 for more details.
+***************************************************************************************/
+
 package xiangshan.backend.fu.wrapper
 
 import chisel3._
@@ -11,11 +27,15 @@ import xiangshan.backend.fu.{FuConfig, FuncUnit}
 import device._
 import system.HasSoCParameter
 import xiangshan.ExceptionNO._
-import xiangshan.backend.Bundles.TrapInstInfo
+import xiangshan.backend.Bundles.{ExceptionInfo, TrapInstInfo}
 import xiangshan.backend.decode.Imm_Z
-import xiangshan.backend.fu.NewCSR.CSRBundles.PrivState
+import xiangshan.backend.fu.NewCSR.CSRBundles.{InterruptState, PrivState}
 import xiangshan.backend.fu.NewCSR.CSRDefines.PrivMode
+import xiangshan.backend.fu.NewCSR.CSREvents.TargetPCBundle
+import xiangshan.backend.fu.vector.Bundles.{Vl, Vstart}
 import xiangshan.backend.rob.RobPtr
+import xiangshan.backend.trace.TraceCSR
+import xiangshan.ext.ExtCsrAccessIO
 import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.tracertl.TraceFakeSatpPpn
 import CSRConst._
@@ -464,6 +484,77 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   csrOut.criticalErrorState := csrMod.io.status.criticalErrorState
 
   csrToDecode := RegNext(csrMod.io.toDecode)
+}
+
+class CSRFileIO(implicit p: Parameters) extends XSBundle with HasSoCParameter {
+  val hartId = Input(UInt(hartIdLen.W))
+  val perf = Input(new PerfCounterIO)
+  val criticalErrorState = Output(Bool())
+  val isPerfCnt = Output(Bool())
+  // to FPU
+  val fpu = Flipped(new FpuCsrIO)
+  // to VPU
+  val vpu = Flipped(new VpuCsrIO)
+  // from rob
+  val exception = Flipped(ValidIO(new ExceptionInfo))
+  val robDeqPtr = Input(new RobPtr)
+  val icountEvent = Input(Valid(new IcountEvent))
+  val icountResponse = Output(new IcountResponse)
+  // Observation-only handshake: publish a latter trap after the former retires.
+  val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Input(Bool()))
+  val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
+  // to ROB
+  val trapTarget = Output(new TargetPCBundle)
+  val interruptState = Output(new InterruptState)
+  val wfiEvent = Output(Bool())
+  //trace
+  val traceCSR = Output(new TraceCSR)
+  // from LSQ
+  val memExceptionVAddr = Input(UInt(XLEN.W))
+  val memExceptionGPAddr = Input(UInt(XLEN.W))
+  val memExceptionIsForVSnonLeafPTE = Input(Bool())
+  // from outside cpu,externalInterrupt
+  val externalInterrupt = Input(new ExternalInterruptIO)
+  // TLB
+  val tlb = Output(new TlbCsrBundle)
+  // Debug Mode
+  val debugMode = Output(Bool())
+  // Custom microarchiture ctrl signal
+  val customCtrl = Output(new CustomCSRCtrlIO)
+  // instruction fetch address translation type
+  val instrAddrTransType = Output(new AddrTransType)
+  // ack for axireg from imsic. which indicates imsic can work actively
+  val msiAck = Output(Bool())
+  val teemsiAck = Option.when(soc.IMSICParams.HasTEEIMSIC)(Output(Bool()))
+  val extCsr = ExtCsrAccessIO.corePort
+}
+
+class PerfCounterIO(implicit p: Parameters) extends XSBundle {
+  val perfEventsFrontend  = Vec(numCSRPCntFrontend, new PerfEvent)
+  val perfEventsBackend   = Vec(numCSRPCntCtrl, new PerfEvent)
+  val perfEventsLsu       = Vec(numCSRPCntLsu, new PerfEvent)
+  val perfEventsHc        = Vec(numPCntHc * coreParams.L2NBanks + 1, new PerfEvent)
+  val retiredInstr = UInt(7.W)
+}
+
+class FpuCsrIO extends Bundle {
+  val fflags = Output(Vec(5, Bool()))
+  val isIllegal = Output(Bool())
+  val dirtyFs = Output(Bool())
+  val frm = Input(UInt(3.W))
+}
+
+class VpuCsrIO(implicit p: Parameters) extends XSBundle {
+  val vstart = Input(Vstart())
+  val vxrm = Input(UInt(2.W))
+
+  val diffVl = Option.when(backendParams.basicDebugEn)(Output(Vl()))
+
+  val setVstart = Output(Valid(UInt(XLEN.W)))
+  val setVtype = Output(Valid(UInt(XLEN.W)))
+  val setVxsat = Output(Bool())
+
+  val dirtyVs = Output(Bool())
 }
 
 class CSRInput(implicit p: Parameters) extends XSBundle with HasSoCParameter {

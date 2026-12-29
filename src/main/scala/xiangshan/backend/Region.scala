@@ -23,7 +23,7 @@ import xiangshan.backend.Bundles._
 import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath._
 import xiangshan.backend.datapath.WbConfig._
-import xiangshan.backend.fu.{CSRFileIO, FenceIO, FuType}
+import xiangshan.backend.fu.{FenceIO, FuType}
 import xiangshan.backend.regfile.RfWritePortBundle
 import xiangshan.backend.exu.ExuBlock
 import xiangshan.mem._
@@ -31,7 +31,7 @@ import xiangshan.mem.Bundles.LrqCreditUpdate
 import utility._
 import utils.BundleUtils.makeValid
 import xiangshan.backend.fu.vector.Bundles.{VType, Vstart}
-import xiangshan.backend.fu.wrapper.{CSRInput, CSRToDecode}
+import xiangshan.backend.fu.wrapper.{CSRFileIO, CSRInput, CSRToDecode}
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.issue.EntryBundles.RespType
 import xiangshan.backend.issue._
