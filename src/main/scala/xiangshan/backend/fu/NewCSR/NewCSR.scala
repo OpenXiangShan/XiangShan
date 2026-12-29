@@ -19,7 +19,10 @@ import xiangshan._
 import xiangshan.ext.{CoreExtPluginsKey, ExtCsrAccessIO}
 import xiangshan.backend.fu.PerfCounterIO
 import xiangshan.backend.fu.util.CSRConst
+import xiangshan.backend.rename.RenameTableDiff
+import xiangshan.backend.rob.Rob
 import xiangshan.backend.trace._
+import xiangshan.backend.vector.VecRegionModule
 import xiangshan.backend.decode.isa.CSRs
 import xiangshan.tracertl.{TracertlInfo, TraceRTLChoose}
 
@@ -143,7 +146,6 @@ class NewCSR(implicit val p: Parameters) extends Module
       val trap = ValidIO(new Bundle {
         val pc = UInt((VaddrMaxWidth+1).W)
         val pcGPA = UInt(PAddrBitsMax.W)
-        val instr = Option.when(env.EnableDifftest || (env.AlwaysBasicDiff && env.FullBasicDiff))(UInt(InstWidth.W))
         val trapVec = UInt(64.W)
         val trigger = TriggerAction()
         val crossPageIPFFix = Bool()
@@ -156,14 +158,8 @@ class NewCSR(implicit val p: Parameters) extends Module
         val tracertlInfo = TracertlInfo()
       })
       val commit = Input(new RobCommitCSR)
-      val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Bool())
     })
-    val diffArchEvent = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Valid(Bool())))
     val icountEvent = Input(Valid(new IcountEvent))
-
-    val fromRename = Input(new Bundle {
-      val diffVl = Option.when(backendParams.basicDebugEn)(Vl())
-    })
 
     val fromVecExcpMod = Input(new Bundle {
       val busy = Bool()
@@ -1786,64 +1782,60 @@ class NewCSR(implicit val p: Parameters) extends Module
   // Difftest
   // ---------------------------------------------------------------------------
 
-  // Always instantiate basic difftest modules.
+  // Expose local trap and VecCSR observations as a read-only DiffTest probe keyed by NewCSRDiff.DiffTrapKey.
+  // Backend's DiffTest layer calls NewCSRDiff.emitDiffTrap to combine this with Rob.DiffRetirementKey
+  // and VecRegionModule.VlDiffReadDataKey and emit DiffArchEvent / DiffCriticalErrorEvent / DiffVecCSRState.
   if (env.AlwaysBasicDiff || env.EnableDifftest) {
-    // Hardware trap handling above is unchanged. Only the observation waits
-    // for an older surviving former slot, or for vector exception recovery.
-    val pendingTrap = RegInit(false.B)
-    val pendingLatter = RegEnable(!trapIsFormer, hasTrap)
-    val trapValid = pendingTrap && !io.fromVecExcpMod.busy &&
-      (!pendingLatter || io.fromRob.diffCommitForTrap.get)
-    when (hasTrap) {
-      assert(!pendingTrap || trapValid, "An architectural event observation is already pending")
-      pendingTrap := true.B
-    }.elsewhen (trapValid) {
-      pendingTrap := false.B
-    }
-    io.diffArchEvent.get.valid := trapValid
-    io.diffArchEvent.get.bits := pendingLatter
+    VerificationLayers.expose(NewCSRDiff.DiffTrapKey, new NewCSRDiff.DiffTrapSample, VerificationLayers.DiffTest) { sample =>
+      sample.hasTrap := hasTrap
+      sample.busy := io.fromVecExcpMod.busy
+      sample.critical := io.status.criticalErrorState
+      val diffVecCSRState = sample.vecCSR
+      diffVecCSRState.coreid := io.fromTop.hartId
+      diffVecCSRState.vstart := vstart.rdata.asUInt
+      diffVecCSRState.vxsat := vcsr.vxsat.asUInt
+      diffVecCSRState.vxrm := vcsr.vxrm.asUInt
+      diffVecCSRState.vcsr := vcsr.rdata.asUInt
+      diffVecCSRState.vl := 0.U // supplied from the shadow RAT in Backend
+      diffVecCSRState.vtype := vtype.rdata.asUInt
+      diffVecCSRState.vlenb := vlenb.rdata.asUInt
 
+      val interrupt = trapHandleMod.io.out.causeNO.Interrupt.asBool
+      val trapNO = trapHandleMod.io.out.causeNO.ExceptionCode.asUInt
+      val interruptNO = Mux(interrupt, trapNO, 0.U)
+      val exceptionNO = Mux(!interrupt, trapNO, 0.U)
+      val isSv39: Bool =
+        (isModeHS || isModeHU) &&  satp.regOut.MODE === SatpMode.Sv39 ||
+        (isModeVS || isModeVU) && vsatp.regOut.MODE === SatpMode.Sv39
+      val isSv48: Bool =
+        (isModeHS || isModeHU) &&  satp.regOut.MODE === SatpMode.Sv48 ||
+        (isModeVS || isModeVU) && vsatp.regOut.MODE === SatpMode.Sv48
+      val isBare = !isSv39 && !isSv48
+      val sv39PC = SignExt(trapPC.take(39), XLEN)
+      val sv48PC = SignExt(trapPC.take(48), XLEN)
+      val barePC = ZeroExt(trapPC.take(PAddrBits), XLEN)
+      // When enable virtual memory, the higher bit should fill with the msb of address of Sv39/Sv48/Sv57
+      val exceptionPC = Mux1H(Seq(
+        isSv39 -> sv39PC,
+        isSv48 -> sv48PC,
+        isBare -> barePC,
+      ))
+
+      val diffArchEvent = sample.event
+      diffArchEvent := DontCare
+      diffArchEvent.coreid := io.fromTop.hartId
+      diffArchEvent.isLatter := RegEnable(!trapIsFormer, hasTrap)
+      diffArchEvent.interrupt := RegEnable(interruptNO, hasTrap)
+      diffArchEvent.exception := RegEnable(exceptionNO, hasTrap)
+      diffArchEvent.exceptionPC := RegEnable(exceptionPC, hasTrap)
+      diffArchEvent.hasNMI := RegEnable(isRnmiTrap, hasTrap)
+      diffArchEvent.virtualInterruptIsHvictlInject := RegEnable(trapInterrupt.virtualInterruptIsHvictlInject && interrupt, hasTrap)
+      diffArchEvent.irToHS := RegEnable(trapInterrupt.irToHS, hasTrap)
+      diffArchEvent.irToVS := RegEnable(trapInterrupt.irToVS, hasTrap)
+    }
+  }
+  if (env.AlwaysBasicDiff || env.EnableDifftest) VerificationLayers.diff {
     val hartId = io.fromTop.hartId
-    val interrupt = trapHandleMod.io.out.causeNO.Interrupt.asBool
-    val trapNO = trapHandleMod.io.out.causeNO.ExceptionCode.asUInt
-    val interruptNO = Mux(interrupt, trapNO, 0.U)
-    val exceptionNO = Mux(!interrupt, trapNO, 0.U)
-    val isSv39: Bool =
-      (isModeHS || isModeHU) &&  satp.regOut.MODE === SatpMode.Sv39 ||
-      (isModeVS || isModeVU) && vsatp.regOut.MODE === SatpMode.Sv39
-    val isSv48: Bool =
-      (isModeHS || isModeHU) &&  satp.regOut.MODE === SatpMode.Sv48 ||
-      (isModeVS || isModeVU) && vsatp.regOut.MODE === SatpMode.Sv48
-    val isBare = !isSv39 && !isSv48
-    val sv39PC = SignExt(trapPC.take(39), XLEN)
-    val sv48PC = SignExt(trapPC.take(48), XLEN)
-    val barePC = ZeroExt(trapPC.take(PAddrBits), XLEN)
-    // When enable virtual memory, the higher bit should fill with the msb of address of Sv39/Sv48/Sv57
-    val exceptionPC = Mux1H(Seq(
-      isSv39 -> sv39PC,
-      isSv48 -> sv48PC,
-      isBare -> barePC,
-    ))
-
-    val diffArchEvent = DifftestModule(new DiffArchEvent, delay = 3, dontCare = true)
-    diffArchEvent.coreid := hartId
-    diffArchEvent.valid := trapValid
-    diffArchEvent.isLatter := pendingLatter
-    diffArchEvent.interrupt := RegEnable(interruptNO, hasTrap)
-    diffArchEvent.exception := RegEnable(exceptionNO, hasTrap)
-    diffArchEvent.exceptionPC := RegEnable(exceptionPC, hasTrap)
-    diffArchEvent.hasNMI := RegEnable(isRnmiTrap, hasTrap)
-    diffArchEvent.virtualInterruptIsHvictlInject := RegEnable(trapInterrupt.virtualInterruptIsHvictlInject && interrupt, hasTrap)
-    diffArchEvent.irToHS := RegEnable(trapInterrupt.irToHS, hasTrap)
-    diffArchEvent.irToVS := RegEnable(trapInterrupt.irToVS, hasTrap)
-    io.fromRob.trap.bits.instr.foreach { instr =>
-      diffArchEvent.exceptionInst := RegEnable(instr, hasTrap)
-    }
-
-    val diffCriticalErrorEvent = DifftestModule(new DiffCriticalErrorEvent, delay = 4, dontCare = true)
-    diffCriticalErrorEvent.valid := io.status.criticalErrorState && trapValid
-    diffCriticalErrorEvent.coreid := hartId
-    diffCriticalErrorEvent.criticalError := io.status.criticalErrorState
 
     val diffCSRState = DifftestModule(new DiffCSRState)
     diffCSRState.coreid         := hartId
@@ -1879,16 +1871,6 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffTriggerCSRState.tselect   := tselect.rdata
     diffTriggerCSRState.tdata1    := tdata1.rdata
     diffTriggerCSRState.tinfo     := tinfo.rdata
-
-    val diffVecCSRState = DifftestModule(new DiffVecCSRState)
-    diffVecCSRState.coreid := hartId
-    diffVecCSRState.vstart := vstart.rdata.asUInt
-    diffVecCSRState.vxsat := vcsr.vxsat.asUInt
-    diffVecCSRState.vxrm := vcsr.vxrm.asUInt
-    diffVecCSRState.vcsr := vcsr.rdata.asUInt
-    diffVecCSRState.vl := DelayN(io.fromRename.diffVl.get, 2)
-    diffVecCSRState.vtype := vtype.rdata.asUInt
-    diffVecCSRState.vlenb := vlenb.rdata.asUInt
 
     val diffFpCSRState = DifftestModule(new DiffFpCSRState)
     diffFpCSRState.coreid := hartId
@@ -1984,6 +1966,64 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffCustomMflushpwr.coreid := hartId
     diffCustomMflushpwr.valid := RegNext(io.fromTop.l2FlushDone) =/= io.fromTop.l2FlushDone
     diffCustomMflushpwr.l2FlushDone := io.fromTop.l2FlushDone
+  }
+}
+
+/** DiffTest helpers for NewCSR. */
+object NewCSRDiff {
+  /** Package-private probe key exposed by NewCSR and tapped exclusively by `emitDiffTrap`. */
+  private[NewCSR] object DiffTrapKey extends VerificationLayers.ProbeKey[DiffTrapSample]
+
+  /** Carry only observations up to the shared DiffTest layer, never back into the DUT. */
+  class DiffTrapSample extends Bundle {
+    val hasTrap = Bool()
+    val busy = Bool()
+    val critical = Bool()
+    val event = new DiffArchEvent
+    val vecCSR = new DiffVecCSRState
+
+    def emit(retirement: Rob.DiffRetirement, includeExceptionInst: Boolean): Valid[Bool] = {
+      val pendingTrap = RegInit(false.B)
+      val trapValid = pendingTrap && !busy && (!event.isLatter || retirement.release)
+      when(hasTrap) {
+        assert(!pendingTrap || trapValid, "An architectural event observation is already pending")
+        pendingTrap := true.B
+      }.elsewhen(trapValid) {
+        pendingTrap := false.B
+      }
+      val arch = DifftestModule(new DiffArchEvent, delay = 3, dontCare = true)
+      arch := event
+      if (includeExceptionInst) {
+        arch.exceptionInst := RegEnable(retirement.exceptionInst, hasTrap)
+      }
+      arch.valid := trapValid
+      val error = DifftestModule(new DiffCriticalErrorEvent, delay = 4, dontCare = true)
+      error.valid := critical && trapValid
+      error.coreid := event.coreid
+      error.criticalError := critical
+      val result = Wire(Valid(Bool()))
+      result.valid := trapValid
+      result.bits := event.isLatter
+      result
+    }
+  }
+
+  /** Emit DiffArchEvent / DiffCriticalErrorEvent / DiffVecCSRState in an enclosing ancestor (`Backend`). */
+  def emitDiffTrap()(implicit p: Parameters): Unit = {
+    import VerificationLayers.tap
+
+    val env = p(DebugOptionsKey)
+    val retirement = tap(Rob.DiffRetirementKey)
+    val trap = tap(DiffTrapKey)
+    val event = trap.emit(retirement, env.EnableDifftest || (env.AlwaysBasicDiff && env.FullBasicDiff))
+    retirement.check(event)
+
+    // Delay only VL; the other CSR fields are already aligned.
+    val vecCSR = DifftestModule(new DiffVecCSRState)
+    vecCSR := trap.vecCSR
+    val vlValues = tap(VecRegionModule.VlDiffReadDataKey)
+    val vlPhyIdx = tap(RenameTableDiff.DiffVlRatKey)
+    vecCSR.vl := DelayN(vlValues(vlPhyIdx), 2)
   }
 }
 

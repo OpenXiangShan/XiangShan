@@ -24,6 +24,7 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath._
 import xiangshan.backend.datapath.WbConfig._
 import xiangshan.backend.fu.{CSRFileIO, FenceIO, FuType}
+import xiangshan.backend.regcache.RegCache
 import xiangshan.backend.regfile.RfWritePortBundle
 import xiangshan.backend.exu.ExuBlock
 import xiangshan.mem._
@@ -346,15 +347,19 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     }
 
     if (backendParams.basicDebugEn && params.isIntSchd) {
-      val delayedWakeupQueueRcIdx = issueQueues.flatMap(_.io.wakeupToIQ).map { case x =>
-        val delayed = Wire(new DiffRCIdx)
-        delayed.wen   := RegNextN(x.bits.rfWen, 3)
-        delayed.rcIdx := RegNextN(x.bits.rcDest.get, 3)
-        delayed
-      }.toSeq
-      dataPath.io.diffRcIdx.get.zipWithIndex.foreach { case (x, i) =>
-        x.wen   := delayedWakeupQueueRcIdx(i).wen
-        x.rcIdx := delayedWakeupQueueRcIdx(i).rcIdx
+      // Check wakeup RC indices against RegCache in the built-in Assert layer (`assertion`),
+      // replacing the legacy `diffRcIdx` design IO port on DataPath/RegCache.
+      VerificationLayers.assertion {
+        val expected = VerificationLayers.tap(RegCache.DelayRCIdxKey)
+        val wakeups = issueQueues.flatMap(_.io.wakeupToIQ)
+        for ((idx, i) <- expected.zipWithIndex) {
+          val wakeup = wakeups(i).bits
+          val wen = RegNextN(wakeup.rfWen, 3)
+          val actual = RegNextN(wakeup.rcDest.get, 3)
+          when(wen) {
+            assert(actual === idx, "The wakeup RC index must match the RegCache write address after three cycles.")
+          }
+        }
       }
     }
     println(s"[Region] numWriteRegCache: ${params.numWriteRegCache}")
@@ -819,7 +824,6 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     dataPath.io.fromV0Wb.get := wbDataPath.io.toV0Preg
     dataPath.io.fromVlWb.get := wbDataPath.io.toVlPreg
     dataPath.io.fromBypassNetwork <> bypassNetwork.io.toDataPath
-    dataPath.io.diffVlRat.foreach(_ := io.diffVlRat.get)
 
     dataPath.io.fromVecExcpMod.foreach(_ := io.fromVecExcpMod.get)
     og2ForVector.get.io.flush := flushCopyRegVec.last
@@ -892,7 +896,6 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
   }
   io.IQValidNumVec := issueQueues.filter(x => x.param.StdCnt == 0 && x.param.VStdCnt == 0).map(_.io.validCntDeqVec).flatten
   io.og0Cancel := dataPath.io.og0Cancel
-  io.diffVl.foreach(_ := dataPath.io.diffVl.get)
   io.memFpWriteback.foreach(_.flatten.foreach(_.ready := true.B))
   io.fpRfRdataOut.foreach(_ := dataPath.io.fpRfRdataOut.get)
   dataPath.io.fpRfRdataIn.foreach(_ := io.fpRfRdataIn.get)
@@ -981,7 +984,7 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
 
 
 
-  if (params.isIntSchd) {
+  if (params.isIntSchd) utility.VerificationLayers.perf {
     val iqNum = issueQueues.size
     case class FUConfig(filter: UInt => Bool, name: String, paramCheck: IssueBlockParams => Boolean)
     val fuConfigs = Seq(
@@ -1047,8 +1050,6 @@ class RegionIO(val params: SchdBlockParams)(implicit p: Parameters) extends XSBu
   val flush = Flipped(ValidIO(new Redirect))
   val ldCancel = Vec(backendParams.LduCnt, Flipped(new LoadCancelIO))
   val fromPcTargetMem = Option.when(params.isIntSchd)(Flipped(new PcToDataPathIO(backendParams)))
-  val diffVlRat = Option.when(backendParams.basicDebugEn && params.isVecSchd)(Input(Vec(1, UInt(log2Up(VlPhyRegs).W))))
-  val diffVl = Option.when(backendParams.basicDebugEn && params.isVecSchd)(Output(UInt(VlData().dataWidth.W)))
   val vlWriteBackInfoIn = new Bundle {
     val vlFromIntIsZero = Input(Bool())
     val vlFromIntIsVlmax = Input(Bool())

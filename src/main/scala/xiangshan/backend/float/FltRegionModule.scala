@@ -84,12 +84,10 @@ class FltRegionImp(
   val fpWen   = Wire(Vec(numFpWritePort, Bool()))
   val fpWaddr = Wire(Vec(numFpWritePort, UInt(FpPhyRegIdxWidth.W)))
   val fpWdata = Wire(Vec(numFpWritePort, UInt(XLEN.W)))
-  val fpDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(numFp, UInt(XLEN.W))))
 
-
-  FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRdata, fpWen, fpWaddr, fpWdata,
+  val fpRfDebug = FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRdata, fpWen, fpWaddr, fpWdata,
     bankNum = 1,
-    debugAllRData = fpDiffReadData,
+    exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest,
   )
 
   // These ids are global regfile writeback port indices from the active backend
@@ -453,10 +451,10 @@ class FltRegionImp(
     out.fpWbNext(i) := issuePipes(i).map(_.out.fpWbNext).filter(_.nonEmpty).map(_.get)
   }
 
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
+  if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffPhyFpRegState(numFp), delay = 2)
     difftest.coreid := in.fromTop.hartId
-    difftest.value := fpDiffReadData.get
+    difftest.value := fpRfDebug.get.tap()
   }
 
   private def issueQueueWbSources(

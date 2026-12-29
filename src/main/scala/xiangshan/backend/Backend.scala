@@ -41,7 +41,7 @@ import xiangshan.backend.dispatch.CoreDispatchTopDownIO
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.fu.vector.Bundles.VType
 import xiangshan.backend.fu.{FenceIO, FuConfig, PerfCounterIO}
-import xiangshan.backend.fu.NewCSR.PFEvent
+import xiangshan.backend.fu.NewCSR.{NewCSRDiff, PFEvent}
 import xiangshan.backend.regfile.RfWritePortBundle
 import xiangshan.backend.rob.Rob.{RobCoreTopDownIO, RobDebugRollingIO, RobLsqIO}
 import xiangshan.backend.trace.TraceCoreInterface
@@ -506,7 +506,6 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
 
   vecRegion.in.fromMem.vldS3WakeUp := io.mem.vldS3WakeUp
 
-  vecRegion.in.diff.foreach(_.diffVlRat := ctrlBlock.io.diff_vl_rat.get)
   vecRegion.in.fromVecExcpMod.r := vecExcpMod.o.toVPRF.r
   vecRegion.in.fromVecExcpMod.w := vecExcpMod.o.toVPRF.w
 
@@ -558,13 +557,13 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   //Todo here need change design
   csrio.vpu.setVtype.valid := commitVType.valid
   csrio.vpu.setVtype.bits := ZeroExt(vtype, XLEN)
-  csrio.vpu.diffVl.zip(vecRegion.out.diff).foreach { case (sink, source) =>
-    sink := source.diffVl
+
+  if (env.AlwaysBasicDiff || env.EnableDifftest) VerificationLayers.diff {
+    NewCSRDiff.emitDiffTrap()
   }
+
   csrio.vpu.dirtyVs := rob2csr.dirtyVs
   csrio.exception := ctrlBlock.io.robio.exception
-  csrio.diffCommitForTrap.zip(ctrlBlock.io.robio.diffCommitForTrap).foreach { case (sink, source) => sink := source }
-  ctrlBlock.io.robio.diffArchEvent.zip(csrio.diffArchEvent).foreach { case (sink, source) => sink := source }
   csrio.robDeqPtr := ctrlBlock.io.robio.robDeqPtr
   csrio.memExceptionVAddr := io.mem.exceptionAddr.vaddr
   csrio.memExceptionGPAddr := io.mem.exceptionAddr.gpaddr
