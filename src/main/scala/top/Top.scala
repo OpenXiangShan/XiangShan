@@ -98,6 +98,14 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
 
+  private val zhujiangNocConfig = Option.when(isZhuJiang) {
+    val params = soc.ZhuJiangParams.copy(
+      enableCapacity = misc.llcCapacityRange.isDefined,
+      enableBandwidth = misc.llcBandwidthRange.isDefined
+    )
+    ZhuJiangNoCTopology(NumCores, params, L3OuterBusWidth)
+  }
+  private val zhujiangMemNodes = zhujiangNocConfig.toSeq.flatMap(_.island.filter(_.nodeType == xijiang.NodeType.S))
   private val openLLCParams = p.alterPartial {
     case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
       enableBandwidth = misc.llcBandwidthRange.isDefined,
@@ -106,12 +114,29 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     )
   }
   val llcCapacity = misc.llcCapacityRange.map { address =>
-    val controller = LazyModule(new OpenLLCCapacityController(address)(openLLCParams))
+    val params = zhujiangNocConfig.fold(openLLCParams) { config =>
+      val directory = config.djParams
+      val homes = config.island.filter(_.nodeType == xijiang.NodeType.HF).map(_.bankId).distinct.size
+      require(directory.llcSets % directory.nrDirBank == 0)
+      p.alterPartial {
+        case OpenLLCParamKey => p(OpenLLCParamKey).copy(
+          ways = directory.llcWays,
+          sets = directory.llcSets / directory.nrDirBank,
+          banks = homes * directory.nrDirBank
+        )
+      }
+    }
+    val controller = LazyModule(new OpenLLCCapacityController(address)(params))
     controller.node := TLBuffer() := misc.device_xbar.get
     controller
   }
   val llcBandwidth = misc.llcBandwidthRange.map { address =>
-    val controller = LazyModule(new OpenLLCBandwidthController(address)(openLLCParams))
+    val params = zhujiangNocConfig.fold(openLLCParams) { config =>
+      p.alterPartial {
+        case OpenLLCParamKey => p(OpenLLCParamKey).copy(banks = zhujiangMemNodes.size, beatBytes = config.beBits)
+      }
+    }
+    val controller = LazyModule(new OpenLLCBandwidthController(address)(params))
     controller.node := TLBuffer() := misc.device_xbar.get
     controller
   }
@@ -258,12 +283,8 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
   }
 
-  private val zhujiangNocConfig = Option.when(isZhuJiang)(ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth))
   private val zhujiangCfgNodes = zhujiangNocConfig
     .map(_.island.filter(_.nodeType == xijiang.NodeType.HI))
-    .getOrElse(Seq.empty)
-  private val zhujiangMemNodes = zhujiangNocConfig
-    .map(_.island.filter(_.nodeType == xijiang.NodeType.S))
     .getOrElse(Seq.empty)
   val zhujiangMemMasters = zhujiangMemNodes.zipWithIndex.map { case (node, index) =>
     AXI4MasterNode(Seq(AXI4MasterPortParameters(
@@ -365,7 +386,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
     memory.viewAs[AXI4Bundle] <> misc.memory.elements.head._2
     val zhujiangParams = p.alterPartial {
-      case ZJParametersKey => ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth)
+      case ZJParametersKey => zhujiangNocConfig.get
       case ZJPerfBackendKey => XiangShanUtilityPerfBackend
       case HardwareAssertionKey => HwaParams(enable = false)
       case ZJLogUtilsOptionsKey => ZJLogUtilsOptions(
@@ -395,7 +416,21 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
     val zhujiang_opt = Option.when(isZhuJiang)(
       withClockAndReset(io.clock, io.reset) {
-        Module(new Zhujiang()(zhujiangParams))
+        val zj = Module(new Zhujiang()(zhujiangParams))
+        llcCapacity.foreach { controller =>
+          val port = zj.capacity.get
+          val capacity = controller.module.capacity
+          require(capacity.occupancy.head.getWidth == port.occupancy.head.getWidth)
+          port.wayMasks := capacity.wayMasks
+          capacity.occupancy := port.occupancy
+          capacity.events := port.events
+        }
+        llcBandwidth.foreach { controller =>
+          val (control, events) = zhujiang.ZhuJiangBandwidth(zj.bandwidth.get)(zhujiangParams)
+          controller.module.control <> control
+          controller.module.events := events
+        }
+        zj
       }
     )
 
