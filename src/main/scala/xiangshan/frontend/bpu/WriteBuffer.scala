@@ -42,6 +42,7 @@ import xiangshan.XSModule
  * @param hasFlush Whether the write buffer has a flush signal, used to reset the write buffer
  * @param hasInvalidate Whether external SRAM writes can invalidate clean shadows by set index
  * @param nameSuffix Suffix of name, used for clearer logging
+ * @param hasLookup Look up pending writes by physical row and set, independently of drain
 */
 class WriteBuffer[T <: WriteReqBundle](
     gen:           T,
@@ -52,15 +53,21 @@ class WriteBuffer[T <: WriteReqBundle](
     hasWayMask:    Boolean = false,
     hasFlush:      Boolean = false,
     hasInvalidate: Boolean = false,
+    hasLookup:     Boolean = false,
     nameSuffix:    String = ""
 )(implicit p: Parameters) extends XSModule {
   require(numEntries >= 0)
   require(numPorts >= 1)
   require(numPorts <= numEntries)
+  class LookupIO extends Bundle {
+    val setIdx: UInt            = Input(UInt(gen.setIdx.getWidth.W))
+    val rows:   Vec[ValidIO[T]] = Output(Vec(numPorts, Valid(gen)))
+  }
   class WriteBufferIO extends Bundle {
-    val write: Vec[ValidIO[T]]     = Vec(numPorts, Flipped(Valid(gen)))
-    val read:  Vec[DecoupledIO[T]] = Vec(numPorts, DecoupledIO(gen))
-    val full:  Vec[Bool]           = Output(Vec(numPorts, Bool()))
+    val lookup: Option[LookupIO]    = Option.when(hasLookup)(new LookupIO)
+    val write:  Vec[ValidIO[T]]     = Vec(numPorts, Flipped(Valid(gen)))
+    val read:   Vec[DecoupledIO[T]] = Vec(numPorts, DecoupledIO(gen))
+    val full:   Vec[Bool]           = Output(Vec(numPorts, Bool()))
     // A full miss overwrites a pending dirty entry.
     val overwrite:  Vec[Bool]             = Output(Vec(numPorts, Bool()))
     val takenMask:  Option[Vec[Bool]]     = Option.when(hasCnt)(Vec(numPorts, Input(Bool())))
@@ -93,6 +100,18 @@ class WriteBuffer[T <: WriteReqBundle](
   private val nextDirty       = WireInit(dirty)
   private val nextEntries     = WireInit(entries)
   private val nextShadowValid = WireInit(shadowValid)
+
+  // A row holds at most one slot for a given set. Search all dirty slots, not just
+  // the drain candidate. Clean shadows only participate in write coalescing.
+  io.lookup.foreach { lookup =>
+    lookup.rows.zipWithIndex.foreach { case (row, i) =>
+      val matches = entries(i).zip(dirty(i)).map { case (entry, pending) =>
+        pending && entry.setIdx === lookup.setIdx
+      }
+      row.valid := matches.reduce(_ || _)
+      row.bits  := Mux1H(matches, entries(i))
+    }
+  }
 
   private val writePortValid = VecInit(Seq.fill(numPorts)(false.B))
   private val writePortBits  = VecInit(Seq.fill(numPorts)(0.U.asTypeOf(gen.cloneType)))
