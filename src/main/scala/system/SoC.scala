@@ -252,12 +252,17 @@ trait HasPeripheralRanges {
   }.toMap
 
   def llcCapacityRange: Option[AddressSet] = Option.when(
-    soc.LLC == LLCType.OpenLLC && !p(top.UseExternalLLCKey) && soc.OpenLLCParamsOpt.exists(_.enableCapacity)
+    !p(top.UseExternalLLCKey) && (soc.LLC match {
+      case LLCType.OpenLLC => soc.OpenLLCParamsOpt.exists(_.enableCapacity)
+      case LLCType.ZhuJiang => soc.ZhuJiangParams.enableCapacity
+    })
   )(AddressSet(0x38060000L, 0xffff))
 
   def llcBandwidthRange: Option[AddressSet] = Option.when(
-    soc.LLC == LLCType.OpenLLC && !p(top.UseExternalLLCKey) && p(CHIIssue) == xscache.chi.Issue.Eb &&
-      soc.OpenLLCParamsOpt.exists(_.enableBandwidth)
+    !p(top.UseExternalLLCKey) && p(CHIIssue) == xscache.chi.Issue.Eb && (soc.LLC match {
+      case LLCType.OpenLLC => soc.OpenLLCParamsOpt.exists(_.enableBandwidth)
+      case LLCType.ZhuJiang => soc.ZhuJiangParams.enableBandwidth
+    })
   )(AddressSet(0x38070000L, 0xffff))
 
   def onChipPeripheralRanges: Map[String, AddressSet] = Map(
