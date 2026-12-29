@@ -88,6 +88,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule with HasDCacheParamete
     val ldout = Vec(LoadPipelineWidth, DecoupledIO(new MemExuOutput))
     val ld_raw_data = Vec(LoadPipelineWidth, Output(new LoadDataFromLQBundle))
     val ncOut = Vec(LoadPipelineWidth, DecoupledIO(new LsPipelineBundle))
+    val ncViolation = Vec(LoadPipelineWidth, Output(new NcViolation))
     val replay = Vec(LoadPipelineWidth, Decoupled(new LsPipelineBundle))
     val sbuffer = Vec(EnsbufferWidth, Decoupled(new DCacheWordReqWithVaddrAndPfFlag))
     val forward = Vec(LoadPipelineWidth, Flipped(new PipeLoadForwardQueryIO))
@@ -220,6 +221,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule with HasDCacheParamete
   loadQueue.io.ldout               <> io.ldout
   loadQueue.io.ld_raw_data         <> io.ld_raw_data
   loadQueue.io.ncOut               <> io.ncOut
+  io.ncViolation := loadQueue.io.ncViolation
   loadQueue.io.rob                 <> io.rob
   loadQueue.io.nuke_rollback       <> io.nuke_rollback
   loadQueue.io.nack_rollback       <> io.nack_rollback
@@ -300,9 +302,7 @@ class LsqWrapper(implicit p: Parameters) extends XSModule with HasDCacheParamete
   loadQueue.io.uncache.req.ready := false.B
   storeQueue.io.uncache.req.ready := false.B
   loadQueue.io.uncache.resp.valid := false.B
-  loadQueue.io.uncache.idResp.valid := false.B
   storeQueue.io.uncache.resp.valid := false.B
-  storeQueue.io.uncache.idResp.valid := false.B
   when(pendingstate === s_idle){
     when(selectLq){
       io.uncache.req <> loadQueue.io.uncache.req
@@ -318,17 +318,15 @@ class LsqWrapper(implicit p: Parameters) extends XSModule with HasDCacheParamete
   } .otherwise {
     io.uncache.resp <> storeQueue.io.uncache.resp
   }
-  when(io.uncache.idResp.bits.is2lq) {
-    loadQueue.io.uncache.idResp <> io.uncache.idResp
-  }.otherwise {
-    storeQueue.io.uncache.idResp <> io.uncache.idResp
-  }
+  // LQ also needs NC store ack to detect RAW violations.
+  loadQueue.io.uncache.idResp <> io.uncache.idResp
+  storeQueue.io.uncache.idResp.bits := io.uncache.idResp.bits
+  storeQueue.io.uncache.idResp.valid := io.uncache.idResp.valid && !io.uncache.idResp.bits.is2lq
 
   loadQueue.io.debugTopDown <> io.debugTopDown
   io.replayAllocate := loadQueue.io.replayAllocate
 
   assert(!(loadQueue.io.uncache.resp.valid && storeQueue.io.uncache.resp.valid))
-  assert(!(loadQueue.io.uncache.idResp.valid && storeQueue.io.uncache.idResp.valid))
   when (!io.uncacheOutstanding) {
     assert(!((loadQueue.io.uncache.resp.valid || storeQueue.io.uncache.resp.valid) && pendingstate === s_idle))
   }

@@ -1027,6 +1027,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     }
     lsq.io.ld_raw_data(i) <> loadUnits(i).io.lsq.ld_raw_data
     lsq.io.ncOut(i) <> loadUnits(i).io.lsq.nc_ldin
+    loadUnits(i).io.lsq.ncViolation := lsq.io.ncViolation(i)
     lsq.io.l2_hint.valid := l2_hint.valid
     lsq.io.l2_hint.bits.sourceId := l2_hint.bits.sourceId
     lsq.io.l2_hint.bits.isKeyword := l2_hint.bits.isKeyword
@@ -1161,6 +1162,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     // passdown to lsq (load s2)
     hybridUnits(i).io.ldu_io.lsq.nc_ldin.valid := false.B
     hybridUnits(i).io.ldu_io.lsq.nc_ldin.bits := DontCare
+    hybridUnits(i).io.ldu_io.lsq.ncViolation := 0.U.asTypeOf(new NcViolation)
     lsq.io.ldu.ldin(LduCnt + i) <> hybridUnits(i).io.ldu_io.lsq.ldin
     // Lsq to sta unit
     lsq.io.sta.storeMaskIn(StaCnt + i) <> hybridUnits(i).io.stu_io.st_mask_out

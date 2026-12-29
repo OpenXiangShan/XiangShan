@@ -558,6 +558,9 @@ class UncacheIdResp(implicit p: Parameters) extends DCacheBundle {
   val sid = UInt(UncacheBufferIndexWidth.W)
   val is2lq = Bool()
   val nc = Bool()
+  val robIdx = new RobPtr
+  val paddr = UInt(PAddrBits.W)
+  val mask = UInt((XLEN / 8).W)
 }
 
 class UncacheWordResp(implicit p: Parameters) extends DCacheBundle

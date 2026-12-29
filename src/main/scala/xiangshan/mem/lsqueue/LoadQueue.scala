@@ -183,6 +183,7 @@ class LoadQueue(implicit p: Parameters) extends XSModule
     val ldout = Vec(LoadPipelineWidth, DecoupledIO(new MemExuOutput))
     val ld_raw_data = Vec(LoadPipelineWidth, Output(new LoadDataFromLQBundle))
     val ncOut = Vec(LoadPipelineWidth, DecoupledIO(new LsPipelineBundle))
+    val ncViolation = Vec(LoadPipelineWidth, Output(new NcViolation))
     val replay = Vec(LoadPipelineWidth, Decoupled(new LsPipelineBundle))
   //  val refill = Flipped(ValidIO(new Refill))
     val tl_d_channel  = Input(new DcacheToLduForwardIO)
@@ -300,9 +301,11 @@ class LoadQueue(implicit p: Parameters) extends XSModule
   uncacheBuffer.io.redirect <> io.redirect
   uncacheBuffer.io.mmioOut <> io.ldout
   uncacheBuffer.io.ncOut <> io.ncOut
+  io.ncViolation := uncacheBuffer.io.ncViolation
   uncacheBuffer.io.mmioRawData <> io.ld_raw_data
   uncacheBuffer.io.rob <> io.rob
   uncacheBuffer.io.uncache <> io.uncache
+  uncacheBuffer.io.ldldVioCheckEnable := io.csrCtrl.ldld_vio_check_enable
 
   for ((buff, w) <- uncacheBuffer.io.req.zipWithIndex) {
     // from load_s3
