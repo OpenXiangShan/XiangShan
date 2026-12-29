@@ -243,7 +243,10 @@ class L1PrefetchMonitor(param : PrefetcherMonitorParam)(implicit p: Parameters) 
     enable := false.B
   }
 
-  val enableDynamicPrefetcher_const = Constantin.createRecord(s"${param.name}_enableDynamicPrefetcher${p(XSCoreParamsKey).HartId}", initValue = 1)
+  val enableDynamicPrefetcher_const = Constantin.createRecord(
+    s"${param.name}_enableDynamicPrefetcher${p(XSCoreParamsKey).HartId}",
+    initValue = param.dynamicPrefetcherDefault
+  )
   val enableDynamicPrefetcher = (enableDynamicPrefetcher_const === 1.U)
 
   when(!enableDynamicPrefetcher) {
@@ -317,6 +320,7 @@ abstract class PrefetcherMonitorParam {
   val LOW_CONF_INTERVAL = 200000
 
   val confidence = 1
+  val dynamicPrefetcherDefault = 1
 }
 
 object PrefetcherMonitorParam {
@@ -330,6 +334,7 @@ object PrefetcherMonitorParam {
 
 class StreamMonitorParam extends PrefetcherMonitorParam with HasL1PrefetchSourceParameter {
   override val name: String = "Stream"
+  override val dynamicPrefetcherDefault = 0
   override def isMyType(value: UInt) = value === L1_HW_PREFETCH_STREAM
 }
 
