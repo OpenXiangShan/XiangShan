@@ -1014,6 +1014,13 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.replace_access.bits.set := s3_idx
   io.replace_access.bits.way := OHToUInt(s3_way_en)
 
+  when (s3_valid && s3_store_denied) {
+    assert(s3_fire && !io.wb.valid && !io.replace_access.valid)
+    assert(!io.meta_write.valid && !io.data_write.valid && !io.tag_write.valid)
+    assert(!io.error_flag_write.valid && !io.prefetch_flag_write.valid && !io.access_flag_write.valid)
+    assert(io.store_hit_resp.valid && io.store_hit_resp.bits.tl_error.tl_denied && !io.store_hit_resp.bits.replay)
+  }
+
   io.replace_way.set.valid := GatedValidRegNext(s0_fire)
   io.replace_way.set.bits := s1_idx
   io.replace_way.dmWay := s1_dmWay
