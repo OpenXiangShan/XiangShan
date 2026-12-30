@@ -325,7 +325,7 @@ trait HaveAXI4MemPort {
         )
       ),
       beatBytes = L3OuterBusWidth / 8,
-      requestKeys = if (debugOpts.FPGAPlatform) Seq() else Seq(ReqSourceKey),
+      requestKeys = (if (debugOpts.FPGAPlatform) Seq() else Seq(ReqSourceKey)) ++ Seq(zhujiang.PrefetchTgtKey),
     )
   ))
 

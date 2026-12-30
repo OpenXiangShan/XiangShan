@@ -27,7 +27,7 @@ import difftest.fpga.DifftestMemCtrl
 import difftest.gateway.Gateway
 import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.diplomacy._
-import freechips.rocketchip.util.HeterogeneousBag
+import freechips.rocketchip.util.{BundleMap, HeterogeneousBag}
 import utility.{ChiselDB, ClockGate, Constantin, FileRegisters, GTimer, XSLog}
 import xiangshan.DebugOptionsKey
 import system._
@@ -43,7 +43,8 @@ class MemXbar(implicit p: Parameters) extends LazyModule
       name = "cpu_node",
       id = IdRange(0, 1 << 14),
       aligned = true
-    ))
+    )),
+    requestFields = if (debugOpts.UseYuQuan) Seq(zhujiang.PrefetchTgtField()) else Seq.empty
   )))
 
   val devNode = AXI4MasterNode(Seq(AXI4MasterPortParameters(
@@ -73,7 +74,8 @@ class MemXbar(implicit p: Parameters) extends LazyModule
         )
       ),
       beatBytes = L3OuterBusWidth / 8,
-      requestKeys = if (debugOpts.FPGAPlatform) Seq() else Seq(ReqSourceKey),
+      requestKeys = (if (debugOpts.FPGAPlatform) Seq() else Seq(ReqSourceKey)) ++
+        (if (debugOpts.UseYuQuan) Seq(zhujiang.PrefetchTgtKey) else Seq.empty),
     )
   ))
 
@@ -142,7 +144,11 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
   }
   val simAXIMem = Module(l_simAXIMem.module)
 
-  l_memXbar.io_cpuNode.elements.head._2 :<>= soc.memory.viewAs[AXI4Bundle].waiveAll
+  // The memory fabric advertises hint support only for YuQuan. Other SoC
+  // masters/backends may omit the optional key; preserve matches and default
+  // absent keys without weakening the required AXI channel connections.
+  BundleMap.waiveAndSetAlignedDefaults(l_memXbar.io_cpuNode.elements.head._2).squeezeAll :<>=
+    BundleMap.waiveAndSetFlippedDefaults(soc.memory.viewAs[AXI4Bundle]).squeezeAll
   l_memXbar.io_devNode.elements.head._2 <> l_simMMIO.io_mem.elements.head._2
   l_simAXIMem.io_axi4.elements.head._2 <> l_memXbar.io_memNode.elements.head._2
 
@@ -226,5 +232,5 @@ object XiangShanSim extends App {
   // tools: write cpp files
   ChiselDB.addToFileRegisters
   Constantin.addToFileRegisters
-  FileRegisters.write(fileDir = "./build")
+  FileRegisters.write(fileDir = sys.env.getOrElse("XS_BUILD_DIR", "./build"))
 }

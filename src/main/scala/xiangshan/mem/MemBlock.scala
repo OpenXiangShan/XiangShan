@@ -345,6 +345,8 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   val l2_pf_sender_opt = if (coreParams.L2CacheParamsOpt.isDefined &&
     (coreParams.prefetcher.nonEmpty || coreParams.dcacheParametersOpt.isDefined))
     Some(BundleBridgeSource(() => new L2PrefetchRecv)) else None
+  val hermes_sender_opt = if (coreParams.prefetcher.nonEmpty)
+    Some(BundleBridgeSource(() => Decoupled(new xscache.coupledL2.HermesRequest))) else None
   val l3_pf_sender_opt = if (coreParams.prefetcher.nonEmpty)
     Some(BundleBridgeSource(() => new PrefetchRecv)) else None
   val frontendBridge = LazyModule(new FrontendBridge)
@@ -833,8 +835,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     }.getOrElse(l2ReadPrefetch)
     sender.out.head._1 := request
   }
+  outer.hermes_sender_opt match {
+    case Some(sender) => sender.out.head._1 <> prefetcher.io.hermesReq
+    case None => prefetcher.io.hermesReq.ready := true.B
+  }
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr_valid := prefetcher.io.l1_pf_to_l3.addr_valid)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.addr := prefetcher.io.l1_pf_to_l3.addr)
+  outer.l3_pf_sender_opt.foreach(_.out.head._1.pc := prefetcher.io.l1_pf_to_l3.pc)
+  outer.l3_pf_sender_opt.foreach(_.out.head._1.hermes := prefetcher.io.l1_pf_to_l3.hermes)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_source :=  prefetcher.io.l1_pf_to_l3.pf_source)
   outer.l3_pf_sender_opt.foreach(_.out.head._1.pf_en := prefetcher.io.l1_pf_to_l3.pf_en)
   XSPerfAccumulate("prefetch_fire_l1", l1_pf_req.fire)
@@ -1327,6 +1335,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   io.outer_reri_errors_icache := RegNext(io.inner_reri_errors_icache)
   io.inner_hc_perfEvents <> RegNext(io.outer_hc_perfEvents)
   io.outer_l2PfCtrl := DelayN(io.ooo_to_mem.csrCtrl.pfCtrl.toL2PrefetchCtrl(), 2)
+  io.outer_l2PfCtrl.snPrefetchRetryPending := prefetcher.io.snPrefetchRetryPending
+  io.outer_l2PfCtrl.snPrefetchRetryGenerated := prefetcher.io.snPrefetchRetryGenerated
 
   // reset tree of MemBlock
   if (p(DebugOptionsKey).ResetGen) {

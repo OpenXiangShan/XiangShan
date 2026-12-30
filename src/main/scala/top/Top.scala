@@ -254,10 +254,11 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
   val zhujiangMemMaster = Option.when(isZhuJiang)(AXI4MasterNode(Seq(AXI4MasterPortParameters(
     masters = Seq(AXI4MasterParameters(
       name = "zhujiang-mem",
-      id = IdRange(0, zhujiangMemOutstanding),
+      id = IdRange(0, zhujiangMemOutstanding + 1),
       aligned = true,
       maxFlight = Some(1)
-    ))
+    )),
+    requestFields = Seq(zhujiang.PrefetchTgtField())
   ))))
 
   zhujiangMemMaster.foreach { master =>

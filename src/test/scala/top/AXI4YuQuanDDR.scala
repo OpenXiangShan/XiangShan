@@ -27,7 +27,7 @@ import freechips.rocketchip.amba.axi4.{
 }
 import freechips.rocketchip.diplomacy.{AddressSet, LazyModule, LazyModuleImp, RegionType, TransferSizes}
 import org.chipsalliance.cde.config.Parameters
-import utility.ClockGate
+import utility.{ClockGate, Constantin, XSPerfAccumulate}
 
 class YuQuanPreloadDoneHelper extends ExtModule {
   val clock = IO(Input(Clock()))
@@ -334,14 +334,15 @@ class AXI4YuQuanDDR(
       supportsRead = TransferSizes(1, beatBytes * burstLen),
       interleavedId = Some(0)
     )),
-    beatBytes = beatBytes
+    beatBytes = beatBytes,
+    requestKeys = Seq(zhujiang.PrefetchTgtKey)
   )))
 
   override lazy val module = new AXI4YuQuanDDRImp(this)
 }
 
 class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
-  val (in, _) = outer.node.in.head
+  val (in, edge) = outer.node.in.head
   dontTouch(in)
 
   private val yuquanAddrBits = OpenMc.AXI_PARAM.AXI_ADDRW
@@ -363,11 +364,20 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
     s"YuQuan AXI ID width is $yuquanIdBits, got ${in.ar.bits.id.getWidth}"
   )
 
+  require(
+    BigInt(edge.master.endId) <= OpenMc.sim.PrefetchReadCache.InternalIdBase,
+    s"Ordinary AXI ID range [0, ${edge.master.endId}) overlaps the controller's private prefetch tail"
+  )
+
   private def fitTo(x: UInt, width: Int): UInt =
     if (x.getWidth >= width) x(width - 1, 0)
     else Cat(0.U((width - x.getWidth).W), x)
 
   val mc      = Module(new OpenMc.sim.YuQuanDualChannel)
+  mc.io.prefetchEnable := Constantin.createRecord("yuquanDdrPrefetchEnable", initValue = false).orR
+  mc.io.prefetchEvents.elements.foreach { case (name, value) =>
+    XSPerfAccumulate(s"yuquan_prefetch_$name", value.asUInt)
+  }
   val preload = Module(new YuQuanPreloadDoneHelper)
   preload.clock := clock
   preload.reset := reset.asBool
@@ -414,7 +424,7 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
       d.len   := fitTo(s.len, 8)
       d.size  := fitTo(s.size, 3)
       d.burst := fitTo(s.burst, 2)
-      d.user  := 0.U
+      d.user  := (if (name == "AW") s.user.lift(zhujiang.PrefetchTgtKey).getOrElse(false.B) else false.B)
       d.qos   := fitTo(s.qos, 4)
     }
     when(src.fire) {

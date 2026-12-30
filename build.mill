@@ -156,6 +156,17 @@ trait ZhujiangCompat extends ChiselModule {
 
   def moduleDeps = Seq(`rocket-chip`(crossValue), utility(crossValue), difftest(crossValue))
 
+  object test extends SbtTests with TestModule.ScalaTest {
+    // Only the protocol regressions use this compatibility module. Standalone
+    // chip test tops depend on ZhuJiang's separate build and are not XS tests.
+    override def sources: T[Seq[PathRef]] = Task.Sources {
+      Seq(PathRef(pwd / "XSCache" / "ZhuJiang" / "src" / "test" / "scala" /
+        "zhujiang" / "device" / "bridge" / "axi"))
+    }
+
+    def ivyDeps: T[Agg[Dep]] = super.ivyDeps() ++ Agg(mvn"org.scalatest::scalatest:3.2.19")
+  }
+
   override def sources: T[Seq[PathRef]] = Task.Sources {
     Seq(
       PathRef(millSourcePath / "src" / "main" / "scala"),
@@ -196,6 +207,10 @@ object ChiselIOPMP extends Cross[ChiselIOPMP](ivys.chiselKeys)
 
 trait YuQuan extends ChiselModule {
   override def millSourcePath: Path = pwd / "YuQuan"
+
+  object test extends SbtTests with TestModule.ScalaTest {
+    def ivyDeps: T[Agg[Dep]] = super.ivyDeps() ++ Agg(mvn"org.scalatest::scalatest:3.2.19")
+  }
 }
 
 object YuQuan extends Cross[YuQuan](ivys.chiselKeys)
