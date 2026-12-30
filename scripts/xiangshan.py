@@ -679,23 +679,35 @@ def get_free_cores(n: int, max_retry: int = 120) -> Tuple[int, int, int]:
     def iter_bound_processes():
         for proc in psutil.process_iter(["cpu_affinity", "status", "name"]):
             try:
-                affinity = proc.info["cpu_affinity"]
+                affinity = set(proc.info["cpu_affinity"] or ())
                 if not affinity or len(affinity) > MAX_BOUND_CORES:
                     continue
-                if proc.info["status"] not in BOUND_TASK_STATUSES and not (
-                    proc.info["status"] == psutil.STATUS_SLEEPING
-                    and proc.name() == "sleep"
-                    and proc.cmdline()[:1] == [RESERVATION_NAME]
-                ):
+                status = proc.info["status"]
+                active = status in BOUND_TASK_STATUSES
+                if not active and status != psutil.STATUS_SLEEPING:
                     continue
-                yield proc
+
+                for thread in proc.threads():
+                    if thread.id == proc.pid:
+                        continue
+                    try:
+                        affinity.update(os.sched_getaffinity(thread.id))
+                        if not active:
+                            active = psutil.Process(thread.id).status() in BOUND_TASK_STATUSES
+                    except (ProcessLookupError, PermissionError, psutil.NoSuchProcess, psutil.AccessDenied):
+                        continue
+
+                if len(affinity) <= MAX_BOUND_CORES and (
+                    active or (proc.info["name"] == "sleep" and proc.cmdline()[:1] == [RESERVATION_NAME])
+                ):
+                    yield proc, affinity
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 pass
 
     def get_bound_core_counts() -> Counter:
         counts = Counter()
-        for proc in iter_bound_processes():
-            counts.update(proc.info["cpu_affinity"])
+        for _, affinity in iter_bound_processes():
+            counts.update(affinity)
         return counts
 
     def detect(n: int) -> Tuple[bool, int, int, int]:
