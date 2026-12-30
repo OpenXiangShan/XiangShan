@@ -260,10 +260,10 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     val v0RfWaddr = Wire(Vec(io.fromV0Wb.get.length, UInt(log2Up(V0PhyRegs).W)))
     val v0RfWdata = Wire(Vec(io.fromV0Wb.get.length, UInt(V0Data().dataWidth.W)))
 
-    val intRfDebug = IntRegFileBank(
+    IntRegFileBank(
       "IntRegFile", intSchdParams.numPregs, intPregNumBank,
       intRfRaddr, intRfRdata.get, intRfWen, intRfWaddr, intRfWdata,
-      exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
+      debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(DataPath.IntRfDiffKey)
     )
     FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
       bankNum = 1,
@@ -341,7 +341,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       // Delay of PhyRegFile should be same as RenameTable
       val difftest = DifftestModule(new DiffPhyIntRegState(intSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
-      difftest.value := intRfDebug.get.tap()
+      difftest.value := Regfile.tapDebugAll(DataPath.IntRfDiffKey)
     }
   }
   else if (param.isFpSchd) {
@@ -349,9 +349,9 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     val fpRfWen = Wire(Vec(io.fromFpWb.get.length, Bool()))
     val fpRfWaddr = Wire(Vec(io.fromFpWb.get.length, UInt(fpSchdParams.pregIdxWidth.W)))
     val fpRfWdata = Wire(Vec(io.fromFpWb.get.length, UInt(fpSchdParams.rfDataWidth.W)))
-    val fpRfDebug = FpRegFileSplit("FpRegFile", fpSchdParams.numPregs, splitNum, fpRfRaddr, fpRfRdata.get, fpRfWen, fpRfWaddr, fpRfWdata,
+    FpRegFileSplit("FpRegFile", fpSchdParams.numPregs, splitNum, fpRfRaddr, fpRfRdata.get, fpRfWen, fpRfWaddr, fpRfWdata,
       bankNum = 1,
-      exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
+      debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(DataPath.FpRfDiffKey)
     )
     fpRfWaddr := io.fromFpWb.get.map(x => RegEnable(x.pdest, x.wen)).toSeq
     fpRfWdata := io.fromFpWb.get.map(x => RegEnable(x.data, x.wen)).toSeq
@@ -365,7 +365,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       val difftest = DifftestModule(new DiffPhyFpRegState(fpSchdParams.numPregs), delay = 2)
       difftest.coreid := io.hartId
-      difftest.value := fpRfDebug.get.tap()
+      difftest.value := Regfile.tapDebugAll(DataPath.FpRfDiffKey)
     }
   }
   else {
@@ -382,8 +382,8 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     val vlRfWen = Wire(Vec(io.fromVlWb.get.length, Bool()))
     val vlRfWaddr = Wire(Vec(io.fromVlWb.get.length, UInt(log2Up(VlPhyRegs).W)))
     val vlRfWdata = Wire(Vec(io.fromVlWb.get.length, UInt(VlData().dataWidth.W)))
-    val vfRfDebug = VfRegFile("VfRegFile", vecSchdParams.numPregs, splitNum, vfRfRaddr, vfRfRdata.get, vfRfWen, vfRfWaddr, vfRfWdata,
-      exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
+    VfRegFile("VfRegFile", vecSchdParams.numPregs, splitNum, vfRfRaddr, vfRfRdata.get, vfRfWen, vfRfWaddr, vfRfWdata,
+      debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(DataPath.VfRfDiffKey)
     )
     VfRegFile("V0RegFile", V0PhyRegs, v0RfSplitNum, v0RfRaddr, v0RfRdata.get, v0RfWen, v0RfWaddr, v0RfWdata)
     FpRegFile("VlRegFile", VlPhyRegs, vlRfRaddr, vlRfRdata.get, vlRfWen, vlRfWaddr, vlRfWdata,
@@ -465,7 +465,7 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
     if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
       val difftest = DifftestModule(new DiffPhyVecRegState(vecDiffNumPregs), delay = 2)
       difftest.coreid := io.hartId
-      difftest.value := VecInit(vfRfDebug.get.tap().flatMap(x => Seq(x(63, 0), x(127, 64))))
+      difftest.value := VecInit(Regfile.tapDebugAll(DataPath.VfRfDiffKey).flatMap(x => Seq(x(63, 0), x(127, 64))))
     }
   }
 
@@ -773,6 +773,12 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
   io.uopTopDown.uopsIssued := uopsIssued
   io.uopTopDown.uopsIssuedCnt := uopsIssuedCnt
   io.uopTopDown.noStoreIssued := noStoreIssued
+}
+
+object DataPath {
+  object IntRfDiffKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
+  object FpRfDiffKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
+  object VfRfDiffKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
 }
 
 class DataPathIO()(implicit p: Parameters, params: BackendParams, param: SchdBlockParams) extends XSBundle {

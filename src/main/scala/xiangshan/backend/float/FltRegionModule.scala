@@ -27,7 +27,7 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.{FpRFReadArbiter, RFRdArbParams}
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.FuType
-import xiangshan.backend.regfile.FpRegFile
+import xiangshan.backend.regfile.{FpRegFile, Regfile}
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.float.FltRegionModule._
 import xiangshan.backend.vector.fu.VecFuConfig
@@ -85,9 +85,9 @@ class FltRegionImp(
   val fpWaddr = Wire(Vec(numFpWritePort, UInt(FpPhyRegIdxWidth.W)))
   val fpWdata = Wire(Vec(numFpWritePort, UInt(XLEN.W)))
 
-  val fpRfDebug = FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRdata, fpWen, fpWaddr, fpWdata,
+  FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRdata, fpWen, fpWaddr, fpWdata,
     bankNum = 1,
-    exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest,
+    debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(FltRegionModule.FpRfDiffKey),
   )
 
   // These ids are global regfile writeback port indices from the active backend
@@ -454,7 +454,7 @@ class FltRegionImp(
   if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffPhyFpRegState(numFp), delay = 2)
     difftest.coreid := in.fromTop.hartId
-    difftest.value := fpRfDebug.get.tap()
+    difftest.value := Regfile.tapDebugAll(FltRegionModule.FpRfDiffKey)
   }
 
   private def issueQueueWbSources(
@@ -520,6 +520,8 @@ class FltRegionImp(
 }
 
 object FltRegionModule {
+  object FpRfDiffKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
+
   class In(implicit p: Parameters, param: RegionParam) extends XSBundle {
     val intRegion = backendParams.getIntRegionParam
     val vecRegion = backendParams.getVecRegionParam

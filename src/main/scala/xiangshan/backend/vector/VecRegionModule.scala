@@ -28,7 +28,7 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.RdConfig.RdConfig
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles.Vxrm
-import xiangshan.backend.regfile.{FpRegFile, PregParams, VfRegFile}
+import xiangshan.backend.regfile.{FpRegFile, PregParams, Regfile, VfRegFile}
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.vector.VecIssueQueue.{BypassDelay, WakeUpBundle}
 import xiangshan.backend.vector.VecRegionModule._
@@ -97,16 +97,15 @@ class VecRegionImp(
   val vlWaddr = Wire(Vec(numVlWritePort, UInt(VlPhyRegIdxWidth.W)))
   val vlWdata = Wire(Vec(numVlWritePort, UInt(vlWidth.W)))
 
-  val vpRfDebug = VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
-    exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest
+  VfRegFile("VfRegFile", VfPhyRegs, 1, vpRaddr, vpRdata, Seq(vpWen), vpWaddr, vpWdata,
+    debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(VecRegionModule.VfRfDiffKey)
   )
 
-  private val vlRfDebug = FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRdata, vlWen, vlWaddr, vlWdata,
+  FpRegFile("VlRegFile", VlPhyRegs, vlRaddr, vlRdata, vlWen, vlWaddr, vlWdata,
     bankNum = 1,
     isVlRegfile = true,
-    exposeDebugAll = env.AlwaysBasicDiff || env.EnableDifftest,
+    debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(VecRegionModule.VlDiffReadDataKey),
   )
-  vlRfDebug.foreach(d => utility.VerificationLayers.expose(VecRegionModule.VlDiffReadDataKey, d.parts.head))
 
   // These ids are global regfile writeback port indices from the active backend
   // configuration, not a per-region subset.
@@ -410,7 +409,7 @@ class VecRegionImp(
     val vecDiffNumPregs = VLEN / diffNumWidth * backendParams.vfPregParams.numEntries
     val difftest = DifftestModule(new DiffPhyVecRegState(vecDiffNumPregs), delay = 2)
     difftest.coreid := in.fromTop.hartId
-    difftest.value := VecInit(vpRfDebug.get.tap().flatMap(x => Seq(x(63, 0), x(127, 64))))
+    difftest.value := VecInit(Regfile.tapDebugAll(VecRegionModule.VfRfDiffKey).flatMap(x => Seq(x(63, 0), x(127, 64))))
   }
 
   private def issueQueueWbSources(
@@ -476,6 +475,7 @@ class VecRegionImp(
 }
 
 object VecRegionModule {
+  object VfRfDiffKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
   object VlDiffReadDataKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
 
   class In(implicit p: Parameters, param: RegionParam) extends XSBundle {
