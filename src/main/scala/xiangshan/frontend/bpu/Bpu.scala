@@ -114,7 +114,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   sc.io.enable          := ctrl.scEnable && ctrl.mbtbEnable
   ittage.io.enable      := ctrl.ittageEnable && ctrl.mbtbEnable
   ras.io.enable         := ctrl.rasEnable && ctrl.mbtbEnable
-  ptage.io.enable       := true.B
+  ptage.io.enable       := ctrl.ptageEnable
   // For some reason s0 stalled, usually FTQ Full
   private val s0_stall = Wire(Bool())
 

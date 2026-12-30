@@ -168,6 +168,8 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   private val s1_bankIdx   = RegEnable(s0_bankIdx, s0_fire)
   private val s1_useful    = RegEnable(s0_useful, s0_fire)
   private val s1_pairConf  = RegEnable(s0_pairConf, s0_fire)
+  // the BPU moves on while this predictor is disabled, so what s1 holds is stale by the time it is enabled again
+  when(!io.enable)(s1_entangled := false.B)
 
   // an entangled lookup must have been keyed by the start pc of the group that precedes the one it predicts
   private val s0_debugKeyPc = Option.when(!env.FPGAPlatform)(RegEnable(a0_startPc, s0_fire))
@@ -292,7 +294,7 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   // nor used as a second block.
   private val t0_holdable = t0_valid && t0_meta.entangled && t0_representable
 
-  when(io.redirect) {
+  when(io.redirect || !io.enable) {
     pending.valid := false.B
   }.elsewhen(t0_valid) {
     pending.valid            := t0_holdable

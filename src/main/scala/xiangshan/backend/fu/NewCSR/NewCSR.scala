@@ -1577,6 +1577,8 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   io.status.custom.bpCtrl.ubtbEnable   := sbpctl.regOut.UBTB_ENABLE.asBool
   io.status.custom.bpCtrl.abtbEnable   := sbpctl.regOut.ABTB_ENABLE.asBool
+  // pTAGE control will be added after NEMU have this bit
+  io.status.custom.bpCtrl.ptageEnable  := true.B
   io.status.custom.bpCtrl.mbtbEnable   := sbpctl.regOut.MBTB_ENABLE.asBool
   io.status.custom.bpCtrl.tageEnable   := sbpctl.regOut.TAGE_ENABLE.asBool
   io.status.custom.bpCtrl.scEnable     := sbpctl.regOut.SC_ENABLE.asBool
