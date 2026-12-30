@@ -3,6 +3,25 @@ name: Performance Regression Build
 on:
   workflow_call:
     inputs:
+      num_cores:
+        description: "Simulated cores (match the checkpoint hart count)"
+        required: false
+        default: "1"
+        type: string
+      llc:
+        description: "LLC backend"
+        required: false
+        default: "OpenLLC"
+        type: string
+      emu_threads:
+        description: "Host threads per EMU (auto: Verilator 8, otherwise 1)"
+        required: false
+        default: "auto"
+        type: string
+      benchmark_type:
+        description: Optional checkpoint profile for pre-build hart validation
+        required: false
+        type: string
       test_branch:
         description: Branch or commit to build
         required: true
@@ -67,6 +86,24 @@ jobs:
       SPEC_DIR: ${{ steps.set_env.outputs.SPEC_DIR }}
       CST_FILE: ${{ steps.build.outputs.CST_FILE }}
     steps:
+      - name: Check hardware and checkpoint compatibility
+        env:
+          CORES: ${{ inputs.num_cores }}
+          PROFILE: ${{ inputs.benchmark_type }}
+          LLC_BACKEND: ${{ inputs.llc }}
+          THREADS: ${{ inputs.emu_threads }}
+        run: |
+          [[ "$CORES" =~ ^(1|2)$ && "$LLC_BACKEND" =~ ^(OpenLLC|ZhuJiang)$ && "$THREADS" =~ ^(auto|1|2|4|8)$ ]] || exit 1
+          case "$PROFILE" in
+            custom|'') exit 0 ;; # User-supplied workloads or scheduled builds without a profile.
+            spec06-rva23-novec-gcc16-2harts-*) expected=2 ;;
+            *) expected=1 ;;
+          esac
+          if [[ "$CORES" != "$expected" ]]; then
+            echo "::error::$PROFILE requires num_cores=$expected, got $CORES"
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
@@ -85,6 +122,9 @@ jobs:
           echo "DATE=${DATE}" >> "$GITHUB_OUTPUT"
 
           SPEC_TAG="-${{ inputs.xs_config }}"
+          if [[ "${{ inputs.num_cores }}:${{ inputs.llc }}:${{ inputs.emu_threads }}" != '1:OpenLLC:auto' ]]; then
+            SPEC_TAG+="-${{ inputs.num_cores }}c-${{ inputs.llc }}-${{ inputs.emu_threads }}t-${{ inputs.emulator }}-db${{ inputs.enable_db }}-rolling${{ inputs.enable_rolling }}"
+          fi
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -117,8 +157,9 @@ jobs:
           if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
               --config "${{ inputs.xs_config }}" \
+              --num-cores "${{ inputs.num_cores }}" --llc "${{ inputs.llc }}" \
               --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
-              --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
+              --threads "${{ inputs.emu_threads != 'auto' && inputs.emu_threads || (inputs.emulator == 'verilator' && '8' || '1') }}" \
               --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
               --llvm-profdata llvm-profdata --trace-fst \
               --emulator ${{ inputs.emulator }} \
