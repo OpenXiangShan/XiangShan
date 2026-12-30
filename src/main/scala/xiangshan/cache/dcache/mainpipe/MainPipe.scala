@@ -470,6 +470,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   )
 
   // For a store req, it either hits and goes to s3, or miss and enter miss queue immediately
+  val s2_store_denied = s2_req.miss && s2_req.isStore && s2_l2_error.tl_denied
   val s2_replace_block = io.replace.block && io.replace.req.valid
   val s2_req_miss_without_data = Mux(s2_valid, s2_req.miss && !io.refill_info.valid, false.B)
   val s2_can_go_to_mq_no_data = (s2_req_miss_without_data && RegEnable(s2_req_miss_without_data && !io.mainpipe_info.s2_replay_to_mq, false.B, s2_valid)) // miss_req in s2 but refill data is invalid, can block 1 cycle
@@ -560,12 +561,14 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val (_, probe_shrink_param, probe_new_coh) = s3_coh.onProbe(s3_req.probe_param)
   val (_, miss_shrink_param, _) = s3_coh.onCacheControl(M_FLUSH)
 
-  val miss_update_meta = s3_req.miss
+  val s3_store_denied = RegEnable(s2_store_denied, s2_fire_to_s3)
+  val s3_allow_refill = s3_req.miss && !s3_store_denied
+  val miss_update_meta = s3_allow_refill
   val probe_update_meta = s3_req.probe && s3_tag_match && s3_coh =/= probe_new_coh
   val store_update_meta = s3_req.isStore && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh
   val amo_update_meta = s3_req.isAMO && !s3_req.probe && s3_hit_coh =/= s3_new_hit_coh && !s3_sc_fail
   val amo_wait_amoalu = s3_req.isAMO && s3_req.cmd =/= M_XLR && s3_req.cmd =/= M_XSC && !isAMOCAS(s3_req.cmd)
-  val update_meta = (miss_update_meta || probe_update_meta || store_update_meta || amo_update_meta) && !s3_req.replace
+  val update_meta = !s3_store_denied && (miss_update_meta || probe_update_meta || store_update_meta || amo_update_meta) && !s3_req.replace
 
   def missCohGen(cmd: UInt, param: UInt, dirty: Bool) = {
     val c = categorize(cmd)
@@ -681,7 +684,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
 
   val banked_amo_wmask = UIntToOH(s3_req.word_idx)
-  val update_data = s3_req.miss || s3_store_hit || s3_can_do_amo_write
+  val update_data = s3_allow_refill || s3_store_hit || s3_can_do_amo_write
 
   // generate write data
   // AMO hits
@@ -726,7 +729,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     )
   }
   val s3_amo_data_merged_reg = RegEnable(s3_amo_data_merged, do_amoalu)
-  val miss_wb = s3_req.miss && s3_need_replacement && s3_coh.state =/= ClientStates.Nothing
+  val miss_wb = s3_allow_refill && s3_need_replacement && s3_coh.state =/= ClientStates.Nothing
   val probe_wb = s3_req.probe
   val replace_wb = s3_req.replace
   val need_wb = miss_wb || probe_wb || replace_wb
@@ -742,12 +745,12 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s3_probe_can_go = s3_req.probe && io.wb.ready && (io.meta_write.ready || !probe_update_meta)
   val s3_store_can_go = s3_req.source === STORE_SOURCE.U && !s3_req.probe && (io.meta_write.ready || !store_update_meta) && (io.data_write.ready || !update_data) && !s3_req.miss
   val s3_amo_can_go = s3_amo_hit && (io.meta_write.ready || !amo_update_meta) && (io.data_write.ready || !update_data) && (s3_s_amoalu || !amo_wait_amoalu) || s3_sc_fail
-  val s3_miss_can_go = s3_req.miss &&
+  val s3_miss_can_go = s3_store_denied || (s3_allow_refill &&
     (io.meta_write.ready || !amo_update_meta) &&
     (io.data_write.ready || !update_data) &&
     (s3_s_amoalu || !amo_wait_amoalu) &&
     io.tag_write.ready &&
-    io.wb.ready
+    io.wb.ready)
   val s3_replace_nothing = s3_req.replace && s3_coh.state === ClientStates.Nothing
   val s3_replace_can_go = s3_req.replace && (s3_replace_nothing || io.wb.ready)
   val s3_can_go = s3_probe_can_go || s3_store_can_go || s3_amo_can_go || s3_miss_can_go || s3_replace_can_go
@@ -776,7 +779,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
     )
   )
   val banked_wmask = Mux(
-    s3_req.miss,
+    s3_allow_refill,
     banked_full_wmask,
     Mux(
       s3_store_hit,
@@ -863,12 +866,14 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_isAMO = RegEnable(s1_isAMO, s1_fire)
   io.store_replay_resp.valid := s2_valid && (s2_can_go_to_mq && replay && s2_req.isStore || s2_grow_perm_fail && s2_isStore)
   io.store_replay_resp.bits.data := DontCare
+  io.store_replay_resp.bits.tl_error := 0.U.asTypeOf(new TLError())
   io.store_replay_resp.bits.miss := true.B // s2_can_go_to_mq && replay
   io.store_replay_resp.bits.replay := true.B // s2_grow_perm_fail
   io.store_replay_resp.bits.id := s2_req.id
 
   io.store_hit_resp.valid := s3_valid && (s3_store_can_go || (s3_miss_can_go && s3_req.isStore))
   io.store_hit_resp.bits.data := DontCare
+  io.store_hit_resp.bits.tl_error := Mux(s3_store_denied, s3_l2_error_wb, 0.U.asTypeOf(new TLError()))
   io.store_hit_resp.bits.miss := false.B
   io.store_hit_resp.bits.replay := false.B
   io.store_hit_resp.bits.id := s3_req.id
@@ -915,16 +920,16 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   // if we use (prefetch_flag && meta =/= ClientStates.Nothing) for prefetch check
   // prefetch_flag_write can be omited
-  io.prefetch_flag_write.valid := s3_fire && s3_req.miss
+  io.prefetch_flag_write.valid := s3_fire && s3_allow_refill
   io.prefetch_flag_write.bits.idx := s3_idx
   io.prefetch_flag_write.bits.way_en := s3_way_en
   io.prefetch_flag_write.bits.source := s3_req.pf_source
 
   // regenerate repl_way & repl_coh
-  io.bloom_filter_query.set.valid := s2_fire_to_s3 && s2_req.miss && !isFromL1Prefetch(s2_repl_pf) && s2_repl_coh.isValid() && isFromL1Prefetch(s2_req.pf_source)
+  io.bloom_filter_query.set.valid := s2_fire_to_s3 && !s2_store_denied && s2_req.miss && !isFromL1Prefetch(s2_repl_pf) && s2_repl_coh.isValid() && isFromL1Prefetch(s2_req.pf_source)
   io.bloom_filter_query.set.bits.addr := io.bloom_filter_query.set.bits.get_addr(Cat(s2_repl_tag, get_untag(s2_req.vaddr))) // the evict block address
 
-  io.bloom_filter_query.clr.valid := s3_fire && isFromL1Prefetch(s3_req.pf_source)
+  io.bloom_filter_query.clr.valid := s3_fire && !s3_store_denied && isFromL1Prefetch(s3_req.pf_source)
   io.bloom_filter_query.clr.bits.addr := io.bloom_filter_query.clr.bits.get_addr(s3_req.addr)
 
   XSPerfAccumulate("mainpipe_update_prefetchArray", io.prefetch_flag_write.valid)
@@ -935,24 +940,24 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   XSPerfAccumulate("mainpipe_slot_conflict_1_3", (s1_idx === s3_idx && s1_way_en === s3_way_en && s1_req.miss && s3_req.miss && s1_valid && s3_valid))
   XSPerfAccumulate("mainpipe_slot_conflict_2_3", (s2_idx === s3_idx && s2_way_en === s3_way_en && s2_req.miss && s3_req.miss && s2_valid && s3_valid))
   // probe / replace will not update access bit
-  io.access_flag_write.valid := s3_fire && !s3_req.probe && !s3_req.replace
+  io.access_flag_write.valid := s3_fire && !s3_store_denied && !s3_req.probe && !s3_req.replace
   io.access_flag_write.bits.idx := s3_idx
   io.access_flag_write.bits.way_en := s3_way_en
   // io.access_flag_write.bits.flag := true.B
   io.access_flag_write.bits.flag :=Mux(s3_req.miss, s3_req.access, true.B)
 
-  io.tag_write.valid := s3_fire && s3_req.miss
+  io.tag_write.valid := s3_fire && s3_allow_refill
   io.tag_write.bits.idx := s3_idx
   io.tag_write.bits.way_en := s3_way_en
   io.tag_write.bits.tag := get_tag(s3_req.addr)
   io.tag_write.bits.ecc := DontCare // generate ecc code in tagArray
   io.tag_write.bits.vaddr := s3_req.vaddr
 
-  io.tag_write_intend := s3_req.miss && s3_valid
+  io.tag_write_intend := s3_allow_refill && s3_valid
   XSPerfAccumulate("fake_tag_write_intend", io.tag_write_intend && !io.tag_write.valid)
   XSPerfAccumulate("mainpipe_tag_write", io.tag_write.valid)
 
-  io.replace.req.valid := s2_valid && s2_need_eviction && !s2_refill_tag_eq_way
+  io.replace.req.valid := s2_valid && !s2_store_denied && s2_need_eviction && !s2_refill_tag_eq_way
   io.replace.req.bits.addr := get_block_addr(Cat(s2_tag, get_untag(s2_req.vaddr)))
   io.replace.req.bits.vaddr := s2_req.vaddr
 
@@ -1005,16 +1010,23 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.wb.bits.miss_id := s3_req.miss_id
 
   // update plru in main pipe s3
-  io.replace_access.valid := GatedValidRegNext(s2_fire_to_s3) && !s3_req.probe && (s3_req.miss || ((s3_req.isAMO || s3_req.isStore) && s3_hit))
+  io.replace_access.valid := GatedValidRegNext(s2_fire_to_s3) && !s3_store_denied && !s3_req.probe && (s3_req.miss || ((s3_req.isAMO || s3_req.isStore) && s3_hit))
   io.replace_access.bits.set := s3_idx
   io.replace_access.bits.way := OHToUInt(s3_way_en)
+
+  when (s3_valid && s3_store_denied) {
+    assert(s3_fire && !io.wb.valid && !io.replace_access.valid)
+    assert(!io.meta_write.valid && !io.data_write.valid && !io.tag_write.valid)
+    assert(!io.error_flag_write.valid && !io.prefetch_flag_write.valid && !io.access_flag_write.valid)
+    assert(io.store_hit_resp.valid && io.store_hit_resp.bits.tl_error.tl_denied && !io.store_hit_resp.bits.replay)
+  }
 
   io.replace_way.set.valid := GatedValidRegNext(s0_fire)
   io.replace_way.set.bits := s1_idx
   io.replace_way.dmWay := s1_dmWay
 
   // send evict hint to sms
-  val sms_agt_evict_valid = s2_valid && s2_req.miss && s2_fire_to_s3
+  val sms_agt_evict_valid = s2_valid && !s2_store_denied && s2_req.miss && s2_fire_to_s3
   io.sms_agt_evict_req.valid := GatedValidRegNext(sms_agt_evict_valid)
   io.sms_agt_evict_req.bits.vaddr := RegEnable(Cat(s2_repl_tag(tagBits - 1, 2), s2_req.vaddr(13,12), 0.U((VAddrBits - tagBits).W)), sms_agt_evict_valid)
 

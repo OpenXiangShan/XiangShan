@@ -46,7 +46,7 @@ class FakeDCache()(implicit p: Parameters) extends XSModule with HasDCacheParame
   //io.lsu.lsq.bits := DontCare
   // to Store Buffer
   io.lsu.store.req.ready := true.B
-  io.lsu.store.main_pipe_hit_resp := DontCare
+  io.lsu.store.main_pipe_hit_resp := 0.U.asTypeOf(io.lsu.store.main_pipe_hit_resp)
   //io.lsu.store.refill_hit_resp := DontCare
   io.lsu.store.replay_resp := DontCare
   io.lsu.store.main_pipe_hit_resp.valid := RegNext(io.lsu.store.req.valid)
