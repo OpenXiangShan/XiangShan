@@ -490,6 +490,7 @@ class DCacheWordRespWithError(implicit p: Parameters) extends BaseDCacheWordResp
 
 class DCacheLineResp(implicit p: Parameters) extends DCacheBundle
 {
+  val tl_error = new TLError()
   val data   = UInt((cfg.blockBytes * 8).W)
   // cache req missed, send it to miss queue
   val miss   = Bool()

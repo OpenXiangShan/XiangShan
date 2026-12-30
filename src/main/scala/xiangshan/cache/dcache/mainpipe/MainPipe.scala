@@ -866,12 +866,14 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_isAMO = RegEnable(s1_isAMO, s1_fire)
   io.store_replay_resp.valid := s2_valid && (s2_can_go_to_mq && replay && s2_req.isStore || s2_grow_perm_fail && s2_isStore)
   io.store_replay_resp.bits.data := DontCare
+  io.store_replay_resp.bits.tl_error := 0.U.asTypeOf(new TLError())
   io.store_replay_resp.bits.miss := true.B // s2_can_go_to_mq && replay
   io.store_replay_resp.bits.replay := true.B // s2_grow_perm_fail
   io.store_replay_resp.bits.id := s2_req.id
 
   io.store_hit_resp.valid := s3_valid && (s3_store_can_go || (s3_miss_can_go && s3_req.isStore))
   io.store_hit_resp.bits.data := DontCare
+  io.store_hit_resp.bits.tl_error := Mux(s3_store_denied, s3_l2_error_wb, 0.U.asTypeOf(new TLError()))
   io.store_hit_resp.bits.miss := false.B
   io.store_hit_resp.bits.replay := false.B
   io.store_hit_resp.bits.id := s3_req.id
