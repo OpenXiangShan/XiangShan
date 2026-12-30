@@ -93,7 +93,7 @@ trait MMPMAMethod extends PMAConst with PMAMethod with PMPReadWriteMethodBare {
     }}
 
     val addr_map = (0 until num).map{ i => {
-      val next_cfg = if (i == 0) 0.U.asTypeOf(new PMPConfig()) else cfg(i-1)
+      val next_cfg = if (i == num - 1) 0.U.asTypeOf(new PMPConfig()) else cfg(i + 1)
       RegField(
         n = PMXLEN,
         r = ZeroExt(read_addr(cfg(i))(addr(i)), PMXLEN),
