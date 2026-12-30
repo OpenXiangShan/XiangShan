@@ -396,7 +396,7 @@ $(RLP_STAMP):
 	@rm -f $(@D)/.rlp-qos-*
 	@touch $@
 
-RLP_SOURCES := XSCache/src/test/scala/ZhuJiangBridge.scala $(shell find XSCache/src/main/scala YuQuan/src/main/scala XSCache/ZhuJiang/src/main/scala -name '*.scala' 2>/dev/null)
+RLP_SOURCES := XSCache/src/test/scala/ZhuJiangBridge.scala $(shell find XSCache/src/main/scala YuQuan/src/main/scala XSCache/ZhuJiang/src/main/scala XSCache/ZhuJiang/xs-utils/src/main/scala -name '*.scala' 2>/dev/null)
 $(TOP_V): $(SCALA_FILE) $(RLP_STAMP) $(RLP_SOURCES)
 	mkdir -p $(@D)
 	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) \
