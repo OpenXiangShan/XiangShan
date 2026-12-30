@@ -65,7 +65,7 @@ class InstrUncacheEntry(edge: TLEdgeOut)(implicit p: Parameters) extends InstrUn
   // receive request from InstrUncache
   io.req.ready := state === State.Invalid
   private val reqReg      = RegEnable(io.req.bits, 0.U.asTypeOf(io.req.bits), io.req.fire)
-  private val alignedAddr = reqReg.addr(reqReg.addr.getWidth - 1, log2Ceil(MmioBusBytes))
+  private val alignedAddr = reqReg.addr(PAddrBits - 1, log2Ceil(MmioBusBytes))
 
   // we need 4B of 2B-aligned data from mmio bus, but mmio bus is (MmioBusBytes)B-aligned (by default 8B-aligned),
   // so, if addr(2, 1) is 2'b11, this 4B will cross the bus boundary, we should resend request to get latter 2B of data.
