@@ -374,9 +374,13 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
     else Cat(0.U((width - x.getWidth).W), x)
 
   val mc      = Module(new OpenMc.sim.YuQuanDualChannel)
-  mc.io.prefetchEnable := Constantin.createRecord("yuquanDdrPrefetchEnable", initValue = false).orR
+  mc.io.prefetchEnable := Constantin.createRecord(
+    "yuquanDdrPrefetchEnable", initValue = p(xscache.coupledL2.HermesDdrDefault)
+  )
   mc.io.prefetchEvents.elements.foreach { case (name, value) =>
-    XSPerfAccumulate(s"yuquan_prefetch_$name", value.asUInt)
+    if (name != "issueIndex" && name != "bindIndex") {
+      XSPerfAccumulate(s"yuquan_prefetch_$name", value.asUInt)
+    }
   }
   val preload = Module(new YuQuanPreloadDoneHelper)
   preload.clock := clock

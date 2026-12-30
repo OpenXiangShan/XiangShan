@@ -53,6 +53,17 @@ TEST_FILE = $(shell find ./src/test/scala -name '*.scala')
 CONFIG ?= DefaultConfig
 NUM_CORES ?= 1
 ISSUE ?= E.b
+ifeq ($(CONFIG),DefaultConfig)
+LLC ?= ZhuJiang
+ifeq ($(LLC),ZhuJiang)
+ifeq ($(filter 1,$(WITH_DRAMSIM3) $(WITH_MCSIM)),)
+WITH_YUQUAN ?= 1
+endif
+ifeq ($(WITH_YUQUAN),1)
+WITH_CONSTANTIN ?= 1
+endif
+endif
+endif
 LLC ?= OpenLLC
 
 SUPPORT_CHI_ISSUE = B C E.b
@@ -254,6 +265,9 @@ ifeq ($(WITH_YUQUAN),1)
 override SIM_ARGS += --with-yuquan
 EMU_BACKEND_ARGS += WITH_EXTERNAL_MEMORY_BACKEND=1
 EMU_BACKEND_ARGS += EXTERNAL_MEMORY_BACKEND_MK=$(abspath ./YuQuan/simulation/Makefile.difftest.mk)
+else
+# Match the generated SimTop to the backend linked by DiffTest.
+override SIM_ARGS += --without-yuquan
 endif
 
 # OpenIOMMU is enabled only for the configuration that provides the BOSC
@@ -329,6 +343,9 @@ comma := ,
 splitcomma = $(foreach w,$(subst $(comma), ,$1),$(if $(strip $w),$w))
 override SIM_ARGS += $(foreach c,$(call splitcomma,$(FIRRTL_COVER)),--extract-$(c)-cover)
 endif
+
+# The external DDR model is only linked into SimTop.
+TOPMAIN_ARGS += --without-yuquan
 
 # use RELEASE_ARGS for TopMain by default
 ifeq ($(or $(PLDM),$(FPGA)), 1)
