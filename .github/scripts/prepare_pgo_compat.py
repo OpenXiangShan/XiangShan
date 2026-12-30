@@ -40,7 +40,20 @@ def prepare(root, output, workflow_sha):
     difftest = root / "difftest"
     recipe = difftest / "pgo.mk"
     before = recipe.read_bytes()
-    patch_sha = digest(PATCH.read_bytes())
+    patch = PATCH.read_bytes()
+    # DiffTest #1102 pins both the perf and instrumentation training runs.
+    # Keep exact context checks for both versions of the recipe.
+    if b"PGO_RUN = sh scripts/pgo/run_pinned.sh $(PGO_THREADS)" in before.splitlines():
+        patch = patch.replace(b"$(PGO_TARGET).pre-bolt $(PGO_RUN_OPT)",
+                              b"$(PGO_RUN) $(PGO_TARGET).pre-bolt $(PGO_RUN_OPT)")
+        patch = patch.replace(b"($(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT)",
+                              b"($(PGO_RUN) $(PGO_DIR)/emu.instrumented $(PGO_RUN_OPT)")
+    patch_sha = digest(patch)
+
+    def apply_patch(*flags):
+        return subprocess.run(["git", "-C", str(difftest), "apply", *flags, "-"],
+                              input=patch.decode(), text=True, capture_output=True)
+
     data = {
         "workflow_sha": workflow_sha,
         "source_commit": revision(root),
@@ -65,18 +78,18 @@ def prepare(root, output, workflow_sha):
     changed = False
     try:
         # A reverse dry run recognizes the exact supported recipe, not variable names in comments.
-        native = git(difftest, "apply", "--reverse", "--check", str(PATCH))
+        native = apply_patch("--reverse", "--check")
         if native.returncode == 0:
             data["status"] = "native"
         else:
-            check = git(difftest, "apply", "--check", str(PATCH))
+            check = apply_patch("--check")
             if check.returncode:
                 raise ValueError("Unsupported DiffTest PGO recipe; no source changes made. " + check.stderr.strip())
-            applied = git(difftest, "apply", str(PATCH))
+            applied = apply_patch()
             if applied.returncode:
                 raise ValueError("Cannot apply PGO compatibility patch: " + applied.stderr.strip())
             changed = True
-            verified = git(difftest, "apply", "--reverse", "--check", str(PATCH))
+            verified = apply_patch("--reverse", "--check")
             if verified.returncode:
                 raise ValueError("Patched PGO recipe failed verification: " + verified.stderr.strip())
             data["status"] = "patched"
