@@ -788,7 +788,10 @@ class LoadUnitS1(param: ExeUnitParams)(
 
   io.prefetchTrainHint := pipeIn.valid && !kill && in.isFirstIssue() && !isSwInstrPrefetch
 
-  io.swInstrPrefetch.valid := pipeIn.fire && !kill && isSwInstrPrefetch
+  // Mixed bits above the guard cannot be reconstructed by the frontend ITLB.
+  val swInstrPrefetchUpper = in.fullva(XLEN - 1, GuardedVAddrBits)
+  val swInstrPrefetchUpperValid = (swInstrPrefetchUpper === 0.U) || swInstrPrefetchUpper.andR
+  io.swInstrPrefetch.valid := pipeIn.fire && !kill && isSwInstrPrefetch && swInstrPrefetchUpperValid
   io.swInstrPrefetch.bits.vaddr := in.fullva(GuardedVAddrBits - 1, 0)
 
   io.debugInfo.isTlbFirstMiss := pipeIn.valid && !kill && tlbMiss && in.isFirstIssue()
