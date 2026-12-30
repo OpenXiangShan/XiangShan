@@ -187,6 +187,9 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   }
 
   // read TLB, get hit/miss, paddr, perm bits
+  val preFaultS1 = (0 until Width).map(i => RegNext(preCheck(i).preFault, 0.U.asTypeOf(new TlbPreFault)))
+  val hasPreFault = preFaultS1.map(_.asUInt.orR)
+
   val readResult = (0 until Width).map(TLBRead(_))
   val hitVec = readResult.map(_.hit)
   val missVec = readResult.map(_.miss)
@@ -206,7 +209,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     pmp_check(addr, req_out(i).size, pmpCmd, noTranslateReg, i)
     for (d <- 0 until nRespDups) {
       val mptTemp = Option.when(HasMptCheck)(mptPerm.get(i)(d))
-      access_check(perm(i)(d), i, d, g_perm(i)(d), pbmt(i)(d), g_pbmt(i)(d), preCheck(i).preFault, mptPerm = mptTemp)
+      access_check(perm(i)(d), i, d, g_perm(i)(d), pbmt(i)(d), g_pbmt(i)(d), mptPerm = mptTemp)
     }
     hasGpf(i) := hitVec(i) && (resp(i).bits.excp(0).gpf.ld || resp(i).bits.excp(0).gpf.st || resp(i).bits.excp(0).gpf.instr)
   }
@@ -301,11 +304,11 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     }
 
     val result = Wire(new TlbReadResult(nRespDups))
-    result.hit := storage.hit || bypass.hit
-    result.miss := (!result.hit && enable) || hasGpf(i) && !bypass.hit &&
+    result.hit := !hasPreFault(i) && (storage.hit || bypass.hit)
+    result.miss := !hasPreFault(i) && ((!result.hit && enable) || hasGpf(i) && !bypass.hit &&
       !(resp_gpa_refill && need_gpa_req_match) && !isOnlys2xlate &&
       !fromHwPrefetch && !lastCycleRedirect ||
-      (if (HasMptCheck) mptOnlyEnable.get && !result.hit else false.B) // for mpt only either hit or miss
+      (if (HasMptCheck) mptOnlyEnable.get && !result.hit else false.B)) // for mpt only either hit or miss
     result.hit.suggestName(s"hit_read_${i}")
     result.miss.suggestName(s"miss_read_${i}")
 
@@ -350,7 +353,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     resp(i).bits.gpaddr := result.gpaddr
     resp(i).bits.miss := result.miss
     resp(i).bits.ptwBack := ptw.resp.fire
-    resp(i).bits.fastMiss := !result.hit && enable
+    resp(i).bits.fastMiss := !hasPreFault(i) && !result.hit && enable
 
     XSDebug(req_out_v(i), p"(${i.U}) hit:${result.hit} miss:${result.miss} ppn:${Hexadecimal(ppn(0))} perm:${result.perm(0)}\n")
     result
@@ -365,7 +368,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
 
   def access_check(perm: TlbPermBundle, idx: Int, nDups: Int,
     g_perm: TlbPermBundle, pbmt: UInt, gPbmt: UInt,
-    preFault: TlbPreFault, mptPerm: Option[MptPermBundle] = None): Unit = {
+    mptPerm: Option[MptPermBundle] = None): Unit = {
     val check = Module(new TlbAccessCheck)
     check.io.in.info := accessInfo(idx)
     if (HasMptCheck) { check.io.in.mptPerm.get := mptPerm.get }
@@ -380,23 +383,22 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     val isLd = TlbCmd.isRead(cmd) && !TlbCmd.isAmo(cmd)
     val isSt = TlbCmd.isWrite(cmd) || TlbCmd.isAmo(cmd)
     val isInst = TlbCmd.isExec(cmd)
-    when (RegNext(preFault.pf || preFault.gpf || preFault.af)) {
+    when (hasPreFault(idx)) {
       resp(idx).bits.isForVSnonLeafPTE := false.B
-      resp(idx).bits.excp(nDups).pf.ld := RegNext(preFault.pf) && isLd
-      resp(idx).bits.excp(nDups).pf.st := RegNext(preFault.pf) && isSt
-      resp(idx).bits.excp(nDups).pf.instr := RegNext(preFault.pf) && isInst
+      resp(idx).bits.pbmt(nDups) := Pbmt.pma
+      resp(idx).bits.excp(nDups).pf.ld := preFaultS1(idx).pf && isLd
+      resp(idx).bits.excp(nDups).pf.st := preFaultS1(idx).pf && isSt
+      resp(idx).bits.excp(nDups).pf.instr := preFaultS1(idx).pf && isInst
 
-      resp(idx).bits.excp(nDups).gpf.ld := RegNext(preFault.gpf) && isLd
-      resp(idx).bits.excp(nDups).gpf.st := RegNext(preFault.gpf) && isSt
-      resp(idx).bits.excp(nDups).gpf.instr := RegNext(preFault.gpf) && isInst
+      resp(idx).bits.excp(nDups).gpf.ld := preFaultS1(idx).gpf && isLd
+      resp(idx).bits.excp(nDups).gpf.st := preFaultS1(idx).gpf && isSt
+      resp(idx).bits.excp(nDups).gpf.instr := preFaultS1(idx).gpf && isInst
 
-      resp(idx).bits.excp(nDups).af.ld := RegNext(preFault.af) && TlbCmd.isRead(cmd)
-      resp(idx).bits.excp(nDups).af.st := RegNext(preFault.af) && TlbCmd.isWrite(cmd)
-      resp(idx).bits.excp(nDups).af.instr := RegNext(preFault.af) && isInst
+      resp(idx).bits.excp(nDups).af.ld := preFaultS1(idx).af && TlbCmd.isRead(cmd)
+      resp(idx).bits.excp(nDups).af.st := preFaultS1(idx).af && TlbCmd.isWrite(cmd)
+      resp(idx).bits.excp(nDups).af.instr := preFaultS1(idx).af && isInst
 
       resp(idx).bits.excp(nDups).vaNeedExt := false.B
-      // overwrite miss & gpaddr when exception related to high address truncation happens
-      resp(idx).bits.miss := false.B
       // Instruction fetch only provides a VAddrBits+1-bit va (from the PC), which the frontend
       // can only sign-extend to XLEN since the current translation mode is unavailable there.
       // However, sequential fetch may overflow the PC into the invalid bit[50]=1 region under Sv48x4,
