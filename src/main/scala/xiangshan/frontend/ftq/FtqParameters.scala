@@ -24,7 +24,8 @@ case class FtqParameters(
     ResolveQueueSize:  Int = 16,
     BpTrainStallLimit: Int = 8,
     // submodules
-    pqParameters: FtqPrefetchQueueParameters = FtqPrefetchQueueParameters()
+    pqParameters: FtqPrefetchQueueParameters = FtqPrefetchQueueParameters(),
+    adaptivePrefetch: AdaptivePrefetchParameters = AdaptivePrefetchParameters()
 ) {
   // sanity check
   require(isPow2(FtqSize))

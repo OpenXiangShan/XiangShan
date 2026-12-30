@@ -21,7 +21,7 @@ import xiangshan.frontend.HasFrontendParameters
 case class IfuParameters(
     PcCutPoint:         Option[Int] = None, // default cut at lower VAddrBits/4
     EnableResidualBr:   Boolean = false,
-    EnableResidualJalr: Boolean = true
+    EnableResidualJalr: Boolean = false
 ) {}
 
 trait HasIfuParameters extends HasFrontendParameters {

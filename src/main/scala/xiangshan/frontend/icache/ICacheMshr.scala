@@ -48,6 +48,7 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
     val finish: Bool = Input(Bool())
 
     val perf_latency: UInt = Output(UInt(16.W)) // magic number: latency should less than 65536 cycles
+    val perf_issued = Output(Bool())
   }
 
   val io: ICacheMshrIO = IO(new ICacheMshrIO(edge))
@@ -60,6 +61,8 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
   private val fencei = RegInit(false.B)
   // this MSHR has been issued
   private val issue = RegInit(false.B)
+
+  io.perf_issued := valid && issue && !flush && !fencei && !io.finish
 
   // perf: start counting when acquire.fire, stop counting when invalid
   private val perf_latency = RegInit(0.U(16.W)) // magic number: latency should less than 65536 cycles

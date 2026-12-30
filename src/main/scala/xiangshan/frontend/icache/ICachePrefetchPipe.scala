@@ -54,6 +54,7 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
     val wayLookupWrite: DecoupledIO[WayLookupWriteBundle] = DecoupledIO(new WayLookupWriteBundle)
 
     val perf: PrefetchPipePerfInfo = Output(new PrefetchPipePerfInfo)
+    val fdipMiss = Valid(Bool())
   }
 
   val io: ICachePrefetchPipeIO = IO(new ICachePrefetchPipeIO)
@@ -475,6 +476,14 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
     !s2_hits(i) && (if (i == 0) true.B else s2_doubleline) &&
     s2_exception.isNone && !s2_isMmio
   })
+
+  // Sample only on S2 entry. For a mixed pair, only lines touched by the first (FDIP) block count.
+  private val s1_mixed = s1_twoPrefetchCase.valid && !s1_req(1).source.inStream
+  private val s2_firstOnPort1 = RegEnable(s1_mixed && s1_twoPrefetchCase.isOverlap2, s1_realFire)
+  private val s2_bothFdipLines = RegEnable(!s1_mixed || s1_req.head.isCrossLine, s1_realFire)
+  io.fdipMiss.valid := RegNext(s1_realFire, false.B) && s2_valid && !s2_flush &&
+    s2_source.inStream && s2_exception.isNone && !s2_isMmio
+  io.fdipMiss.bits := Mux(s2_bothFdipLines, s2_miss.asUInt.orR, Mux(s2_firstOnPort1, s2_miss(1), s2_miss(0)))
 
   /**
     ******************************************************************************
