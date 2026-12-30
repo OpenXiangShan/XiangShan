@@ -53,8 +53,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
     // RERI error reporting
     val error: Valid[RERIErrorInfo] = Output(Valid(new RERIErrorInfo))
     // backend/CSR
-    val csrPfEnable:          Bool = Input(Bool())
-    val prefetchContextFlush: Bool = Input(Bool())
+    val csrPfEnable: Bool = Input(Bool())
     // flush
     val fencei: Bool = Input(Bool())
     val flush:  Bool = Input(Bool())
@@ -146,7 +145,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
     metaArray.io.read <> prefetcher.io.metaRead
   }
 
-  prefetcher.io.flush        := io.fromFtq.redirectFlush || io.prefetchContextFlush
+  prefetcher.io.flush        := io.fromFtq.redirectFlush
   prefetcher.io.csrPfEnable  := io.csrPfEnable
   prefetcher.io.eccEnable    := eccEnable
   prefetcher.io.missResp     := missUnit.io.resp
@@ -155,7 +154,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
 
   missUnit.io.hartId := io.hartId
   missUnit.io.fencei := io.fencei
-  missUnit.io.flush  := io.fromFtq.redirectFlush || io.prefetchContextFlush
+  missUnit.io.flush  := io.fromFtq.redirectFlush
   missUnit.io.wfi <> io.wfi
   missUnit.io.fetchReq <> mainPipe.io.missReq
   missUnit.io.prefetchReq <> prefetcher.io.missReq

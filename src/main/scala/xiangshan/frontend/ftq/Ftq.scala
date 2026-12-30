@@ -86,7 +86,6 @@ class Ftq(implicit p: Parameters) extends FtqModule
     // ldu -> frontend (prefetch.i instruction handling)
     val softPrefetch: Vec[Valid[SoftIPrefetchBundle]] =
       Vec(backendParams.LduCnt, Flipped(Valid(new SoftIPrefetchBundle)))
-    val prefetchContextFlush: Bool = Input(Bool())
 
     // when a redirect happened, broadcast override to every stage
     val topdownOverride: Valid[TopdownOverrideBundle] = Valid(new TopdownOverrideBundle)
@@ -154,7 +153,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   )
 
   private val redirect = Mux(backendRedirect.valid, backendRedirect, ifuRedirect)
-  prefetchQueue.io.flush := redirect.valid || io.prefetchContextFlush
+  prefetchQueue.io.flush := redirect.valid
 
   // Instruction page fault, guest page fault, and access fault are checked by backend and sent with redirect requests.
   private val backendException = RegInit(ExceptionType.None)
