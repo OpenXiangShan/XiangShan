@@ -26,6 +26,7 @@ import xiangshan.frontend.GuardedPc
 import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.abtb.AheadBtbMeta
 import xiangshan.frontend.bpu.history.CshSnapshot
+import xiangshan.frontend.bpu.history.LocalCheckpoint
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.commonhr.CommonHRResolveMeta
 import xiangshan.frontend.bpu.history.phr.PhrMeta
@@ -350,10 +351,11 @@ class BpuCommit(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
 
 // metadata for redirect (e.g. speculative state recovery) & training (e.g. rasPtr, phr)
 class BpuRedirectMeta(implicit p: Parameters) extends BpuBundle {
-  val phr:          PhrMeta             = new PhrMeta
-  val csh:          Option[CshSnapshot] = Option.when(bpuParameters.scParameters.CshEnable)(new CshSnapshot)
-  val commonHRMeta: CommonHRMeta        = new CommonHRMeta
-  val ras:          RasRedirectMeta     = new RasRedirectMeta
+  val phr:          PhrMeta                 = new PhrMeta
+  val local:        Option[LocalCheckpoint] = Option.when(bpuParameters.scParameters.LocalEnable)(new LocalCheckpoint)
+  val csh:          Option[CshSnapshot]     = Option.when(bpuParameters.scParameters.CshEnable)(new CshSnapshot)
+  val commonHRMeta: CommonHRMeta            = new CommonHRMeta
+  val ras:          RasRedirectMeta         = new RasRedirectMeta
 }
 
 // metadata for resolve training (e.g. tage, mainBtb)

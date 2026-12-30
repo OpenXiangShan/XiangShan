@@ -35,6 +35,7 @@ import xiangshan.frontend.TopdownOverrideBundle
 import xiangshan.frontend.TopDownPipeline
 import xiangshan.frontend.bpu.abtb.AheadBtb
 import xiangshan.frontend.bpu.history.CallStackHistory
+import xiangshan.frontend.bpu.history.LocalHistory
 import xiangshan.frontend.bpu.history.commonhr.CommonHR
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.phr.Phr
@@ -661,6 +662,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.redirect.taken              := redirect.bits.taken
   commonHR.io.redirect.attribute          := redirect.bits.attribute
   commonHR.io.redirect.meta               := redirect.bits.meta.commonHRMeta
+
+  if (bpuParameters.scParameters.LocalEnable) {
+    val local = Module(new LocalHistory)
+    local.io.s0StartPc          := s0_startPc.get.unGuard
+    local.io.s2Fire             := s2_fire
+    local.io.s2Update           := commonHR.io.s2Update
+    local.io.s3Update           := commonHR.io.s3Update
+    local.io.redirect           := commonHR.io.redirect
+    local.io.redirectCheckpoint := redirect.bits.meta.local.get
+    sc.io.localHistory.get      := local.io.s0History
+    s3_redirectMeta.local.get   := local.io.s3Checkpoint
+  }
 
   if (bpuParameters.scParameters.CshEnable) {
     val csh = Module(new CallStackHistory)

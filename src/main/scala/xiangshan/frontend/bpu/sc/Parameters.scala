@@ -21,25 +21,26 @@ import xiangshan.frontend.bpu.ScTableInfo
 
 case class ScParameters(
     PathTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 8),
-      new ScTableInfo(128, 16)
+      new ScTableInfo(256, 8),
+      new ScTableInfo(256, 16)
     ),
     GlobalTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 8),
-      new ScTableInfo(128, 16)
+      new ScTableInfo(256, 8),
+      new ScTableInfo(256, 16)
     ),
     BackwardTableInfos: Seq[ScTableInfo] = Seq(
-      new ScTableInfo(128, 4),
-      new ScTableInfo(128, 8)
+      new ScTableInfo(256, 4),
+      new ScTableInfo(256, 8)
     ),
-    ImliTableInfo:         ScTableInfo = new ScTableInfo(128, 8),
-    BiasTableInfo:         ScTableInfo = new ScTableInfo(128, 0),
+    ImliTableInfo:         ScTableInfo = new ScTableInfo(256, 8),
+    BiasTableInfo:         ScTableInfo = new ScTableInfo(256, 0),
     NumWays:               Int = 8,
     BiasUseTageBitWidth:   Int = 2,    // use tage_taken as index bits
     PathEnable:            Boolean = true,
     GlobalEnable:          Boolean = true,
     BWEnable:              Boolean = true,
     ImliEnable:            Boolean = true,
+    LocalEnable:           Boolean = true,
     CshEnable:             Boolean = true,
     BiasEnable:            Boolean = true,
     CtrWidth:              Int = 6,
@@ -59,12 +60,16 @@ case class ScParameters(
     )
     else Seq.empty
 
-  // One IMLI and one bias contribution. Keep the legacy floor when the
-  // chooser is off, independent of the optional CSH tables.
+  val LocalTableInfos: Seq[ScTableInfo] =
+    if (LocalEnable) Seq(4, 10, 20, 36).map(length => new ScTableInfo(512, length))
+    else Seq.empty
+
+  // CL256 uses the measured threshold range independently of chooser vetoes.
+  // Without Local, retain the previous chooser-dependent policy.
   private val baseTables = PathTableInfos.size + GlobalTableInfos.size + BackwardTableInfos.size + 2
-  val NumTables          = baseTables + CshTableInfos.size
-  val MinThreshold       = if (OverrideChooserEnable) 0 else (baseTables + 5) << 6
-  val MaxThreshold       = (NumTables * ((1 << CtrWidth) - 1)) << 4
+  val NumTables          = baseTables + CshTableInfos.size + LocalTableInfos.size
+  val MinThreshold       = if (LocalEnable) 832 else if (OverrideChooserEnable) 0 else (baseTables + 5) << 6
+  val MaxThreshold       = if (LocalEnable) 26208 else (NumTables * ((1 << CtrWidth) - 1)) << 4
   val ThresholdWidth     = log2Ceil(MaxThreshold + 1)
 }
 
@@ -101,6 +106,8 @@ trait HasScParameters extends HasBpuParameters {
   def BackwardTableInfos: Seq[ScTableInfo] = scParameters.BackwardTableInfos
   def NumBWTables:        Int              = BackwardTableInfos.length
 
+  def LocalEnable:           Boolean          = scParameters.LocalEnable
+  def LocalTableInfos:       Seq[ScTableInfo] = scParameters.LocalTableInfos
   def CshEnable:             Boolean          = scParameters.CshEnable
   def OverrideChooserEnable: Boolean          = scParameters.OverrideChooserEnable
   def CshTableInfos:         Seq[ScTableInfo] = scParameters.CshTableInfos

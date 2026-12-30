@@ -73,7 +73,10 @@ class ScMeta(implicit p: Parameters) extends ScBundle with HasScParameters {
   val useScPred:     Vec[Bool] = Vec(NumBtbResultEntries, Bool())
   val sumAboveThres: Vec[Bool] = Vec(NumBtbResultEntries, Bool())
 
-  // Functional CSH row addresses, independent of debug instrumentation and later speculation.
+  // Preserve the actual lookup rows across subsequent speculation and rollback.
+  val localRows: Option[MixedVec[UInt]] = Option.when(LocalEnable)(
+    MixedVec(LocalTableInfos.map(info => UInt(log2Ceil(info.NumSets).W)))
+  )
   val cshRows: Option[MixedVec[UInt]] = Option.when(CshEnable)(
     MixedVec(CshTableInfos.map(info => UInt(log2Ceil(info.NumSets).W)))
   )

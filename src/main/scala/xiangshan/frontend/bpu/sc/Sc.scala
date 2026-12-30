@@ -31,6 +31,7 @@ import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.ScTableInfo
 import xiangshan.frontend.bpu.SignedSaturateCounter
+import xiangshan.frontend.bpu.history.LocalHistory
 import xiangshan.frontend.bpu.history.commonhr.CommonHREntry
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 import xiangshan.frontend.bpu.tage.{TakenCounter => TageTakenCounter}
@@ -45,6 +46,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val providerTakenCtrs: Vec[Valid[SaturateCounter]] =
       Input(Vec(NumBtbResultEntries, Valid(TageTakenCounter()))) // s2 stage tage info
     val foldedPathHist:      PhrAllFoldedHistories = Input(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
+    val localHistory:        Option[UInt]          = Option.when(LocalEnable)(Input(UInt(LocalHistory.Width.W)))
     val cshHistory:          Option[UInt]          = Option.when(CshEnable)(Input(UInt(32.W)))
     val imli:                UInt                  = Input(UInt(ImliHistoryLength.W))
     val commonHR:            CommonHREntry         = Input(new CommonHREntry())
@@ -95,12 +97,17 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     Module(new ScTable(info.NumSets, NumWays, "cshTable", i, initEvenNegative = true))
   }
 
+  private val localTable = LocalTableInfos.zipWithIndex.map { case (info, i) =>
+    Module(new ScTable(info.NumSets, NumWays, "localTable", i))
+  }
+  private val historyTables = cshTable ++ localTable
+
   private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
 
   io.sramResetDone := (
     pathTable.map(_.io.sramResetDone) ++
       globalTable.map(_.io.sramResetDone) ++
-      cshTable.map(_.io.sramResetDone) ++
+      historyTables.map(_.io.sramResetDone) ++
       bwTable.map(_.io.sramResetDone) :+
       imliTable.io.sramResetDone :+
       biasTable.io.sramResetDone
@@ -173,13 +180,22 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     table.io.predictReadReq.bits.bankMask := s0_bankMask
   }
 
-  io.meta.cshRows.foreach { rows =>
-    val s0_rows = MixedVecInit(cshTable.map(_.io.predictReadReq.bits.setIdx))
+  localTable.zip(LocalTableInfos).foreach { case (table, info) =>
+    val width  = log2Ceil(info.NumSets)
+    val folded = computeFoldedHist(io.localHistory.get, width)(info.HistoryLength)
+    table.io.predictReadReq.valid         := s0_fire
+    table.io.predictReadReq.bits.setIdx   := s0_startPc(5 + width - 1, 5) ^ folded
+    table.io.predictReadReq.bits.bankMask := s0_bankMask
+  }
+
+  private def saveRows(tables: Seq[ScTable], rows: MixedVec[UInt]): Unit = {
+    val s0_rows = MixedVecInit(tables.map(_.io.predictReadReq.bits.setIdx))
     val s1_rows = RegEnable(s0_rows, s0_fire)
     val s2_rows = RegEnable(s1_rows, s1_fire)
     rows := RegEnable(s2_rows, s2_fire)
-    require(rows.getWidth == 33)
   }
+  io.meta.cshRows.foreach(saveRows(cshTable, _))
+  io.meta.localRows.foreach(saveRows(localTable, _))
 
   imliTable.io.predictReadReq.valid         := s0_fire && ImliEnable.B
   imliTable.io.predictReadReq.bits.setIdx   := s0_imliIdx
@@ -251,14 +267,14 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_pathPercsum   = VecInit(s1_pathPercsum.map(RegEnable(_, s1_fire)))
   private val s2_globalPercsum = VecInit(s1_globalPercsum.map(RegEnable(_, s1_fire)))
 
-  private val s2_cshPercsum = Option.when(CshEnable) {
+  private val s2_historyPercsum = Option.when(historyTables.nonEmpty) {
     val sums = VecInit.tabulate(NumWays) { w =>
-      ParallelSingedExpandingAdd(cshTable.map(t => getPercsum(t.io.predictReadResp(w).ctr.value)))
+      ParallelSingedExpandingAdd(historyTables.map(t => getPercsum(t.io.predictReadResp(w).ctr.value)))
     }
     RegEnable(sums, s1_fire)
   }
 
-  private val s2_mergePercsum = Seq(s2_pathPercsum, s2_globalPercsum, s2_bwPercsum, s2_imliPercsum) ++ s2_cshPercsum
+  private val s2_mergePercsum = Seq(s2_pathPercsum, s2_globalPercsum, s2_bwPercsum, s2_imliPercsum) ++ s2_historyPercsum
   private val s2_sumPercsum   = VecInit.tabulate(NumWays)(j => ParallelSingedExpandingAdd(s2_mergePercsum.map(_(j))))
 
   private val s2_mbtbResult    = io.mbtbResult
@@ -288,7 +304,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_totalPercsumAll = VecInit(s2_biasPercsum.zipWithIndex.map {
     case (biasPercsum, wayIdx) =>
       val idx = wayIdx >> BiasUseTageBitWidth
-      // 13 signed contributions range from -819 to +819. Drop only redundant sign bits.
+      // Each signed counter contributes 2*ctr+1. Drop only redundant sign bits.
       val total = Wire(SInt(TotalPercsumWidth.W))
       total := biasPercsum +& s2_sumPercsum(idx)
       total
@@ -457,9 +473,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     table.io.trainReadReq.bits.setIdx   := idx
     table.io.trainReadReq.bits.bankMask := t0_bankMask
   }
-  cshTable.zipWithIndex.foreach { case (table, i) =>
+  private val t0_historyRows = t0_meta.cshRows.toSeq.flatMap(_.toSeq) ++ t0_meta.localRows.toSeq.flatMap(_.toSeq)
+  historyTables.zip(t0_historyRows).foreach { case (table, row) =>
     table.io.trainReadReq.valid         := t0_fire && t0_needWrite
-    table.io.trainReadReq.bits.setIdx   := t0_meta.cshRows.get(i)
+    table.io.trainReadReq.bits.setIdx   := row
     table.io.trainReadReq.bits.bankMask := t0_bankMask
   }
 
@@ -742,11 +759,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }
   private val t2_writeImliWayMask = updateWayMask(t2_oldImliEntries, t2_writeImliEntryVec)
 
-  // CSH is independent of the CommonHR invalid window. Check the actual
+  // CSH and Local are independent of the CommonHR invalid window. Check the actual
   // training read and writeback requests against the saved prediction rows.
-  if (CshEnable) {
-    val expectedRows = RegEnable(t1_meta.cshRows.get, t1_fire)
-    val mismatches = cshTable.zipWithIndex.map { case (table, i) =>
+  private def trainHistory(name: String, tables: Seq[ScTable], rows: MixedVec[UInt]): Unit = {
+    val expectedRows = RegEnable(rows, t1_fire)
+    val mismatches = tables.zipWithIndex.map { case (table, i) =>
       val read   = table.io.trainReadReq
       val t1_row = RegEnable(read.bits.setIdx, read.valid)
       val old    = table.io.trainReadResp
@@ -758,20 +775,23 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       write.bankMask := t2_bankMask
       write.wayMask  := RegEnable(updateWayMask(old, updated), t1_fire)
       write.entryVec := RegEnable(updated, t1_fire)
-      (t1_writeValid && t1_row =/= t1_meta.cshRows.get(i)) ||
+      (t1_writeValid && t1_row =/= rows(i)) ||
       (write.valid && write.setIdx =/= expectedRows(i))
     }
-    val active = cshTable.map(_.io.predictReadReq.valid).reduce(_ && _)
-    XSPerfAccumulate("sc_csh_active", active)
-    XSPerfAccumulate("sc_csh_invalid", io.stageCtrl.s0_fire && !active)
-    XSPerfAccumulate("sc_csh_pred", s2_fire && s2_hitMask.asUInt.orR)
-    XSPerfAccumulate("sc_csh_train", t0_fire && t0_needWrite)
+    val active = tables.map(_.io.predictReadReq.valid).reduce(_ && _)
+    XSPerfAccumulate(s"sc_${name}_active", active)
+    XSPerfAccumulate(s"sc_${name}_invalid", io.stageCtrl.s0_fire && !active)
+    XSPerfAccumulate(s"sc_${name}_pred", s2_fire && s2_hitMask.asUInt.orR)
+    XSPerfAccumulate(s"sc_${name}_train", t0_fire && t0_needWrite)
     XSPerfAccumulate(
-      "sc_csh_update",
-      cshTable.map(t => t.io.update.valid && t.io.update.wayMask.asUInt.orR).reduce(_ || _)
+      s"sc_${name}_update",
+      tables.map(t => t.io.update.valid && t.io.update.wayMask.asUInt.orR).reduce(_ || _)
     )
-    XSPerfAccumulate("sc_csh_predIdx_diff_trainIdx", mismatches.reduce(_ || _))
+    XSPerfAccumulate(s"sc_${name}_predIdx_diff_trainIdx", mismatches.reduce(_ || _))
   }
+
+  t1_meta.cshRows.foreach(trainHistory("csh", cshTable, _))
+  t1_meta.localRows.foreach(trainHistory("local", localTable, _))
 
   // new entries write back to tables
   pathTable.zip(t2_pathSetIdx).zip(t2_writePathEntryVec).zip(t2_writePathWayMaskVec).foreach {
