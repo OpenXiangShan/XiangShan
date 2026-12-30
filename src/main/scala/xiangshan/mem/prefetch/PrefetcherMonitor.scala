@@ -340,6 +340,7 @@ class StreamMonitorParam extends PrefetcherMonitorParam with HasL1PrefetchSource
 
 class StrideMonitorParam extends PrefetcherMonitorParam with HasL1PrefetchSourceParameter {
   override val name: String = "Stride"
+  override val dynamicPrefetcherDefault = 0
   override def isMyType(value: UInt) = value === L1_HW_PREFETCH_STRIDE
 
   override val VALIDITY_CHECK_INTERVAL = 800
