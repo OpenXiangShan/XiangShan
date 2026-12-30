@@ -27,11 +27,14 @@ import xiangshan.frontend.ifu.IfuParameters
 case class FrontendParameters(
     FetchBlockSize: Int = 64, // bytes
     FetchPorts:     Int = 2,  // 2-fetch
-    // Bpu enqueues at most this many prediction blocks (i.e. Ftq entries) per cycle. A block ends at a taken cfi, so
-    // enqueueing more than one means predicting more than one taken branch per cycle. Blocks of one enqueue go to
-    // consecutive Ftq entries, and block i+1 starts at block i's target.
-    // Bpu predicts a single block per cycle for now, so only one slot is provided.
-    MaxPredictionNum:         Int = 1,
+    // Bpu enqueues up to this many prediction blocks (i.e. Ftq entries) per cycle; only 2 is supported. A block ends
+    // at a taken cfi, so enqueueing more than one means predicting more than one taken branch per cycle. Blocks of one
+    // enqueue go to consecutive Ftq entries, and block i+1 starts at block i's target.
+    MaxPredictionNum: Int = 2,
+    // A group's second block is only put out while fewer than this many blocks wait for fetch; 0 removes the limit.
+    // A second block saves a prediction cycle, which only matters when fetch is about to run dry, and a wrong one
+    // costs a backend redirect wherever it is put out.
+    TwoTakenMaxRunAhead:      Int = 8,
     ResolveEntryBranchNumber: Int = 8,
     PrefetchDepth:            Int = 32, // maximum icache prefetch / bpu runahead depth
     bpuParameters:            BpuParameters = BpuParameters(),
@@ -48,7 +51,8 @@ case class FrontendParameters(
     def MaxTableHistoryLength: Int = (
       bpuParameters.tageParameters.TableInfos.map(_.HistoryLength) ++
         bpuParameters.ittageParameters.TableInfos.map(_.HistoryLength) ++
-        bpuParameters.scParameters.PathTableInfos.map(_.HistoryLength)
+        bpuParameters.scParameters.PathTableInfos.map(_.HistoryLength) ++
+        bpuParameters.ptageParameters.Spans
     ).max
 
     def Shamt:   Int = bpuParameters.phrParameters.Shamt
@@ -65,6 +69,7 @@ case class FrontendParameters(
   // sanity check
   require(isPow2(FetchBlockSize))
   require(FetchPorts == 1 || FetchPorts == 2, "Only 1 or 2-fetch is supported")
+  require(MaxPredictionNum == 2, "Bpu predicts a group of exactly one first and one second block")
 }
 
 trait HasFrontendParameters extends HasXSParameter {
@@ -94,6 +99,8 @@ trait HasFrontendParameters extends HasXSParameter {
   //       so the enqueue port width should be the sum of them
   // FIXME: maybe ...-1?
   def IBufferEnqueueWidth: Int = FetchBlockInstNum + frontendParameters.ibufferParameters.NumWriteBank
+
+  def TwoTakenMaxRunAhead: Int = frontendParameters.TwoTakenMaxRunAhead
 
   def ResolveEntryBranchNumber: Int = frontendParameters.ResolveEntryBranchNumber
 

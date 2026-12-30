@@ -34,14 +34,17 @@ import xiangshan.frontend.bpu.HalfAlignHelper
 /** Resolve-based statistics for FTQ entries, with backend redirect recovery. */
 class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
   val io = IO(new Bundle {
-    val prediction = Flipped(Valid(new Bundle {
-      val ftqPtr = new FtqPtr
-      val meta   = new BpuPerfMeta
-    }))
+    // one per block of the group leaving s3
+    val prediction = Vec(
+      MaxPredictionNum,
+      Flipped(Valid(new Bundle {
+        val ftqPtr = new FtqPtr
+        val meta   = new BpuPerfMeta
+      }))
+    )
     val resolve         = Input(Vec(backendParams.BrhCnt, Valid(new Resolve)))
     val backendRedirect = Flipped(Valid(new Redirect))
     val commit          = Flipped(Valid(new FtqPtr))
-    val commitMetaValid = Input(Bool())
     val trainReadPtr    = Input(new FtqPtr)
     val trainMeta       = Output(new BpuPerfMeta)
     val redirectMeta    = Output(new BpuPerfMeta)
@@ -60,16 +63,18 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
   private val entryPtrAfterPrediction           = WireInit(entryPtr)
   private val resolveAllowedMaskAfterPrediction = WireInit(resolveAllowedMask)
 
-  when(io.prediction.valid) {
-    val idx = io.prediction.bits.ftqPtr.value
-    entryValidAfterPrediction(idx)      := true.B
-    entriesAfterPrediction(idx).bpuPerf := io.prediction.bits.meta
-    entriesAfterPrediction(idx).isCfi.foreach(_ := false.B)
-    entriesAfterPrediction(idx).mispredict             := false.B
-    entriesAfterPrediction(idx).nonCfiInfo.hasRedirect := false.B
-    entriesAfterPrediction(idx).nonCfiInfo.cfiPosition := 0.U
-    entryPtrAfterPrediction(idx)                       := io.prediction.bits.ftqPtr
-    resolveAllowedMaskAfterPrediction(idx)             := Fill(FetchBlockInstNum, true.B)
+  io.prediction.foreach { block =>
+    when(block.valid) {
+      val idx = block.bits.ftqPtr.value
+      entryValidAfterPrediction(idx)      := true.B
+      entriesAfterPrediction(idx).bpuPerf := block.bits.meta
+      entriesAfterPrediction(idx).isCfi.foreach(_ := false.B)
+      entriesAfterPrediction(idx).mispredict             := false.B
+      entriesAfterPrediction(idx).nonCfiInfo.hasRedirect := false.B
+      entriesAfterPrediction(idx).nonCfiInfo.cfiPosition := 0.U
+      entryPtrAfterPrediction(idx)                       := block.bits.ftqPtr
+      resolveAllowedMaskAfterPrediction(idx)             := Fill(FetchBlockInstNum, true.B)
+    }
   }
 
   // 3. Apply redirect recovery to the state after prediction.
@@ -220,7 +225,7 @@ class PerfQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelper {
     )
   )
 
-  private val perf_commitHasMispredict = io.commit.valid && io.commitMetaValid && commitPerfMeta.mispredict
+  private val perf_commitHasMispredict = io.commit.valid && commitPerfMeta.mispredict
   private val perf_commitHasMispredictConditional =
     perf_commitHasMispredict && commitPerfMeta.mispredictBranchInfo.attribute.isConditional
   private val perf_commitHasEarlierNonCfiRedirect =

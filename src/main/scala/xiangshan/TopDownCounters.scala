@@ -105,6 +105,7 @@ object TopDownCounters extends TopDownEnumeration {
   val SCMissBubble     = Value("SCMissBubble",     BadSpec.BpuMissBubble)
   val ITTAGEMissBubble = Value("ITTAGEMissBubble", BadSpec.BpuMissBubble)
   val RASMissBubble    = Value("RASMissBubble",    BadSpec.BpuMissBubble)
+  val PTAGEMissBubble  = Value("PTAGEMissBubble",  BadSpec.BpuMissBubble) // a group's second block, not checked by s3
   // bpu override, TODO: attribute to a S1 predictor
   val OverrideBubble = Value("OverrideBubble", BadSpec.OverrideBubble)
   // when the bpu update is blocked (due to SRAM r/w conflict) too long, block (pre)fetch & force bpu update

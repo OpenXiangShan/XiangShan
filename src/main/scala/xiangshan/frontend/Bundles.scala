@@ -56,9 +56,9 @@ class BpuToFtqIO(implicit p: Parameters) extends FrontendBundle {
   // how many entries the group now leaving s3 occupies, so Ftq knows how far the point of no return has moved
   val s3NumBlocks: UInt = Output(UInt(log2Ceil(MaxPredictionNum + 1).W))
 
-  // perfMeta uses the same valid signal as meta
-  val perfMeta: BpuPerfMeta   = Output(new BpuPerfMeta)
-  val topdown:  TopdownBundle = Output(new TopdownBundle())
+  // perfMeta uses the same valid signal as meta, one per block of the group
+  val perfMeta: Vec[BpuPerfMeta] = Output(Vec(MaxPredictionNum, new BpuPerfMeta))
+  val topdown:  TopdownBundle    = Output(new TopdownBundle())
 }
 
 class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
@@ -66,6 +66,7 @@ class FtqToBpuIO(implicit p: Parameters) extends FrontendBundle {
   val train:           DecoupledIO[BpuTrain] = Decoupled(new BpuTrain)
   val commit:          Valid[BpuCommit]      = Valid(new BpuCommit)
   val bpuPtr:          FtqPtr                = Output(new FtqPtr)
+  val fetchPtr:        FtqPtr                = Output(new FtqPtr)
   val redirectFromIFU: Bool                  = Output(Bool())
 }
 
@@ -343,16 +344,17 @@ class IfuToBackendIO(implicit p: Parameters) extends FrontendBundle {
 }
 
 object BlameBpuSource {
-  object BlameType extends EnumUInt(5) {
+  object BlameType extends EnumUInt(6) {
     def BTB:    UInt = 0.U(width.W)
     def TAGE:   UInt = 1.U(width.W)
     def RAS:    UInt = 2.U(width.W)
     def ITTAGE: UInt = 3.U(width.W)
     def SC:     UInt = 4.U(width.W)
+    def PTAGE:  UInt = 5.U(width.W)
   }
 
   def apply(en: Bool, perf: BpuPerfMeta, branch: BranchInfo)(implicit p: Parameters): UInt = {
-    import BlameType.{BTB, TAGE, RAS, ITTAGE, SC}
+    import BlameType.{BTB, TAGE, RAS, ITTAGE, SC, PTAGE}
     val src              = perf.bpSource
     val pred             = perf.bpPred
     val attr             = branch.attribute
@@ -365,7 +367,9 @@ object BlameBpuSource {
     val posError = WireInit(false.B)
     val retError = WireInit(false.B)
 
-    when(!isMatchInMbtb) {
+    when(src.s3Ptage) {
+      blame := PTAGE
+    }.elsewhen(!isMatchInMbtb) {
       blame := BTB
     }.elsewhen(src.s3Sc || src.s3Tage) {
       when(attr.isConditional) {

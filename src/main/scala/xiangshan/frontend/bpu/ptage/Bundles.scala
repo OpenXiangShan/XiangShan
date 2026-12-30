@@ -52,7 +52,7 @@ class PtageBlock(implicit p: Parameters) extends PtageBundle {
   * Keyed by the previous group's start pc together with the folded path history, an entry answers "what comes after
   * that", which is what lets a single read produce both blocks. The second block's start is not stored, because it is
   * by construction the first block's next pc; training is what keeps that true, and any entry reached through a tag
-  * alias is caught by the high-level predictor rather than by a check here.
+  * alias is caught by the high-level predictor for its first block and by a redirect for its second.
   *
   * Size at the default parameters (compressed instructions on, 64-byte fetch block):
   * {{{
@@ -87,7 +87,7 @@ class PtageBlock(implicit p: Parameters) extends PtageBundle {
   * }}}
   *
   * The second block occupies its 26 bits whether or not p2Valid is set, so an entry that holds a single block leaves
-  * 27 of its 62 sram bits unused.
+  * 26 of its 62 sram bits unused.
   */
 class PtageEntry(implicit p: Parameters) extends PtageBundle {
   val valid: Bool = Bool()

@@ -367,8 +367,8 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   t0_entry.p1.counter := Mux(t0_writeFresh, weakCounter(t0_held.taken), t0_heldMeta.p1.counter.getUpdate(t0_held.taken))
 
   // A group that kept a second block consumed its own successor, so the next training event is the group after it and
-  // no continuation can form. The entry's stored second block is what produced that block and s3 accepted it, so it is
-  // put back and reinforced instead of dropped.
+  // no continuation can form. s3 kept the first block, so the stored pair is put back and reinforced instead of
+  // dropped; only the backend can judge the second block.
   private val t0_heldPairConfirmed = t0_strengthen && t0_held.hasSecondBlock && t0_heldMeta.p2Valid
 
   // the next group is exactly the second block the provider stores
@@ -399,7 +399,9 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
     Mux(t0_strengthen && t0_continuesPending && t0_successorMatches, confInc(t0_heldMeta.p2Conf), 0.U)
 
   private val t1_write = RegInit(0.U.asTypeOf(Valid(new PtageTrainWrite)))
-  t1_write.valid := t0_write
+  // The held group is dropped on a redirect. Its write is too, or it could restore a confidence that a misprediction
+  // clears.
+  t1_write.valid := t0_write && !io.redirect
   when(t0_valid && pending.valid) {
     t1_write.bits.table      := t0_writeTable
     t1_write.bits.bank       := t0_heldMeta.bankIdx
