@@ -41,7 +41,7 @@ on:
         description: Branch or commit to run performance test on
         required: false
         type: string
-        default: kunminghu-v3
+        default: grhsim/llc-plru-4t-20261230
       emulator:
         description: Emulator to use
         required: false
