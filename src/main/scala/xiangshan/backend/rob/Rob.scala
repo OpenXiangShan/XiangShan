@@ -233,6 +233,15 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val enqBankSelectUops =
     enqBanking.bankWriteSelect(enqFirstUopFireVec.toSeq, allocatePtrVec.map(_.value), in.enq.req.map(_.bits))
 
+  for (i <- 0 until RenameWidth) {
+    when(enqFirstUopFireVec(i)) {
+      assert(
+        !(CompressType.isNotNORMAL(in.enq.req(i).bits.entryPairType) && in.enq.req(i).bits.predTaken),
+        "2-slot compressed ROB entry must not start with a predicted-taken instruction"
+      )
+    }
+  }
+
   // Write the ROB entries
   for (i <- 0 until RobSize) {
     val enqOH = allocatingOHByEntry(i)
@@ -558,6 +567,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   out.flushOut.valid := stateCommit && commitHeadValid && (intrEnable || deqCanExcp || deqCanFlushPipe) && !lastCycleFlush
   out.flushOut.bits := DontCare
   val flushIsFormer = intrEnable || commitHeadEntry.slotNeedFlush(0)
+  when(out.flushOut.valid) {
+    assert(
+      !(!flushIsFormer && commitHeadEntry.predTaken),
+      "latter-slot ROB flush must not occur on a predicted-taken compressed entry"
+    )
+  }
   val flushBaseIsRVC = Mux(flushIsFormer, commitHeadEntry.slotHeadRvcMask(0), Mux(commitHeadEntry.predTaken, commitHeadEntry.slotHeadRvcMask(1), commitHeadEntry.slotHeadRvcMask(0)))
   out.flushOut.bits.isRVC := flushBaseIsRVC
   out.flushOut.bits.robIdx := deqPtr
