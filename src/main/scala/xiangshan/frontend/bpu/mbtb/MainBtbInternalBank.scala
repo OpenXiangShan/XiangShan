@@ -224,21 +224,6 @@ class MainBtbInternalBank(
   private val lookup    = entryWriteBuffer.io.lookup.get
   lookup.setIdx := s0_setIdx
 
-  // S1: select the registered bypass or the SRAM response. Retain the prediction
-  // through stalls even if the raw SRAM port is reused to capture an eviction.
-  private def predictionData[T <: Data](hit: Bool, data: T, sram: T): T = {
-    val s1_useSram = RegNext(read.req.valid && !hit, false.B)
-    // Share the SRAM hold register with the bypass. A new hit replaces the
-    // previous response at the edge, leaving only a 2:1 mux on the S1 path.
-    val s1_data = Reg(chiselTypeOf(data))
-    when(read.req.valid && hit) {
-      s1_data := data
-    }.elsewhen(s1_useSram) {
-      s1_data := sram
-    }
-    Mux(s1_useSram, sram, s1_data)
-  }
-
   for (i <- 0 until NumWay) {
     val wb          = lookup.rows(i)
     val snapshotHit = snapshotState(i) =/= SnapshotState.Idle && snapshotResp(i).setIdx === s0_setIdx
@@ -246,8 +231,10 @@ class MainBtbInternalBank(
     // Use the allocation seed while forwarding a miss, so a new branch cannot
     // inherit its victim's direction. A newer WB hit takes precedence over a snapshot.
     val allocBypass = Mux(wb.valid, !wb.bits.hit, snapshotHit)
-    read.resp.entries(i)  := predictionData(wb.valid || snapshotHit, entry, entrySrams(i).io.r.resp.data.head)
-    read.resp.counters(i) := predictionData(allocBypass, TakenCounter.WeakPositive, counterSram.io.r.resp.data(i))
+    read.resp.entries(i) :=
+      BypassAndHold(read.req.valid, wb.valid || snapshotHit, entry, entrySrams(i).io.r.resp.data.head)
+    read.resp.counters(i) :=
+      BypassAndHold(read.req.valid, allocBypass, TakenCounter.WeakPositive, counterSram.io.r.resp.data(i))
   }
 
   /* *** counter writeBuffer -> sram *** */

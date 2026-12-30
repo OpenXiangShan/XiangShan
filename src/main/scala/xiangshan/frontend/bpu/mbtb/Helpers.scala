@@ -96,3 +96,23 @@ trait Helpers extends HasMainBtbParameters
     PriorityEncoderOH(multiHitMask.asUInt)
   }
 }
+
+object BypassAndHold {
+  // Each call shares one register between S0 bypass data and the held S1 SRAM response.
+  // Only prediction reads advance it, so snapshot reads cannot disturb a stalled prediction.
+  def apply[T <: Data](
+      s0_readValid:  Bool,
+      s0_bypassHit:  Bool,
+      s0_bypassData: T,
+      s1_sramData:   T
+  ): T = {
+    val s1_useSram = RegNext(s0_readValid && !s0_bypassHit, false.B)
+    val s1_data    = Reg(chiselTypeOf(s0_bypassData))
+    when(s0_readValid && s0_bypassHit) {
+      s1_data := s0_bypassData
+    }.elsewhen(s1_useSram) {
+      s1_data := s1_sramData
+    }
+    Mux(s1_useSram, s1_sramData, s1_data)
+  }
+}
