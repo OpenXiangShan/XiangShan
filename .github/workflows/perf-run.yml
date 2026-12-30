@@ -120,7 +120,7 @@ jobs:
           # set CKPT_HOME
           case "${{ inputs.benchmark_type }}" in
             spec06-rva23-novec-gcc16-2harts-*)
-              echo "CKPT_HOME=$DUAL_ROOT/checkpoint" >> "$GITHUB_ENV"
+              echo "CKPT_HOME=/nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06_gcc16_rva23_novec_2harts_261222/checkpoint" >> "$GITHUB_ENV"
               ;;
             spec06-rva23-novec-gcc16*)
               echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/checkpoint" >> $GITHUB_ENV
