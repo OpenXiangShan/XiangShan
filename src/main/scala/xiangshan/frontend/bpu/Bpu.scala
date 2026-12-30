@@ -591,6 +591,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   s3_redirectMeta.ras          := ras.io.redirectMeta
 
   private val s3_resolveMeta = Wire(new BpuResolveMeta)
+  s3_resolveMeta.mbtbOutputHit := s3_mbtbResult.map(_.valid).reduce(_ || _)
   s3_resolveMeta.mbtb     := RegEnable(mbtb.io.meta, s2_fire)
   s3_resolveMeta.tage     := RegEnable(tage.io.meta, s2_fire)
   s3_resolveMeta.sc       := sc.io.meta
@@ -928,6 +929,14 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   )
   XSPerfAccumulate("s3_use_ras", s3_fire && s3_taken && s3_useRas)
   XSPerfAccumulate("s3_use_ittage", s3_fire && s3_taken && !s3_useRas && s3_useIttage)
+  // Compare the strict local FDIP filter with two weaker filters on the same S3 population.
+  private val s3_strongIttage = s3_fire && !s3_flush && ittage.io.meta.standalone.hit &&
+    ittage.io.meta.standalone.confidence.isSaturatePositive
+  private val s3_hasIndirect = s3_mbtbResult.map(e => e.valid && e.bits.attribute.needIttage).reduce(_ || _)
+  XSPerfAccumulate("s3_ittage_high_conf", s3_strongIttage)
+  XSPerfAccumulate("s3_ittage_high_conf_unused", s3_strongIttage && !(s3_taken && !s3_useRas && s3_useIttage))
+  XSPerfAccumulate("s3_ittage_high_conf_indirect_miss", s3_strongIttage && !s3_hasIndirect)
+  XSPerfAccumulate("s3_ittage_high_conf_mbtb_miss", s3_strongIttage && !s3_resolveMeta.mbtbOutputHit)
   XSPerfAccumulate("s3_use_mbtb_tage", s3_fire && s3_firstBlock.attribute.isConditional)
 
   XSPerfSeqAccumulate(

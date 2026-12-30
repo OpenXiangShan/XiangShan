@@ -43,6 +43,7 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
       val entries: Vec[Valid[FtqEntry]] = Vec(MaxPrefetchReqNum, Valid(new FtqEntry))
       // current distanceBetween(pfPtr, fetchPtr)
       val distance: UInt = Input(UInt(log2Ceil(FtqSize).W))
+      val deferSecond: Bool = Input(Bool())
     }
 
     class Dequeue extends Bundle {
@@ -127,7 +128,12 @@ class PrefetchQueue(implicit p: Parameters) extends FtqModule
     req.valid := entry.valid
     req
   }
-  private val fdipPrefetch = PrefetchGroup(VecInit(io.fdip.entries.map(genFdipPrefetch)), "fdip")
+  private val fdipRequests = VecInit(io.fdip.entries.map(genFdipPrefetch))
+  private val canPair = TwoPrefetchCase(fdipRequests, false.B).valid
+  private val eligibleFdip = WireInit(fdipRequests)
+  eligibleFdip(1).valid := fdipRequests(1).valid && !io.fdip.deferSecond
+  private val fdipPrefetch = PrefetchGroup(eligibleFdip, "fdip")
+  XSPerfAccumulate("pf_ittage_second_deferred", io.deq.fire && canPair && io.fdip.deferSecond)
 
   private def genQueuedPrefetch(entry: Valid[PrefetchQueueEntry]): Valid[FtqPrefetchReq] = {
     val req = Wire(Valid(new FtqPrefetchReq))

@@ -359,6 +359,7 @@ class BpuRedirectMeta(implicit p: Parameters) extends BpuBundle {
 
 // metadata for resolve training (e.g. tage, mainBtb)
 class BpuResolveMeta(implicit p: Parameters) extends BpuBundle {
+  val mbtbOutputHit = Bool() // Any valid MainBTB or VictimBTB prediction for this lookup.
   val mbtb:     MainBtbMeta         = new MainBtbMeta
   val tage:     TageMeta            = new TageMeta
   val sc:       ScMeta              = new ScMeta
