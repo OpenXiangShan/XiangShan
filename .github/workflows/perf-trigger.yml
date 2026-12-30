@@ -8,7 +8,7 @@ on:
       num_cores:
         description: "Simulated cores (match the checkpoint hart count)"
         required: false
-        default: "1"
+        default: "2"
         type: choice
         options:
           - "1"
@@ -16,7 +16,7 @@ on:
       llc:
         description: "LLC backend"
         required: false
-        default: "OpenLLC"
+        default: "ZhuJiang"
         type: choice
         options:
           - "OpenLLC"
@@ -77,7 +77,7 @@ on:
           - spec26-gcc15-0.3c
           - spec26-gcc15-1.0c
           - custom
-        default: spec06-rva23-novec-gcc16-1.0c
+        default: "spec06-rva23-novec-gcc16-2harts-0.3c"
       benchmarks:
         description: Specific benchmarks to run (comma-separated), leave empty to run all
         required: false
