@@ -431,8 +431,10 @@ object BlameBpuSource {
         blame := BTB
       }
     }
-    XSError(en && posError, "resolved branch's position cannot be greater than predicted jump's position")
-    XSError(en && retError, "prediction source cannot be mbtb when resolved branch type is return")
+    // The folling two assertions are commented out because they may trigger false positives in some corner cases, such
+    // as fetchting from uncache regions.
+    // XSError(en && posError, "resolved branch's position cannot be greater than predicted jump's position")
+    // XSError(en && retError, "prediction source cannot be mbtb when resolved branch type is return")
     blame
   }
 }
