@@ -78,6 +78,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   for (i <- 0 until Width) {
     when (req(i).fire) {
       req_out(i) := req(i).bits
+      req_out(i).vaddr := Cat(preCheck(i).query.vpn, get_off(req(i).bits.vaddr))
       req_out(i).fullva := preCheck(i).effectiveVa
     }
   }
@@ -218,7 +219,7 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
     (0 until Width).foreach { idx =>
       val fakeMMU = Module(new TraceFakeMMU)
       fakeMMU.io.valid := req(idx).valid
-      fakeMMU.io.vaddr := req(idx).bits.vaddr
+      fakeMMU.io.vaddr := Cat(preCheck(idx).query.vpn, get_off(req(idx).bits.vaddr))
 
       val fakePaddr = fakeMMU.io.paddr
 
@@ -685,7 +686,6 @@ class TlbRequestPrepare(q: TLBParameters)(implicit p: Parameters) extends TlbMod
     else (Sv39Enable || Sv48Enable) && (premode < ModeM))
   val pres2xlateEnable = (virt_in || req.hyperinst) &&
     (Sv39vsEnable || Sv48vsEnable || Sv39x4Enable || Sv48x4Enable) && (premode < ModeM)
-  io.resp.query.vpn := get_pn(req.vaddr)
   io.resp.query.s2xlate := getS2xlate(virt_in || req.hyperinst, csr.vsatp.mode, csr.hgatp.mode)
   io.resp.query.fromHwPrefetch := req.fromHwPrefetch
   io.resp.preFault := 0.U.asTypeOf(new TlbPreFault)
@@ -707,7 +707,13 @@ class TlbRequestPrepare(q: TLBParameters)(implicit p: Parameters) extends TlbMod
     pmm := csr.pmm.senvcfg
   }
 
-  when (prevmEnable || (pres2xlateEnable && csr.vsatp.mode =/= 0.U)) {
+  val isVa = prevmEnable || (pres2xlateEnable && csr.vsatp.mode =/= 0.U)
+  val maskedVaddr = if (VAddrBits > 48) {
+    val pmlen16Vaddr = Mux(isVa, SignExt(req.vaddr(47, 0), VAddrBits), ZeroExt(req.vaddr(47, 0), VAddrBits))
+    Mux(pmm === PMLEN16, pmlen16Vaddr, req.vaddr)
+  } else req.vaddr
+  io.resp.query.vpn := get_pn(maskedVaddr)
+  when (isVa) {
     when (pmm === PMLEN7) {
       io.resp.effectiveVa := SignExt(req.fullva(56, 0), XLEN)
     } .elsewhen (pmm === PMLEN16) {
