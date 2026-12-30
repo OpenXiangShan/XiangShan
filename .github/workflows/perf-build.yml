@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: DefaultConfig
+      llc:
+        description: Last level cache
+        required: false
+        type: string
+        default: ZhuJiang
       cst_file:
         description: Constantin file path (empty for default init setting)
         required: false
@@ -84,7 +89,7 @@ jobs:
           echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "DATE=${DATE}" >> "$GITHUB_OUTPUT"
 
-          SPEC_TAG="-${{ inputs.xs_config }}"
+          SPEC_TAG="-${{ inputs.xs_config }}-${{ inputs.llc }}"
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
               echo "Error: cst_file does not exist: ${{ inputs.cst_file }}"
@@ -117,6 +122,7 @@ jobs:
           if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
               --config "${{ inputs.xs_config }}" \
+              --llc ${{ inputs.llc }} \
               --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
               --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
               --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \

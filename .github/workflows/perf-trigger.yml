@@ -33,6 +33,14 @@ on:
           - BackendV2Config
           - KunminghuV2Config
         default: DefaultConfig
+      llc:
+        description: Last level cache
+        required: false
+        type: choice
+        options:
+          - ZhuJiang
+          - OpenLLC
+        default: ZhuJiang
       benchmark_type:
         description: Benchmark type
         required: false
@@ -104,6 +112,7 @@ jobs:
         test_branch: ${{ github.event.inputs.test_branch }}
         emulator: ${{ github.event.inputs.emulator }}
         xs_config: ${{ github.event.inputs.xs_config }}
+        llc: ${{ github.event.inputs.llc }}
         cst_file: ${{ github.event.inputs.cst_file }}
         disable_diff: ${{ fromJSON(github.event.inputs.disable_diff) }}
         enable_db: ${{ fromJSON(github.event.inputs.enable_db) }}
