@@ -470,9 +470,11 @@ emu-mk: sim-verilog $(EMU_BACKEND_DEPS)
 emu: $(call docker-deps,emu-mk)
 	$(MAKE) -C ./difftest emu NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) OBJCACHE=$(OBJCACHE) $(EMU_BACKEND_ARGS)
 
+GRHSIM_TRACERTL_LAYERS := $(if $(GRHSIM_FIRRTL_LAYERS),$(GRHSIM_FIRRTL_LAYERS),$(if $(filter 1,$(DISABLE_LAYERS)),Verification.Assert,Verification.Assert Verification.Debug.*))
+
 emu-tracertl:
 	@echo "emu-tracertl: warning: raw SIM_ARGS is not forwarded; pass build options as individual variables (e.g. WITH_ROLLINGDB=1 SIM_MEM_SIZE=64)" >&2
-	$(MAKE) -C ./TraceRTL MODE=xiangshan emu
+	$(MAKE) -C ./TraceRTL MODE=xiangshan emu GRHSIM_FIRRTL_LAYERS="$(GRHSIM_TRACERTL_LAYERS)"
 
 gsim: sim-chirrtl $(EMU_BACKEND_DEPS)
 	$(MAKE) -C ./difftest emu GSIM=1 SIM_TOP=SimTop DESIGN_DIR=$(NOOP_HOME) NUM_CORES=$(NUM_CORES) RTL_SUFFIX=$(RTL_SUFFIX) $(EMU_BACKEND_ARGS)
