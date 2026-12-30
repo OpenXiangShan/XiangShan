@@ -146,14 +146,20 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       memory_port.get := l1_l2_fabric.node
   }
 
-  mmio_xbar := TLBuffer.chainNode(2) := i_mmio_port
+  private val mmioBeatBytes = CacheLineSize / 16
+  private val mmioWordBytes = 8
+
+  // Keep instruction fetches at 8B and carry a full 32B beat on the data path.
+  mmio_xbar := TLWidthWidget(mmioWordBytes) := TLBuffer.chainNode(2) := i_mmio_port
   mmio_xbar := TLBuffer.chainNode(2) := d_mmio_port
-  reri.node := TLBuffer.chainNode(1) := mmio_xbar
+
+  // Local register interfaces only support transfers up to 8B.
+  reri.node := TLBuffer.chainNode(1) := TLFragmenter(mmioWordBytes, mmioBeatBytes) := TLWidthWidget(mmioBeatBytes) := mmio_xbar
   if (icacheCtrlEnabled) {
-    icachectrl_port_opt.get := TLBuffer.chainNode(1) := mmio_xbar
+    icachectrl_port_opt.get := TLBuffer.chainNode(1) := TLFragmenter(mmioWordBytes, mmioBeatBytes) := TLWidthWidget(mmioBeatBytes) := mmio_xbar
   }
   if (SeperateBus != top.SeperatedBusType.NONE) {
-    sep_tl_port_opt.get := TLBuffer.chainNode(1) := mmio_xbar
+    sep_tl_port_opt.get := TLBuffer.chainNode(1) := TLFIFOFixer() := TLFragmenter(mmioWordBytes, mmioBeatBytes) := TLWidthWidget(mmioBeatBytes) := mmio_xbar
   }
 
   // filter out in-core addresses before sent to mmio_port
