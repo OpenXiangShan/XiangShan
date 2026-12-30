@@ -272,6 +272,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   val vecLastFlow = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // last uop the last flow of vector store instruction
   val vecMbCommit = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // vector store committed from merge buffer to rob
   val hasException = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // store has exception, should deq but not write sbuffer
+  val noForward = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // exception entry and later flows of the same vector store must not forward
   def ncDeq(idx: UInt): Bool = nc(idx) && !hasException(idx)
   val waitStoreS2 = RegInit(VecInit(List.fill(StoreQueueSize)(false.B))) // wait for mmio and exception result until store_s2
   // val vec_robCommit = Reg(Vec(StoreQueueSize, Bool())) // vector store committed by rob
@@ -413,6 +414,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
       isVec(i) :=  FuType.isVStore(selectBits.fuType)
       vecMbCommit(i) := false.B
       hasException(i) := false.B
+      noForward(i) := false.B
       waitStoreS2(i) := true.B
     }
   }
@@ -672,7 +674,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
     // vector store will consider all inactive || secondInvalid flows as valid
     val addrValidVec = WireInit(VecInit((0 until StoreQueueSize).map(j => addrvalid(j) && allocated(j))))
     val dataValidVec = WireInit(VecInit((0 until StoreQueueSize).map(j => datavalid(j))))
-    val allValidVec  = WireInit(VecInit((0 until StoreQueueSize).map(j => addrvalid(j) && datavalid(j) && allocated(j))))
+    val allValidVec  = WireInit(VecInit((0 until StoreQueueSize).map(j => addrvalid(j) && datavalid(j) && allocated(j) && !noForward(j))))
 
     val lfstEnable = Constantin.createRecord("LFSTEnable", LFSTEnable)
     val storeSetHitVec = Mux(lfstEnable,
@@ -1178,8 +1180,42 @@ class StoreQueue(implicit p: Parameters) extends XSModule
     }
   }
 
+  // Faulting entries and later flows of the same vector store never reach
+  // memory, so they must not forward. prevCmt carries the mark across
+  // commit windows for the first slot.
+  val windowNoForward = WireInit(VecInit(Seq.fill(CommitWidth)(false.B)))
+  val prevCmt         = RegInit(0.U.asTypeOf(Valid(new RobPtr)))
+  for (i <- 0 until CommitWidth) {
+    val ptr = cmtPtrExt(i).value
+    val followsVecException = if (i == 0) {
+      isVec(ptr) && prevCmt.valid && uop(ptr).robIdx === prevCmt.bits
+    } else {
+      val prevPtr = cmtPtrExt(i - 1).value
+      isVec(ptr) && isVec(prevPtr) && !vecLastFlow(prevPtr) &&
+      uop(ptr).robIdx === uop(prevPtr).robIdx && windowNoForward(i - 1)
+    }
+    windowNoForward(i) := hasException(ptr) || followsVecException
+    when (commitVec(i) && windowNoForward(i)) {
+      noForward(ptr) := true.B
+    }
+  }
+
   commitCount := PopCount(commitVec)
   cmtPtrExt := cmtPtrExt.map(_ + commitCount)
+  // The last entry to leave the window becomes the previous entry for the
+  // next window. commitVec is a prefix, so that is the highest set slot.
+  val lastCommitOH = VecInit((0 until CommitWidth).map { i =>
+    commitVec(i) && (if (i == CommitWidth - 1) true.B else !commitVec(i + 1))
+  })
+  when (commitVec.asUInt.orR) {
+    prevCmt.valid := Mux1H(
+      lastCommitOH,
+      cmtPtrExt.zip(windowNoForward).map { case (x, mark) =>
+        isVec(x.value) && !vecLastFlow(x.value) && mark
+      }
+    )
+    prevCmt.bits := Mux1H(lastCommitOH, cmtPtrExt.map(x => uop(x.value).robIdx))
+  }
   io.sqCommitPtr := cmtPtrExt(0)
   io.sqCommitUopIdx := uop(cmtPtrExt(0).value).uopIdx
   io.sqCommitRobIdx := uop(cmtPtrExt(0).value).robIdx
