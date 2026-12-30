@@ -170,6 +170,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   mainPipe.io.fromFtq <> io.fromFtq.toMainPipe
   mainPipe.io.fromWayLookup <> wayLookup.io.toMainPipe
   io.toFtq.fromMainPipe := mainPipe.io.toFtq
+  io.toFtq.fdipMiss     := prefetcher.io.fdipMiss
 
   mainPipe.io.perf_prefetch   := prefetcher.io.perf
   mainPipe.io.perf_waylookup  := wayLookup.io.perf

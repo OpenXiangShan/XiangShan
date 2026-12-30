@@ -266,6 +266,8 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
   XSPerfAccumulate("sentPrefetchReq", io.memAcquire.fire && io.memAcquire.bits.source >= NumFetchMshr.U)
 
   // Mshr occupancy
+  private val issuedPrefetch = PopCount(allMshr.drop(NumFetchMshr).map(_.io.perf_issued))
+  XSPerfAccumulate("pf_issued_on_redirect", Mux(io.flush, issuedPrefetch, 0.U))
   XSPerfHistogram(
     "fetchMshrEmptyCnt",
     PopCount(fetchDemux.io.out.map(_.ready)),

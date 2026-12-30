@@ -234,7 +234,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
 
   // ICache-Ftq
   icache.io.fromFtq <> ftq.io.toICache
-  ftq.io.fromICache.fromMainPipe := icache.io.toFtq.fromMainPipe
+  ftq.io.fromICache := icache.io.toFtq
   icache.io.flush                := DontCare
 
   // Ifu-ICache

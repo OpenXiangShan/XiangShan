@@ -484,6 +484,7 @@ class WayLookupPerfInfo(implicit p: Parameters) extends ICacheBundle {
 }
 
 class ICacheToFtqIO(implicit p: Parameters) extends ICacheBundle {
+  val fdipMiss = Valid(Bool())
   val fromMainPipe: MainPipeToFtqBundle = Output(new MainPipeToFtqBundle)
 }
 

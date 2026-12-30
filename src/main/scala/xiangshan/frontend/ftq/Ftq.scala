@@ -355,12 +355,27 @@ class Ftq(implicit p: Parameters) extends FtqModule
     qPort.bits  := ioPort.bits // NOTE this ":=" is overloaded, we cannot use qPort := ioPort on a whole
   }
 
+  private val pfDistance    = distanceBetween(pfPtr(0), fetchPtr(0))
+  private val pfConfig      = ftqParameters.adaptivePrefetch
+  private val pfLimit       = WireDefault(0.U(log2Ceil(pfConfig.DistanceHigh + 1).W))
+  private val fdipAvailable = bpuPtr(0) > pfPtr(0) && !redirect.valid
+  private val fdipOverridden = (bpuS2Redirect && pfPtr >= io.fromBpu.s2FtqPtr) ||
+    (bpuS3Redirect && pfPtr >= io.fromBpu.s3FtqPtr)
+  // A limit change must not retract a pending FDIP request under ICache backpressure.
+  private val pendingFdip = RegNext(
+    io.toICache.toPrefetch.valid && !io.toICache.toPrefetch.ready && prefetchQueue.io.deq.bits.numFdip.orR &&
+      !redirect.valid && !fdipOverridden,
+    false.B
+  )
+  private val pauseFdip = pfLimit.orR && pfDistance >= pfLimit && !pendingFdip
+  private val allowFdip = fdipAvailable && !pauseFdip
+
   prefetchQueue.io.fdip.entries.zipWithIndex.foreach { case (qPort, i) =>
     qPort.bits := entryQueue(pfPtr(i).value)
     if (i == 0) {
-      qPort.valid := bpuPtr(0) > pfPtr(0) && !redirect.valid
+      qPort.valid := allowFdip
     } else {
-      qPort.valid := bpuPtr(0) > pfPtr(0) && !redirect.valid &&
+      qPort.valid := allowFdip &&
         // to simplify ICache/Ifu bpuFlush logic, we ask the second fetch block to be flushed within Ftq,
         // so it must have passed the point of no return (override).
         // The first one may still be overridden, ICache/Ifu can flush it themselves.
@@ -371,7 +386,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
         !(hasBackendFlag && (backendFlagPtr === pfPtr(0) || backendFlagPtr === pfPtr(1)))
     }
   }
-  prefetchQueue.io.fdip.distance := distanceBetween(pfPtr(0), fetchPtr(0))
+  prefetchQueue.io.fdip.distance := pfDistance
 
   when(io.toICache.toPrefetch.fire) {
     pfPtr := pfPtr + prefetchQueue.io.deq.bits.numFdip
@@ -643,6 +658,38 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val commit = commitPtr <= robCommitPtr
   when(commit) {
     commitPtr := commitPtr + 1.U
+  }
+
+  if (pfConfig.Enable) {
+    val control = Module(new AdaptivePrefetch(pfConfig))
+    control.io.s3Override.valid := io.fromBpu.meta.valid && !redirect.valid
+    control.io.s3Override.bits  := bpuS3Redirect
+    control.io.miss             := io.fromICache.fdipMiss
+
+    // Count a backend control-flow redirect once, only if its FB survives to commit.
+    // Clear every newly allocated slot, including secondary blocks in a prediction group.
+    val mispredicted = RegInit(VecInit.fill(FtqSize)(false.B))
+    when(entryEnqueue) {
+      predictionBlocks.zip(predictionPtrVec.ptrs).foreach { case (block, ptr) =>
+        when(block.valid) { mispredicted(ptr.value) := false.B }
+      }
+    }
+    when(backendRedirect.valid && backendRedirect.bits.isMisPred && !backendRedirect.bits.attribute.isNone) {
+      mispredicted(backendRedirect.bits.ftqIdx.value) := true.B
+    }
+    control.io.redirect.valid := commit
+    control.io.redirect.bits  := mispredicted(commitPtr(0).value)
+    pfLimit                   := control.io.limit
+
+    val paused = fdipAvailable && pauseFdip
+    XSPerfAccumulate("pf_control_pause_low", paused && pfLimit === pfConfig.DistanceLow.U)
+    XSPerfAccumulate("pf_control_pause_mid", paused && pfLimit === pfConfig.DistanceMid.U)
+    XSPerfAccumulate("pf_control_pause_high", paused && pfLimit === pfConfig.DistanceHigh.U)
+    XSPerfAccumulate(
+      "pf_control_pause_effective",
+      paused && io.toICache.toPrefetch.ready && !io.toICache.toPrefetch.valid && !fdipOverridden
+    )
+    XSPerfHistogram("pf_control_distance_hist", pfDistance, true.B, 0, FtqSize + 1)
   }
 
   when(redirect.valid) {
