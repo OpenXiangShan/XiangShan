@@ -475,7 +475,7 @@ class FltIssueQueue(
 
   private val deqPrevValid = RegInit(VecInit(Seq.fill(param.numDeq)(false.B)))
   private val deqPrevRobIdx = RegInit(VecInit(Seq.fill(param.numDeq)(0.U.asTypeOf(new RobPtr))))
-  private val deqPrevChanelIdx = RegInit(VecInit(Seq.fill(param.numDeq)(0.U(log2Up(RenameWidth).W))))
+  private val deqPrevChannelIdx = RegInit(VecInit(Seq.fill(param.numDeq)(0.U(log2Up(RenameWidth).W))))
   private val deqPrevUopIdx = RegInit(VecInit(Seq.fill(param.numDeq)(0.U.asTypeOf(UopIdx()))))
 
   for ((deq, deqIdx) <- out.deq.zipWithIndex) {
@@ -483,18 +483,18 @@ class FltIssueQueue(
     val sameAsPrev = deq.valid &&
       deqPrevValid(deqIdx) &&
       deq.bits.robIdx === deqPrevRobIdx(deqIdx) &&
-      deq.bits.chanelIdx === deqPrevChanelIdx(deqIdx) &&
+      deq.bits.channelIdx === deqPrevChannelIdx(deqIdx) &&
       deq.bits.uopIdx === deqPrevUopIdx(deqIdx)
 
     assert(
       !sameAsPrev,
-      s"FltIssueQueue out.deq($deqIdx) robIdx/chanelIdx/uopIdx unchanged for more than 1 cycle while valid"
+      s"FltIssueQueue out.deq($deqIdx) robIdx/channelIdx/uopIdx unchanged for more than 1 cycle while valid"
     )
 
     deqPrevValid(deqIdx) := deq.valid
     when(deq.valid) {
       deqPrevRobIdx(deqIdx) := deq.bits.robIdx
-      deqPrevChanelIdx(deqIdx) := deq.bits.chanelIdx
+      deqPrevChannelIdx(deqIdx) := deq.bits.channelIdx
       deqPrevUopIdx(deqIdx) := deq.bits.uopIdx
     }
   }

@@ -33,7 +33,7 @@ class RFArbiterBundle(var rdCfg: Option[RdConfig], pregWidth: Int, numBank: Int 
   val bankValidVec = Option.when(numBank > 1)(Vec(numBank, Bool()))
   val addr       = UInt(pregWidth.W)
   val robIdx     = new RobPtr
-  val chanelIdx  = UInt(log2Up(p(XSCoreParamsKey).RenameWidth).W)
+  val channelIdx = UInt(log2Up(p(XSCoreParamsKey).RenameWidth).W)
   val issueValid = Bool()
 
   def this(rdCfg_ : RdConfig, pregWidth_ : Int, numBank_ : Int)(implicit p: Parameters) = this(Some(rdCfg_), pregWidth_,  numBank_)
@@ -57,7 +57,7 @@ class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Modu
     val validVec = io.in.map(_.valid)
     val validVecReg = RegNext(VecInit(io.in.map(x => x.valid)), VecInit.tabulate(n)(i => false.B))
     val robIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.robIdx)))
-    val chanelIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.chanelIdx)))
+    val channelIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.channelIdx)))
     val priorityVecReg = RegInit(VecInit((0 until n).map(i => (1 << i).U(n.W))))
     val mergePriority = validVec.zip(priorityVecReg).map(x => Mux(x._1, x._2, 0.U)).reduce(_ | _)
     val lzdMergePriority = LZD(Reverse(mergePriority))
@@ -66,11 +66,11 @@ class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Modu
       // count valid and older than other num
       val otherValidVec = validVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
       val otherRobIdxVec = robIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val otherChanelIdxVec = chanelIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
+      val otherChannelIdxVec = channelIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
       val indexLowerInvalidVec = validVecReg.zipWithIndex.filter(_._2 < i).map(!_._1)
-      val olderThanOtherNum = PopCount(otherRobIdxVec.zip(otherChanelIdxVec).map {
-        case (thatRobidx, thatChanelIdx) =>
-          robIdxVecReg(i).isBeforeWithChannel(thatRobidx, chanelIdxVecReg(i), thatChanelIdx)
+      val olderThanOtherNum = PopCount(otherRobIdxVec.zip(otherChannelIdxVec).map {
+        case (thatRobidx, thatChannelIdx) =>
+          robIdxVecReg(i).isBeforeWithChannel(thatRobidx, channelIdxVecReg(i), thatChannelIdx)
       }.zip(otherValidVec).map(x => x._1 || !x._2))
       val otherValidNum = PopCount(otherValidVec)
       dontTouch(olderThanOtherNum)
@@ -215,7 +215,7 @@ abstract class RFBankReadArbiterBase(val params: RFRdArbParams)(implicit p: Para
             arbiterIn.valid := (if(params.pregParams.numBank == 1) ioIn.valid else ioIn.bits.bankValidVec.get(i))
             arbiterIn.bits.addr := pregParams.bankAddr(ioIn.bits.addr)
             arbiterIn.bits.robIdx := ioIn.bits.robIdx
-            arbiterIn.bits.chanelIdx := ioIn.bits.chanelIdx
+            arbiterIn.bits.channelIdx := ioIn.bits.channelIdx
             arbiterIn.bits.issueValid := ioIn.bits.issueValid
             ioIn.ready := arbiters.get.map(x => x.io.in(idx).ready).reduce(_ && _)
           }

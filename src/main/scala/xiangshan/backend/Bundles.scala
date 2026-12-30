@@ -310,7 +310,7 @@ object Bundles {
     val pdestV0 = UInt(V0PhyRegIdxWidth.W)
     val pdestVl = UInt(VlPhyRegIdxWidth.W)
     val robIdx = new RobPtr
-    val chanelIdx = UInt(log2Up(RenameWidth).W) // TODO: move it to dispatchOut
+    val channelIdx = UInt(log2Up(RenameWidth).W) // TODO: move it to dispatchOut
     val dirtyFs = Bool()
     val dirtyVs = Bool()
     val traceBlockInPipe = new TracePipe(IretireWidthEncoded)
@@ -433,7 +433,7 @@ object Bundles {
     val vtype = VType()
     val oldVType = VType()
     val robIdx = new RobPtr
-    val chanelIdx = UInt(log2Up(RenameWidth).W)
+    val channelIdx = UInt(log2Up(RenameWidth).W)
     val numLsElem = NumLsElem()
     val rasAction = BranchAttribute.RasAction()
     val tracertlInfo = TracertlInfo()
@@ -494,7 +494,7 @@ object Bundles {
     val ntl      = Option.when(params.isMemAddrIQ)(Bool())
     // from rename
     val robIdx    = new RobPtr
-    val chanelIdx = UInt(log2Up(RenameWidth).W)
+    val channelIdx = UInt(log2Up(RenameWidth).W)
     val psrc      = Vec(numSrc, UInt(PhyRegIdxWidth.W))
     val psrcV0    = Option.when(params.readV0Rf)(UInt(V0PhyRegIdxWidth.W))
     val psrcVl    = Option.when(params.readVlRf)(UInt(VlPhyRegIdxWidth.W))
@@ -927,7 +927,7 @@ object Bundles {
     val rcIdx          = Option.when(exuParams.needReadRegCache)(Vec(exuParams.numRegSrc, UInt(RegCacheIdxWidth.W))) // used to select regcache data
     val fuType         = FuType()
     val robIdx         = new RobPtr
-    val chanelIdx      = UInt(log2Up(RenameWidth).W)
+    val channelIdx     = UInt(log2Up(RenameWidth).W)
     val iqIdx          = UInt(log2Up(iqParams.numEntries).W)
     val isFirstIssue   = Bool()
     val rfBankRen      = Option.when(exuParams.readIntRf)(Vec(exuParams.numRegSrc, Vec(coreParams.intPreg.numBank, Bool())))
