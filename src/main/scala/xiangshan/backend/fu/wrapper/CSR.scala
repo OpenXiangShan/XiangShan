@@ -2,6 +2,7 @@ package xiangshan.backend.fu.wrapper
 
 import chisel3._
 import chisel3.util._
+import freechips.rocketchip.rocket.CSRs
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan._
@@ -70,28 +71,20 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   private val privState = csrMod.io.status.privState
   // The real reg value in CSR, with no read mask
   private val regOut = csrMod.io.out.bits.regOut
-  private val src = Mux(CSROpType.needImm(func), csri, src1)
-  private val wdata = LookupTree(func, Seq(
-    CSROpType.wrt  -> src1,
-    CSROpType.set  -> (regOut | src1),
-    CSROpType.clr  -> (regOut & (~src1).asUInt),
-    CSROpType.wrti -> csri,
-    CSROpType.seti -> (regOut | csri),
-    CSROpType.clri -> (regOut & (~csri).asUInt),
-  ))
 
-  private val csrAccess = valid && CSROpType.isCsrAccess(func)
-  private val csrWen = valid && (
-    CSROpType.isCSRRW(func) ||
-    CSROpType.isCSRRSorRC(func) && rs1 =/= 0.U
+  // HPM event increments propagate through multi-stage register pipelines across
+  // Frontend/Backend/MemBlock/L2 before updating mhpmcounterN and mhpmeventN.OF
+  // (e.g., 12 cycles for ROB commit events, up to ~15 cycles for FTQ/LSU events).
+  // Hold HPM CSR accesses here to drain in-flight HPM events before sampling/writing NewCSR.
+  private val hpmDrainCycles = 12
+  private val inCsrWen = CSROpType.isCSRRW(func) || CSROpType.isCSRRSorRC(func) && rs1 =/= 0.U
+  private val isHpmCsr = isCSRAcc && (
+    (addr >= CSRs.mhpmcounter3.U && addr <= CSRs.mhpmcounter31.U) ||
+    (addr >= CSRs.hpmcounter3.U && addr <= CSRs.hpmcounter31.U) ||
+    (addr >= CSRs.mhpmevent3.U && addr <= CSRs.mhpmevent31.U) ||
+    addr === CSRs.scountovf.U ||
+    (addr === CSRs.mcountinhibit.U && inCsrWen)
   )
-  private val csrRen = valid && (
-    CSROpType.isCSRRW(func) && rd =/= 0.U ||
-    CSROpType.isCSRRSorRC(func)
-  )
-
-  private val waddrReg = RegEnable(addr, 0.U(12.W), io.in.fire)
-  private val wdataReg = RegEnable(wdata, 0.U(64.W), io.in.fire)
 
   private val robIdxReg = RegEnable(io.in.bits.ctrl.robIdx, io.in.fire)
   private val thisRobIdx = Wire(new RobPtr)
@@ -102,19 +95,75 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   }
   private val redirectFlush = thisRobIdx.needFlush(io.flush)
 
+  private val hpmDrainPending = RegInit(false.B)
+  private val hpmDrainCnt = RegInit(0.U(log2Ceil(hpmDrainCycles).W))
+  private val hpmDrainStart = io.in.fire && isHpmCsr && !redirectFlush
+  private val hpmDrainFire = hpmDrainPending && hpmDrainCnt === 0.U && !redirectFlush
+
+  private val hpmFuncReg = RegEnable(func, 0.U.asTypeOf(func), hpmDrainStart)
+  private val hpmSrc1Reg = RegEnable(src1, 0.U(XLEN.W), hpmDrainStart)
+  private val hpmImmReg = RegEnable(imm, 0.U(Imm_Z().len.W), hpmDrainStart)
+
+  when (redirectFlush) {
+    hpmDrainPending := false.B
+    hpmDrainCnt := 0.U
+  }.elsewhen (hpmDrainStart) {
+    hpmDrainPending := true.B
+    hpmDrainCnt := (hpmDrainCycles - 1).U
+  }.elsewhen (hpmDrainPending) {
+    when (hpmDrainCnt === 0.U && csrMod.io.in.ready) {
+      hpmDrainPending := false.B
+    }.elsewhen (hpmDrainCnt =/= 0.U) {
+      hpmDrainCnt := hpmDrainCnt - 1.U
+    }
+  }
+
+  private val csrModInValid = (io.in.fire && !isHpmCsr) || hpmDrainFire
+  private val effFunc = Mux(hpmDrainPending, hpmFuncReg, func)
+  private val effSrc1 = Mux(hpmDrainPending, hpmSrc1Reg, src1)
+  private val effImm  = Mux(hpmDrainPending, hpmImmReg, imm)
+  private val effAddr = Imm_Z().getCSRAddr(effImm)
+  private val effRd   = Imm_Z().getRD(effImm)
+  private val effRs1  = Imm_Z().getRS1(effImm)
+  private val effImm5 = Imm_Z().getImm5(effImm)
+  private val effCsri = ZeroExt(effImm5, XLEN)
+
+  private val src = Mux(CSROpType.needImm(effFunc), effCsri, effSrc1)
+  private val wdata = LookupTree(effFunc, Seq(
+    CSROpType.wrt  -> effSrc1,
+    CSROpType.set  -> (regOut | effSrc1),
+    CSROpType.clr  -> (regOut & (~effSrc1).asUInt),
+    CSROpType.wrti -> effCsri,
+    CSROpType.seti -> (regOut | effCsri),
+    CSROpType.clri -> (regOut & (~effCsri).asUInt),
+  ))
+
+  private val csrAccess = csrModInValid && CSROpType.isCsrAccess(effFunc)
+  private val csrWen = csrModInValid && (
+    CSROpType.isCSRRW(effFunc) ||
+    CSROpType.isCSRRSorRC(effFunc) && effRs1 =/= 0.U
+  )
+  private val csrRen = csrModInValid && (
+    CSROpType.isCSRRW(effFunc) && effRd =/= 0.U ||
+    CSROpType.isCSRRSorRC(effFunc)
+  )
+
+  private val waddrReg = RegEnable(effAddr, 0.U(12.W), csrMod.io.in.fire)
+  private val wdataReg = RegEnable(wdata, 0.U(64.W), csrMod.io.in.fire)
+
   csrMod.io.in match {
     case in =>
-      in.valid := valid
+      in.valid := csrModInValid
       in.bits.wen := csrWen
       in.bits.ren := csrRen
-      in.bits.op  := CSROpType.getCSROp(func)
-      in.bits.addr := addr
+      in.bits.op  := CSROpType.getCSROp(effFunc)
+      in.bits.addr := Mux(csrModInValid, effAddr, waddrReg)
       in.bits.src := src
       in.bits.wdata := wdataReg
-      in.bits.mret := isMret
-      in.bits.mnret := isMNret
-      in.bits.sret := isSret
-      in.bits.dret := isDret
+      in.bits.mret := isMret && !hpmDrainPending
+      in.bits.mnret := isMNret && !hpmDrainPending
+      in.bits.sret := isSret && !hpmDrainPending
+      in.bits.dret := isDret && !hpmDrainPending
       in.bits.redirectFlush := redirectFlush
   }
   csrMod.io.trapInst := trapInstMod.io.currentTrapInst
@@ -311,7 +360,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   tlb.pmm := csrMod.io.tlb.pmm
 
   /** Since some CSR read instructions are allowed to be pipelined, ready/valid signals should be modified */
-  io.in.ready := csrMod.io.in.ready // Todo: Async read imsic may block CSR
+  io.in.ready := !hpmDrainPending && csrMod.io.in.ready // Todo: Async read imsic may block CSR
   io.out.valid := csrModOutValid
   io.out.bits.ctrl.exceptionVec.get := exceptionVec
   io.out.bits.ctrl.flushPipe.get := flushPipe

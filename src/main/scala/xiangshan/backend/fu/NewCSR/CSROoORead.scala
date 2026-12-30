@@ -3,6 +3,12 @@ package xiangshan.backend.fu.NewCSR
 import freechips.rocketchip.rocket.CSRs
 
 object CSROoORead {
+  private val hpmInOrderCsrReadList =
+    List(CSRs.scountovf) ++
+    (CSRs.mhpmcounter3 to CSRs.mhpmcounter31) ++
+    (CSRs.hpmcounter3 to CSRs.hpmcounter31) ++
+    (CSRs.mhpmevent3 to CSRs.mhpmevent31)
+
   /**
    * "Read only" CSRs that can be fully pipelined when read in CSRR instruction.
    * Only read by csr instructions.
@@ -39,9 +45,7 @@ object CSROoORead {
     CSRs.instret,
     CSRs.mcycle,
     CSRs.cycle,
-  ) ++
-    (CSRs.mhpmcounter3 to CSRs.mhpmcounter31) ++
-    (CSRs.hpmcounter3 to CSRs.hpmcounter31)
+  ) ++ hpmInOrderCsrReadList
   val blockBackwardInOrderCsrReadList = List(
     CSRs.mireg,
     CSRs.sireg,
@@ -58,5 +62,5 @@ object CSROoORead {
     CSRs.hip,
     CSRs.hvip,
     CSRs.mvip,
-  )
+  ) ++ hpmInOrderCsrReadList
 }
