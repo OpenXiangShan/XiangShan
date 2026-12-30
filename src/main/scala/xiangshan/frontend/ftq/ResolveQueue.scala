@@ -18,7 +18,6 @@ package xiangshan.frontend.ftq
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import utility.DataHoldBypass
 import utility.HasCircularQueuePtrHelper
 import utility.XSError
 import utility.XSPerfAccumulate
@@ -56,9 +55,10 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
   private def RedirectDelay   = 3
   private val backendRedirect = WireDefault(VecInit.fill(RedirectDelay)(false.B))
   backendRedirect := VecInit((0 until RedirectDelay).map(i =>
-    if (i == 0) io.backendRedirect else RegNext(backendRedirect(i - 1))
+    if (i == 0) io.backendRedirect else RegNext(backendRedirect(i - 1), false.B)
   ))
-  private val backendRedirectPtr = DataHoldBypass(io.backendRedirectPtr, FtqPtr(false.B, 0.U), io.backendRedirect)
+  private val recentRedirectPtr  = RegEnable(io.backendRedirectPtr, FtqPtr(false.B, 0.U), io.backendRedirect)
+  private val backendRedirectPtr = Mux(io.backendRedirect, io.backendRedirectPtr, recentRedirectPtr)
   XSError(
     RegNext(backendRedirect(RedirectDelay - 1)) && !backendRedirect.reduce(_ || _) && io.backendResolve.map(branch =>
       branch.valid && branch.bits.ftqIdx > backendRedirectPtr
@@ -83,11 +83,17 @@ class ResolveQueue(implicit p: Parameters) extends FtqModule with HalfAlignHelpe
     }
   }
 
+  // An already issued branch can resolve after a redirect. If it allocates
+  // on R+1 and dequeues on R+2, the registered flushed bit arrives too late
+  // and the FTQ's R/R+1 guard has expired. Filter these late arrivals before
+  // merging or allocating, keeping the current redirect off the enqueue path.
+  private val recentRedirect = backendRedirect.tail.reduce(_ || _)
   private val backendFilteredResolve = io.backendResolve.map { backendResolve =>
     val filteredResolve = Wire(Valid(new ResolveWithSource))
     filteredResolve.valid := backendResolve.valid && !(
       (backendResolve.bits.attribute.isDirect && !backendResolve.bits.mispredict) ||
-        backendResolve.bits.attribute.isReturn
+        backendResolve.bits.attribute.isReturn ||
+        (recentRedirect && backendResolve.bits.ftqIdx > recentRedirectPtr)
     )
     filteredResolve.bits.fromResolve(ResolveSource.Backend, backendResolve.bits)
     filteredResolve
