@@ -372,7 +372,30 @@ comp:
 	mill -i 'xiangshan[$(CHISEL_VERSION)].compile'
 	mill -i 'xiangshan[$(CHISEL_VERSION)].test.compile'
 
-$(TOP_V): $(SCALA_FILE)
+# QoS is an elaboration-time parameter. Rebuild when switching modes.
+export XS_RLP_QOS ?= 0
+ifeq ($(filter 0 tag 1,$(XS_RLP_QOS)),)
+$(error XS_RLP_QOS must be 0, tag or 1)
+endif
+ifeq ($(XS_RLP_QOS),1)
+ifeq ($(WITH_MCSIM),1)
+$(error RLP-QoS requires WITH_DRAMSIM3=1 or WITH_YUQUAN=1, not MCSim)
+endif
+ifeq ($(WITH_DRAMSIM3),1)
+ifeq ($(shell grep -l 'define XS_COSIM_RLP ' $(DRAMSIM3_HOME)/src/cosimulation.h 2>/dev/null),)
+$(error XS_RLP_QOS=1 needs the RLP-enabled DRAMsim3 worktree)
+endif
+endif
+endif
+RLP_BACKEND := $(if $(filter 1,$(WITH_DRAMSIM3)),dram,$(if $(filter 1,$(WITH_YUQUAN)),yuquan,$(if $(filter 1,$(WITH_MCSIM)),mcsim,static)))
+RLP_STAMP := $(RTL_DIR)/.rlp-qos-$(XS_RLP_QOS)-$(LLC)-$(RLP_BACKEND)
+$(RLP_STAMP):
+	@mkdir -p $(@D)
+	@rm -f $(@D)/.rlp-qos-*
+	@touch $@
+
+RLP_SOURCES := XSCache/src/test/scala/ZhuJiangBridge.scala $(shell find XSCache/src/main/scala YuQuan/src/main/scala XSCache/ZhuJiang/src/main/scala -name '*.scala' 2>/dev/null)
+$(TOP_V): $(SCALA_FILE) $(RLP_STAMP) $(RLP_SOURCES)
 	mkdir -p $(@D)
 	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) \
 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
@@ -384,7 +407,7 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
+$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(RLP_STAMP) $(RLP_SOURCES)
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)

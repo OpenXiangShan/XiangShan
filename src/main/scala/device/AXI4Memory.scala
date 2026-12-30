@@ -28,27 +28,31 @@ class MemoryRequestHelper(requestType: Int)
   extends ExtModule(Map("REQUEST_TYPE" -> requestType))
   with HasExtModuleInline
 {
+  private val rlp = sys.env.get("XS_RLP_QOS").contains("1")
+  private val call = if (rlp) "memory_request_qos" else "memory_request"
+  private val qosArg = if (rlp) ", io_req_bits_qos" else ""
   val clock     = IO(Input(Clock()))
   val reset     = IO(Input(Reset()))
   val io = IO(new Bundle {
     val req = Flipped(ValidIO(new Bundle {
       val addr = UInt(64.W)
       val id   = UInt(32.W)
+      val qos  = Option.when(rlp)(UInt(8.W))
     }))
     val response = Output(Bool())
   })
   val cppExtModule =
-    """
+    s"""
       |void MemoryRequestHelper (
       |  int       REQUEST_TYPE,
       |  uint8_t   reset,
       |  uint8_t   io_req_valid,
       |  uint64_t  io_req_bits_addr,
-      |  uint32_t  io_req_bits_id,
+      |  uint32_t  io_req_bits_id,${if (rlp) " uint8_t io_req_bits_qos," else ""}
       |  uint8_t&  io_response
       |) {
       |  if (reset) io_response = 0;
-      |  else if (io_req_valid) io_response = memory_request(io_req_bits_addr, io_req_bits_id, REQUEST_TYPE);
+      |  else if (io_req_valid) io_response = ${call}(io_req_bits_addr, io_req_bits_id, REQUEST_TYPE$qosArg);
       |  else io_response = 0;
       |}
       |""".stripMargin
@@ -56,10 +60,10 @@ class MemoryRequestHelper(requestType: Int)
 
 
   val verilogLines = Seq(
-    "import \"DPI-C\" function bit memory_request (",
+    s"""import "DPI-C" function bit $call (""",
     "  input longint address,",
     "  input int id,",
-    "  input bit isWrite",
+    (if (rlp) "  input bit isWrite, input byte unsigned qos" else "  input bit isWrite"),
     ");",
     "",
     "module MemoryRequestHelper #(",
@@ -70,6 +74,7 @@ class MemoryRequestHelper(requestType: Int)
     "  input             io_req_valid,",
     "  input      [63:0] io_req_bits_addr,",
     "  input      [31:0] io_req_bits_id,",
+    (if (rlp) "  input      [7:0]  io_req_bits_qos," else ""),
     "  output reg        io_response",
     ");",
     "",
@@ -77,7 +82,7 @@ class MemoryRequestHelper(requestType: Int)
     "  if (reset) begin",
     "    io_response <= 1'b0;",
     "  end else if (io_req_valid) begin",
-    "    io_response <= memory_request(io_req_bits_addr, io_req_bits_id, REQUEST_TYPE);",
+    s"    io_response <= ${call}(io_req_bits_addr, io_req_bits_id, REQUEST_TYPE$qosArg);",
     "  end else begin",
     "    io_response <= 1'b0;",
     "  end",
@@ -142,19 +147,20 @@ class MemoryResponseHelper(requestType: Int)
 
 trait MemoryHelper { this: Module =>
   private def requestType(isWrite: Boolean): Int = if (isWrite) 1 else 0
-  private def request(valid: Bool, addr: UInt, id: UInt, isWrite: Boolean): Bool = {
+  private def request(valid: Bool, addr: UInt, id: UInt, qos: UInt, isWrite: Boolean): Bool = {
     val helper = Module(new MemoryRequestHelper(requestType(isWrite)))
     helper.clock := clock
     helper.reset := reset
     helper.io.req.valid := valid
     helper.io.req.bits.addr := addr
     helper.io.req.bits.id := id
+    helper.io.req.bits.qos.foreach(_ := qos)
     helper.io.response
   }
-  protected def readRequest(valid: Bool, addr: UInt, id: UInt): Bool =
-    request(valid, addr, id, false)
+  protected def readRequest(valid: Bool, addr: UInt, id: UInt, qos: UInt): Bool =
+    request(valid, addr, id, qos, false)
   protected def writeRequest(valid: Bool, addr: UInt, id: UInt): Bool =
-    request(valid, addr, id, true)
+    request(valid, addr, id, 0.U, true)
   private def response(enable: Bool, isWrite: Boolean): (Bool, UInt) = {
     val helper = Module(new MemoryResponseHelper(requestType(isWrite)))
     helper.clock := clock
@@ -212,7 +218,8 @@ class AXI4MemoryImp[T <: Data](outer: AXI4Memory) extends AXI4SlaveModuleImp(out
     rTrackersDataID(in.ar.bits.id) := 0.U
   }
 
-  arQueue.io.deq.ready := readRequest(arQueue.io.deq.valid, arQueue.io.deq.bits.addr, arQueue.io.deq.bits.id)
+  arQueue.io.deq.ready := readRequest(arQueue.io.deq.valid, arQueue.io.deq.bits.addr,
+    arQueue.io.deq.bits.id, arQueue.io.deq.bits.qos)
 
   // read data response: resp from DRAMsim3; read data and response to in.r
   val rPipe = Module(new Queue(chiselTypeOf(in.r.bits), 1, pipe = true, flow = false))
