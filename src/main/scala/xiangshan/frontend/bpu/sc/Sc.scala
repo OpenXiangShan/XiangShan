@@ -89,7 +89,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       override protected def TableInfo: ScTableInfo = BiasTableInfo
     })
 
-  private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
+  private val scThreshold = RegInit(ThresholdCounter.Init)
 
   io.sramResetDone := (
     pathTable.map(_.io.sramResetDone) ++
@@ -264,13 +264,12 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   }.grouped(BiasTableNumWays / NumWays).toSeq.map(group => VecInit(group)))
 
   private val Seq(s2_sumAboveThresholdShift1All, s2_sumAboveThresholdShift2All, s2_sumAboveThresholdShift3All) =
-    Seq(4, 5, 6).map(shiftRight =>
-      VecInit(s2_totalPercsumAll.zipWithIndex.map { case (vec, idx) =>
-        VecInit(vec.map(percsum =>
-          aboveThreshold(percsum, scThreshold(idx).value >> shiftRight)
-        ))
+    Seq(4, 5, 6).map { shiftRight =>
+      val threshold = scThreshold.value >> shiftRight
+      VecInit(s2_totalPercsumAll.map { vec =>
+        VecInit(vec.map(percsum => aboveThreshold(percsum, threshold)))
       })
-    )
+    }
 
   private val s2_totalPercsum = VecInit(s2_wayIdx.zip(s2_biasIdxLowBits).map { case (wayIdx, lowBits) =>
     s2_totalPercsumAll(wayIdx)(lowBits)
@@ -292,14 +291,11 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   )
 
   private val s2_scPred        = VecInit(s2_totalPercsum.map(_ >= 0.S))
-  private val s2_thresholds    = VecInit(scThreshold.map(_.value >> 3))
   private val s2_useScPred     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val s2_sumAboveThres = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
 
   for (i <- 0 until NumBtbResultEntries) {
     val predValid    = s2_hitMask(i) && s2_providerValid(i)
-    val sum          = s2_totalPercsum(i)
-    val thres        = s2_thresholds(s2_wayIdx(i))
     val tageConfHigh = s2_providerCtr(i).isSaturatePositive || s2_providerCtr(i).isSaturateNegative
     val tageConfMid  = s2_providerCtr(i).isMid
     val tageConfLow  = s2_providerCtr(i).isWeak
@@ -487,40 +483,27 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       s"should be the same as log2Ceil(NumWays): ${log2Ceil(NumWays)}"
   )
 
-  /************ get new threshold************/
-  private val t1_thresholdOverflowVec  = WireInit(VecInit.fill(NumWays)(false.B))
-  private val t1_thresholdUnderflowVec = WireInit(VecInit.fill(NumWays)(false.B))
-  private val t1_writeThresVec         = VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init)
-
-  // For each reslove branch, record its update direction, whether it has been updated, and which way it has been updated to
-  private val thresholdWayMask =
-    VecInit(Seq.fill(ResolveEntryBranchNumber)(VecInit(Seq.fill(NumWays)(false.B))))
-  private val thresholdDirMask =
-    VecInit(Seq.fill(ResolveEntryBranchNumber)(VecInit(Seq.fill(NumWays)(false.B))))
-  t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
-    case ((((valid, taken), writeIdx), oldIdx), i) =>
+  // Apply the net adjustment from all resolved branches to one shared threshold.
+  private val (t1_thresholdIncMask, t1_thresholdDecMask) =
+    t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesScIdxVec).map { case ((valid, taken), oldIdx) =>
       val scWrong = taken =/= t1_meta.scPred(oldIdx)
-      // Adapt the threshold using the TAGE-dependent margin used for prediction.
       val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
         (scWrong || !t1_meta.useScPred(oldIdx))
-      thresholdWayMask(i)(writeIdx) := needUpdate
-      thresholdDirMask(i)(writeIdx) := scWrong
+      (needUpdate && scWrong, needUpdate && !scWrong)
+    }.unzip
+  private val t1_thresholdInc = PopCount(t1_thresholdIncMask)
+  private val t1_thresholdDec = PopCount(t1_thresholdDecMask)
+  private val t1_writeThres = Mux(
+    t1_thresholdInc >= t1_thresholdDec,
+    scThreshold.getIncrease(t1_thresholdInc - t1_thresholdDec),
+    scThreshold.getDecrease(t1_thresholdDec - t1_thresholdInc)
+  )
+  private val t1_thresholdOverflow  = t1_writeThres.value > MaxThreshold.U
+  private val t1_thresholdUnderflow = t1_writeThres.value < MinThreshold.U
+  when(t1_writeValid && !t1_thresholdOverflow && !t1_thresholdUnderflow) {
+    scThreshold := t1_writeThres
   }
-  scThreshold.zip(t1_writeThresVec).zipWithIndex.foreach { case ((oldEntry, newEntry), i) =>
-    val writeHit = thresholdWayMask.map(_(i))
-    val writeDir = thresholdDirMask.map(_(i))
-    val inc      = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && dir })
-    val dec      = PopCount(writeHit.zip(writeDir).map { case (hit, dir) => hit && !dir })
-    val updated  = Mux(inc >= dec, oldEntry.getIncrease(inc - dec), oldEntry.getDecrease(dec - inc))
-    t1_thresholdOverflowVec(i)  := updated.value > MaxThreshold.U
-    t1_thresholdUnderflowVec(i) := updated.value < MinThreshold.U
-    newEntry := Mux(
-      updated.value >= MinThreshold.U && updated.value <= MaxThreshold.U,
-      updated,
-      scThreshold(i)
-    )
-  }
-  dontTouch(t1_writeThresVec)
+  dontTouch(t1_writeThres)
 
   // calculate new path table entries
   private val t1_writePathEntryVec = WireInit(
@@ -608,10 +591,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(writeBiasWayMask)
   dontTouch(writeBiasDirMask)
   dontTouch(t1_writeBiasEntryVec)
-
-  when(t1_writeValid) {
-    scThreshold := t1_writeThresVec
-  }
 
   /*
    *  train pipeline stage 2
@@ -834,8 +813,8 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   XSPerfAccumulate(s"total_sc_bias_correct", scBiasCorrectVec.reduce(_ || _))
   XSPerfAccumulate(s"total_sc_bias_wrong", scBiasWrongVec.reduce(_ || _))
 
-  XSPerfAccumulate(s"threshold_try_overflow", t1_writeValid && t1_thresholdOverflowVec.reduce(_ || _))
-  XSPerfAccumulate(s"threshold_try_underflow", t1_writeValid && t1_thresholdUnderflowVec.reduce(_ || _))
+  XSPerfAccumulate(s"threshold_try_overflow", t1_writeValid && t1_thresholdOverflow)
+  XSPerfAccumulate(s"threshold_try_underflow", t1_writeValid && t1_thresholdUnderflow)
 
   dontTouch(s2_sumPercsum)
   dontTouch(s2_totalPercsum)
@@ -843,7 +822,6 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   dontTouch(s2_scPred)
   dontTouch(s2_useScPred)
   dontTouch(t1_branchesWayIdxVec)
-  dontTouch(t1_writeThresVec)
   dontTouch(t1_meta)
   dontTouch(scCorrectVec)
   dontTouch(scWrongVec)
