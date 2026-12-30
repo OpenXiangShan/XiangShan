@@ -113,11 +113,18 @@ jobs:
 
       - name: Build EMU & stage files
         id: build
+        env:
+          XS_CONFIG: ${{ inputs.xs_config }}
         run: |
           if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
+            # Preserve the original backend for other configurations and base checkouts.
+            memory_args=(--dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3)
+            if [[ "$XS_CONFIG" == DefaultConfig && -f scripts/rlp/defaults.mk ]]; then
+              memory_args=()
+            fi
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
-              --config "${{ inputs.xs_config }}" \
-              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
+              --config "$XS_CONFIG" \
+              "${memory_args[@]}" \
               --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
               --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
               --llvm-profdata llvm-profdata --trace-fst \

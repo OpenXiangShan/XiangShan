@@ -53,6 +53,7 @@ TEST_FILE = $(shell find ./src/test/scala -name '*.scala')
 CONFIG ?= DefaultConfig
 NUM_CORES ?= 1
 ISSUE ?= E.b
+include scripts/rlp/defaults.mk
 LLC ?= OpenLLC
 
 SUPPORT_CHI_ISSUE = B C E.b
@@ -373,7 +374,8 @@ comp:
 	mill -i 'xiangshan[$(CHISEL_VERSION)].test.compile'
 
 # QoS is an elaboration-time parameter. Rebuild when switching modes.
-export XS_RLP_QOS ?= 0
+XS_RLP_QOS ?= 0
+export XS_RLP_QOS
 ifeq ($(filter 0 tag 1,$(XS_RLP_QOS)),)
 $(error XS_RLP_QOS must be 0, tag or 1)
 endif
@@ -388,7 +390,7 @@ endif
 endif
 endif
 RLP_BACKEND := $(if $(filter 1,$(WITH_DRAMSIM3)),dram,$(if $(filter 1,$(WITH_YUQUAN)),yuquan,$(if $(filter 1,$(WITH_MCSIM)),mcsim,static)))
-RLP_STAMP := $(RTL_DIR)/.rlp-qos-$(XS_RLP_QOS)-$(LLC)-$(RLP_BACKEND)
+RLP_STAMP := $(RTL_DIR)/.rlp-qos-$(CONFIG)-$(XS_RLP_QOS)-$(LLC)-$(RLP_BACKEND)
 $(RLP_STAMP):
 	@mkdir -p $(@D)
 	@rm -f $(@D)/.rlp-qos-*
@@ -407,7 +409,8 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(RLP_STAMP) $(RLP_SOURCES)
+$(SIM_TOP_OUT): scripts/rlp/defaults.mk $(SCALA_FILE) $(TEST_FILE) $(RLP_STAMP) $(RLP_SOURCES)
+	@echo "[memory] CONFIG=$(CONFIG) LLC=$(LLC) backend=$(RLP_BACKEND) XS_RLP_QOS=$(XS_RLP_QOS)"
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
