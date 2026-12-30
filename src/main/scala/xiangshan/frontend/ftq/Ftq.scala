@@ -367,8 +367,20 @@ class Ftq(implicit p: Parameters) extends FtqModule
       !redirect.valid && !fdipOverridden,
     false.B
   )
-  private val pauseFdip = pfLimit.orR && pfDistance >= pfLimit && !pendingFdip
-  private val allowFdip = fdipAvailable && !pauseFdip
+  // A saturated residual target is only a hint: keep the middle distance even on an MBTB miss.
+  // Never wait for S3 metadata. A second FB must not bypass the same check through dual FDIP.
+  private val pfMeta = pfPtr.ptrs.map(ptr => metaQueueResolve(ptr.value))
+  private val pfMetaValid = pfPtr.ptrs.map(ptr => passedPnr(ptr) && metaQueueResolveValid(ptr.value))
+  private val strongIttage = pfMeta.map { meta =>
+    val ittage = meta.ittage.standalone
+    ittage.hit && ittage.confidence.isSaturatePositive
+  }
+  private val localRisk = pfMeta.indices.map(i => pfMetaValid(i) && strongIttage(i) && !pfMeta(i).mbtbOutputHit)
+  private val pauseFdip    = pfLimit.orR && pfDistance >= pfLimit && !pendingFdip
+  private val localEnabled = pfConfig.Enable.B && !pendingFdip && !fdipOverridden
+  private val pauseIttage  = localEnabled && pfDistance >= pfConfig.DistanceMid.U && localRisk(0)
+  private val allowFdip    = fdipAvailable && !pauseFdip && !pauseIttage
+  prefetchQueue.io.fdip.deferSecond := localEnabled && pfDistance >= (pfConfig.DistanceMid - 1).U && localRisk(1)
 
   prefetchQueue.io.fdip.entries.zipWithIndex.foreach { case (qPort, i) =>
     qPort.bits := entryQueue(pfPtr(i).value)
@@ -690,6 +702,29 @@ class Ftq(implicit p: Parameters) extends FtqModule
       paused && io.toICache.toPrefetch.ready && !io.toICache.toPrefetch.valid && !fdipOverridden
     )
     XSPerfHistogram("pf_control_distance_hist", pfDistance, true.B, 0, FtqSize + 1)
+
+    // Count each metadata-ready head once, even if it stalls or a software prefetch wins.
+    val headReady = fdipAvailable && !fdipOverridden && pfMetaValid(0)
+    val advanced  = io.toICache.toPrefetch.fire && prefetchQueue.io.deq.bits.numFdip.orR
+    val counted   = RegNext(headReady && !advanced, false.B)
+    val sample    = headReady && !counted
+    XSPerfAccumulate("pf_ittage_hit", sample && pfMeta(0).ittage.standalone.hit)
+    XSPerfAccumulate("pf_ittage_high_conf", sample && strongIttage(0))
+    XSPerfAccumulate("pf_ittage_high_conf_mbtb_miss", sample && localRisk(0))
+    val localOnly = fdipAvailable && pauseIttage && !pauseFdip
+    val localCounted = RegInit(false.B)
+    when(advanced || redirect.valid || fdipOverridden) {
+      localCounted := false.B
+    }.elsewhen(localOnly) {
+      localCounted := true.B
+    }
+    XSPerfAccumulate("pf_pause_ittage_only_heads", localOnly && !localCounted)
+    XSPerfAccumulate("pf_pause_ittage", fdipAvailable && pauseIttage)
+    XSPerfAccumulate("pf_pause_ittage_only", localOnly)
+    XSPerfAccumulate(
+      "pf_pause_ittage_effective",
+      localOnly && io.toICache.toPrefetch.ready && !io.toICache.toPrefetch.valid
+    )
   }
 
   when(redirect.valid) {
