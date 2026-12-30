@@ -170,9 +170,22 @@ jobs:
             cp $GITHUB_WORKSPACE/build/emu "$SPEC_DIR/emu-${{ inputs.emulator }}"
           fi
 
-          if [ ! -e "$SPEC_DIR/riscv64-nemu-interpreter-so" ]; then
-            cp $GITHUB_WORKSPACE/ready-to-run/riscv64-nemu-interpreter-so $SPEC_DIR/riscv64-nemu-interpreter-so
+          NEMU_SO=riscv64-nemu-interpreter-so
+          if [[ "${{ inputs.num_cores }}" == "2" ]]; then
+            NEMU_SO=riscv64-nemu-interpreter-dual-so
           fi
+          echo "Using NEMU reference model: $NEMU_SO"
+          NEMU_SRC="$GITHUB_WORKSPACE/ready-to-run/$NEMU_SO"
+          NEMU_DST="$SPEC_DIR/riscv64-nemu-interpreter-so"
+          # Refresh cached NUMA copies too, without truncating a mapped library.
+          for dst in "$NEMU_DST" "$NEMU_DST".numa[0-9]*; do
+            [[ "$dst" == "$NEMU_DST" || -f "$dst" ]] || continue
+            if ! cmp -s "$NEMU_SRC" "$dst"; then
+              tmp=$(mktemp "$dst.XXXXXX")
+              cp --preserve=mode "$NEMU_SRC" "$tmp"
+              mv -f "$tmp" "$dst"
+            fi
+          done
 
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             CST_FILE="$SPEC_DIR/constantin-$(basename "${{ inputs.cst_file }}")"
