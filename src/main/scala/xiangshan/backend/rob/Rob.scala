@@ -1700,7 +1700,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     ("BR_MIS_PRED            ", misPred),
     ("TOTAL_FLUSH            ", io.redirect.valid)
   )
-  generatePerfEvent()
+  generatePerfEvent(noRegNext = Some(Seq(4, 5, 6, 7, 8, 9, 10)))
 
   // max commit-stuck cycle
   val deqismmio = Mux(robEntries(deqPtr.value).valid, robEntries(deqPtr.value).mmio, false.B)

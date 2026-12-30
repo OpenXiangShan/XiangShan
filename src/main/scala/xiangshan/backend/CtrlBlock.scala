@@ -853,7 +853,7 @@ class CtrlBlockImp(
   io.perfInfo.ctrlInfo.lsdqFull := false.B
 
   val perfEvents = Seq(decode, rename, dispatch, rob).flatMap(_.getPerfEvents)
-  generatePerfEvent()
+  generatePerfEvent(noRegNext = Some((0 until perfEvents.length).toSeq))
 
   val criticalErrors = rob.getCriticalErrors
   generateCriticalErrors()
