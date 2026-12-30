@@ -154,6 +154,7 @@ If you encounter **build failures, EMU runtime issues, environment setup problem
 If you believe the issue comes from a specific environment repository or external tool, please consider filing the issue directly in the corresponding repository, for example:
 
 - [GSIM](https://github.com/OpenXiangShan/GSIM/issues)
+- [GRHSim](https://github.com/Wolf-Tungsten/grhsim/issues)
 - [NEMU](https://github.com/OpenXiangShan/NEMU/issues)
 - [difftest](https://github.com/OpenXiangShan/difftest/issues)
 - [xs-env and Docker-based development environment](https://github.com/OpenXiangShan/xs-env/issues)

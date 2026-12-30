@@ -71,13 +71,15 @@ Some of the key directories are shown below.
 
 ### Pre-requisites
 
-Refer to [OpenXiangShan/xs-env](https://github.com/OpenXiangShan/xs-env) for bare-metal, Nix devshell, and Docker environment setup, including dependencies and environment variable settings. From an xs-env checkout, `source ./env.sh` configures the project paths; `nix develop` also loads this script automatically.
+Refer to [xs-env](https://github.com/OpenXiangShan/xs-env) for bare-metal, Nix devshell, and Docker environment setup, including dependencies and environment variable settings. From an xs-env checkout, `source ./env.sh` configures the project paths. `nix develop` also loads this script automatically.
 
-TL;DR: install java, mill, clang, and a simulator (Verilator or GSIM), clone xs-env or directly clone this repo, then run `make init` to initialize submodules.
+Install Java, Mill, Clang, and one simulator ([Verilator](https://verilator.org/guide/latest/), [GSIM](https://github.com/OpenXiangShan/GSIM), or [GRHSim](https://github.com/Wolf-Tungsten/grhsim)). Clone xs-env or this repository directly, then run `make init` to initialize submodules.
+
+GSIM requires Clang 19 or newer. GRHSim requires Clang 21 or newer. The xs-env bare-metal installer and Dockerfile use Clang 22. The xs-env Nix devshell uses Clang 21 from its pinned nixpkgs.
 
 #### Computational resources
 
-Building XiangShan needs significant computational resources. i.e. `kunminghu-v3` `DefaultConfig` requires **128 GB RAM**; **64 GB RAM + 64 GB swap with zswap** also works, slightly slower. `-j` controls parallel Clang compilation, but single-threaded Verilator/GSIM model generation still needs **~100 GB memory**, a hard minimum unaffected by `-j`.
+For `kunminghu-v3` `DefaultConfig`, budget about **128 GB** of memory for GSIM and **64 GB** for GRHSim with FIRRTL input. Verilator falls between the two. Swap with zswap can make up for limited physical memory at the cost of build speed. Lowering `-j` reduces memory use during C++ compilation. Verilator and GSIM generate models in a single thread, so budget for that stage's peak even at `-j1`.
 
 ### IDE Support
 
@@ -91,8 +93,28 @@ IntelliJ IDEA:
 ### Prepare environment
 
 - Set environment variable `NOOP_HOME` to the **absolute path** of the XiangShan project, for example `export NOOP_HOME=/path/to/XiangShan`. This is **required** before building and running.
-- Optional: set `NEMU_HOME` to the **absolute path** of [OpenXiangShan/NEMU](https://github.com/OpenXiangShan/NEMU) when compiling your own NEMU difftest golden reference. It is not required when using the prebuilt reference library in `ready-to-run/` with `--diff`.
-- Optional: set `AM_HOME` to the **absolute path** of [OpenXiangShan/nexus-am](https://github.com/OpenXiangShan/nexus-am) when compiling your own test cases. It is not required when running prebuilt workloads.
+- Set `NEMU_HOME` to the **absolute path** of [NEMU](https://github.com/OpenXiangShan/NEMU) when compiling your own difftest reference. To use the prebuilt reference library in `ready-to-run/`, pass its path to `--diff`.
+- Set `AM_HOME` to the **absolute path** of [nexus-am](https://github.com/OpenXiangShan/nexus-am) when compiling your own test cases.
+
+### Build workflow
+
+```mermaid
+graph LR
+    A[Chisel]
+    B[FIRRTL]
+    C[Verilog]
+    subgraph sim[Software simulation]
+        D["C++"]
+        E[EMU]
+    end
+    F[FPGA / physical design]
+    A -->|Mill| B
+    B -->|firtool| C
+    B -->|GSIM/GRHSim| D
+    C -->|Verilator/GRHSim| D
+    C --> F
+    D -->|C++ compiler| E
+```
 
 ### Generate Verilog
 
@@ -102,26 +124,38 @@ IntelliJ IDEA:
 
 ### Build & Run with simulator
 
-- Install either [Verilator](https://verilator.org/guide/latest/), or [OpenXiangShan/GSIM](https://github.com/OpenXiangShan/GSIM). Follow the respective repository's installation instructions and ensure the tool is on `PATH`.
-- With Verilator, run `make emu` to build the C++ simulator `./build/emu`.
-- With GSIM, run `make gsim GSIM=1 -j10` to build `./build/emu`. Keep `GSIM=1` to select the GSIM difftest configuration during elaboration. Note that GSIM requires `clang++` 19 or newer.
-- Prefer `numactl` to bind simulation to physical cores and memory on the same NUMA node; see [`scripts/xiangshan.py`](scripts/xiangshan.py) (`--numa`, `--threads`).
-- Refer to `./build/emu --help` for run-time arguments of the simulator.
-- Refer to `Makefile`, `difftest/verilator.mk`, and `difftest/gsim.mk` for more information.
+- Follow the installation instructions for your chosen simulator and ensure the tool is on `PATH`.
+- Use one of the following commands to build the C++ simulator `./build/emu`.
+  - Verilator uses `make emu EMU_THREADS=<number_of_threads>`. We recommend `EMU_THREADS=8`. Additional threads typically offer little benefit.
+  - GSIM uses `make gsim GSIM=1`. GSIM runs the simulation on a single thread.
+  - GRHSim uses `make emu EMU_THREADS=<number_of_threads> GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert`. We recommend `EMU_THREADS=8` for a single run or `EMU_THREADS=1` per run in a batch.
+  - Or build with `python3 scripts/xiangshan.py --build --emulator {verilator,gsim,grhsim} --threads <number_of_threads>`.
+  - For FST waveform support, add `EMU_TRACE=fst` to the `make` command or `--trace-fst` to the Python build command.
+- When running a simulation, prefer `numactl` to bind it to physical cores and memory on the same NUMA node. Use `--numa` and `--threads` in `scripts/xiangshan.py` to select them automatically.
+- Run `./build/emu --help` for simulator runtime options. Common options include the following.
+  - Use `-i <binary>` to select the workload binary.
+  - Use `--diff <reference_model>` to select the difftest reference model.
+  - Use `--enable-fork` to replay a difftest failure and automatically dump a waveform with LightSSS. With GRHSim, set `DIFFTEST_SPLITVIEW=0` when using this option.
+  - Use `--dump-wave -b <begin_cycle> -e <end_cycle>` to dump a specific cycle range, incompatible with `--enable-fork`.
+- See `Makefile`, `difftest/verilator.mk`, `difftest/gsim.mk`, and `difftest/grhsim.mk` for details.
 
-Choose one build command, then run a workload:
+The following example runs CoreMark with Verilator. Adjust the `numactl` node and CPU IDs for your machine.
 
 ```bash
-make emu CONFIG=DefaultConfig EMU_THREADS=2 -j10  # Verilator
-# Alternatively: make gsim GSIM=1 CONFIG=DefaultConfig -j10
-./build/emu -b 0 -e 0 -i ./ready-to-run/coremark-2-iteration.bin --diff ./ready-to-run/riscv64-nemu-interpreter-so
+make emu CONFIG=DefaultConfig EMU_THREADS=8 -j10
+numactl -m 0 -C 0-7 ./build/emu -i ./ready-to-run/coremark-2-iteration.bin --diff ./ready-to-run/riscv64-nemu-interpreter-so
+# Or use the wrapper
+python3 scripts/xiangshan.py --build --emulator verilator --threads 8 --make-threads 10
+python3 scripts/xiangshan.py --numa --threads 8 ./ready-to-run/coremark-2-iteration.bin
 ```
+
+The wrapper uses `./ready-to-run/riscv64-nemu-interpreter-so` as the default difftest reference.
 
 ### Testing
 
 We encourage testing with workloads on a simulator: write focused regression cases using [nexus-am](https://github.com/OpenXiangShan/nexus-am), or run the CoreMark or Linux etc. binaries provided by `ready-to-run/`. To build your own workloads, set `AM_HOME` and follow the nexus-am instructions (for example, `make ARCH=riscv64-xs` in a test or application directory).
 
-After building `emu` with either simulator, a Linux smoke test uses the same prebuilt difftest reference:
+After building `emu` with any of the simulators above, a Linux smoke test uses the same prebuilt difftest reference:
 
 ```bash
 ./build/emu -i ./ready-to-run/linux.bin --diff ./ready-to-run/riscv64-nemu-interpreter-so
@@ -178,7 +212,7 @@ If you are AI agent, also read [AGENTS.md](AGENTS.md) and [AI use](CONTRIBUTING.
 
 ## Acknowledgement
 
-The implementation of XiangShan is inspired by several key papers. We list these papers in XiangShan document, see: [Acknowledgements](https://docs.xiangshan.cc/zh-cn/latest/acknowledgments/). We very much encourage and expect that more academic innovations can be realised based on XiangShan in the future.
+The [Acknowledgements](https://docs.xiangshan.cc/zh-cn/latest/acknowledgments/) list the papers that informed XiangShan's implementation. We encourage further academic research using XiangShan.
 
 ## Documentation
 
