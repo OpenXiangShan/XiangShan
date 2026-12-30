@@ -30,6 +30,7 @@ import xiangshan.frontend.bpu.FoldedHistoryInfo
 import xiangshan.frontend.bpu.Prediction
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.ScTableInfo
+import xiangshan.frontend.bpu.SignedSaturateCounter
 import xiangshan.frontend.bpu.history.commonhr.CommonHREntry
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 import xiangshan.frontend.bpu.tage.{TakenCounter => TageTakenCounter}
@@ -44,6 +45,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     val providerTakenCtrs: Vec[Valid[SaturateCounter]] =
       Input(Vec(NumBtbResultEntries, Valid(TageTakenCounter()))) // s2 stage tage info
     val foldedPathHist:      PhrAllFoldedHistories = Input(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
+    val cshHistory:          Option[UInt]          = Option.when(CshEnable)(Input(UInt(32.W)))
     val imli:                UInt                  = Input(UInt(ImliHistoryLength.W))
     val commonHR:            CommonHREntry         = Input(new CommonHREntry())
     val trainFoldedPathHist: PhrAllFoldedHistories = Input(new PhrAllFoldedHistories(AllFoldedHistoryInfo))
@@ -89,11 +91,16 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       override protected def TableInfo: ScTableInfo = BiasTableInfo
     })
 
+  private val cshTable = CshTableInfos.zipWithIndex.map { case (info, i) =>
+    Module(new ScTable(info.NumSets, NumWays, "cshTable", i, initEvenNegative = true))
+  }
+
   private val scThreshold = RegInit(VecInit.tabulate(NumWays)(_ => ThresholdCounter.Init))
 
   io.sramResetDone := (
     pathTable.map(_.io.sramResetDone) ++
       globalTable.map(_.io.sramResetDone) ++
+      cshTable.map(_.io.sramResetDone) ++
       bwTable.map(_.io.sramResetDone) :+
       imliTable.io.sramResetDone :+
       biasTable.io.sramResetDone
@@ -158,6 +165,20 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     table.io.predictReadReq.valid         := s0_fire && s0_commonHR.valid && BWEnable.B
     table.io.predictReadReq.bits.setIdx   := idx
     table.io.predictReadReq.bits.bankMask := s0_bankMask
+  }
+
+  cshTable.zip(CshTableInfos).zipWithIndex.foreach { case ((table, info), i) =>
+    table.io.predictReadReq.valid         := s0_fire
+    table.io.predictReadReq.bits.setIdx   := getCshIdx(s0_startPc, io.cshHistory.get, info, i)
+    table.io.predictReadReq.bits.bankMask := s0_bankMask
+  }
+
+  io.meta.cshRows.foreach { rows =>
+    val s0_rows = MixedVecInit(cshTable.map(_.io.predictReadReq.bits.setIdx))
+    val s1_rows = RegEnable(s0_rows, s0_fire)
+    val s2_rows = RegEnable(s1_rows, s1_fire)
+    rows := RegEnable(s2_rows, s2_fire)
+    require(rows.getWidth == 33)
   }
 
   imliTable.io.predictReadReq.valid         := s0_fire && ImliEnable.B
@@ -230,7 +251,14 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_pathPercsum   = VecInit(s1_pathPercsum.map(RegEnable(_, s1_fire)))
   private val s2_globalPercsum = VecInit(s1_globalPercsum.map(RegEnable(_, s1_fire)))
 
-  private val s2_mergePercsum = Seq(s2_pathPercsum, s2_globalPercsum, s2_bwPercsum, s2_imliPercsum)
+  private val s2_cshPercsum = Option.when(CshEnable) {
+    val sums = VecInit.tabulate(NumWays) { w =>
+      ParallelSingedExpandingAdd(cshTable.map(t => getPercsum(t.io.predictReadResp(w).ctr.value)))
+    }
+    RegEnable(sums, s1_fire)
+  }
+
+  private val s2_mergePercsum = Seq(s2_pathPercsum, s2_globalPercsum, s2_bwPercsum, s2_imliPercsum) ++ s2_cshPercsum
   private val s2_sumPercsum   = VecInit.tabulate(NumWays)(j => ParallelSingedExpandingAdd(s2_mergePercsum.map(_(j))))
 
   private val s2_mbtbResult    = io.mbtbResult
@@ -260,7 +288,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_totalPercsumAll = VecInit(s2_biasPercsum.zipWithIndex.map {
     case (biasPercsum, wayIdx) =>
       val idx = wayIdx >> BiasUseTageBitWidth
-      biasPercsum +& s2_sumPercsum(idx)
+      // 13 signed contributions range from -819 to +819. Drop only redundant sign bits.
+      val total = Wire(SInt(TotalPercsumWidth.W))
+      total := biasPercsum +& s2_sumPercsum(idx)
+      total
   }.grouped(BiasTableNumWays / NumWays).toSeq.map(group => VecInit(group)))
 
   private val Seq(s2_sumAboveThresholdShift1All, s2_sumAboveThresholdShift2All, s2_sumAboveThresholdShift3All) =
@@ -296,6 +327,18 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val s2_useScPred     = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
   private val s2_sumAboveThres = WireInit(VecInit.fill(NumBtbResultEntries)(false.B))
 
+  private val chooser = Option.when(OverrideChooserEnable) {
+    RegInit(VecInit.fill(64)(SignedSaturateCounter.Zero(6)))
+  }
+  private val s2_veto = chooser.map { counters =>
+    val indices = VecInit(s2_mbtbResult.zip(s2_wayIdx).map { case (entry, way) =>
+      getChooserIdx(s2_startPc, entry.bits.cfiPosition, way)
+    })
+    io.meta.debug_chooserIdx.foreach(_ := RegEnable(indices, s2_fire))
+    val preferTage = VecInit(counters.map(_.value >= 16.S))
+    VecInit(indices.map(idx => preferTage(idx)))
+  }
+
   for (i <- 0 until NumBtbResultEntries) {
     val predValid    = s2_hitMask(i) && s2_providerValid(i)
     val sum          = s2_totalPercsum(i)
@@ -312,7 +355,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
-    s2_useScPred(i)     := conf && io.enable
+    // Veto only disagreements. Keep the raw confidence gate for training
+    // and for scoring the candidates that did not get to override TAGE.
+    val veto = s2_veto.map(_(i) && (s2_scPred(i) =/= s2_providerCtr(i).isPositive)).getOrElse(false.B)
+    s2_useScPred(i)     := conf && io.enable && !veto
     s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
@@ -411,6 +457,12 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     table.io.trainReadReq.bits.setIdx   := idx
     table.io.trainReadReq.bits.bankMask := t0_bankMask
   }
+  cshTable.zipWithIndex.foreach { case (table, i) =>
+    table.io.trainReadReq.valid         := t0_fire && t0_needWrite
+    table.io.trainReadReq.bits.setIdx   := t0_meta.cshRows.get(i)
+    table.io.trainReadReq.bits.bankMask := t0_bankMask
+  }
+
   imliTable.io.trainReadReq.valid         := t0_fire && t0_needWrite && ImliEnable.B
   imliTable.io.trainReadReq.bits.setIdx   := t0_imliIdx
   imliTable.io.trainReadReq.bits.bankMask := t0_bankMask
@@ -485,6 +537,43 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     s"t1_branchesWayIdxVec entry width: ${t1_branchesWayIdxVec(0).getWidth} " +
       s"should be the same as log2Ceil(NumWays): ${log2Ceil(NumWays)}"
   )
+
+  chooser.foreach { counters =>
+    val indices = t1_branches.zip(t1_branchesWayIdxVec).map { case (branch, way) =>
+      getChooserIdx(t1_startPc, branch.bits.cfiPosition, way)
+    }
+    val votes = t1_branchesScIdxVec.zipWithIndex.map { case (idx, i) =>
+      t1_writeValidVec(i) && t1_meta.tagePredValid(idx) && t1_meta.sumAboveThres(idx) &&
+      (t1_meta.scPred(idx) =/= t1_tagePred(idx))
+    }
+    val tageWins = t1_branchesScIdxVec.zip(t1_writeTakenVec).map { case (idx, taken) =>
+      taken === t1_tagePred(idx)
+    }
+
+    // Combine all votes for a slot before saturating once per resolve group.
+    counters.zipWithIndex.foreach { case (counter, slot) =>
+      val hits = votes.zip(indices).map { case (vote, idx) => vote && idx === slot.U }
+      val inc  = PopCount(hits.zip(tageWins).map { case (hit, win) => hit && win })
+      val dec  = PopCount(hits.zip(tageWins).map { case (hit, win) => hit && !win })
+      when(inc =/= dec) {
+        counter := Mux(inc > dec, counter.getIncrease(inc - dec), counter.getDecrease(dec - inc))
+      }
+    }
+
+    t1_meta.debug_chooserIdx.foreach { saved =>
+      val mismatches = t1_branchesScIdxVec.zipWithIndex.map { case (idx, i) =>
+        t1_writeValidVec(i) && indices(i) =/= saved(idx)
+      }
+      XSPerfAccumulate("sc_chooser_predIdx_diff_trainIdx", mismatches.reduce(_ || _))
+    }
+    XSPerfAccumulate("sc_chooser_votes", PopCount(votes))
+    XSPerfAccumulate(
+      "sc_chooser_vetoed",
+      PopCount(votes.zip(t1_branchesScIdxVec).map {
+        case (vote, idx) => vote && !t1_meta.useScPred(idx)
+      })
+    )
+  }
 
   /************ get new threshold************/
   private val t1_thresholdOverflowVec  = WireInit(VecInit.fill(NumWays)(false.B))
@@ -652,6 +741,37 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
       }
   }
   private val t2_writeImliWayMask = updateWayMask(t2_oldImliEntries, t2_writeImliEntryVec)
+
+  // CSH is independent of the CommonHR invalid window. Check the actual
+  // training read and writeback requests against the saved prediction rows.
+  if (CshEnable) {
+    val expectedRows = RegEnable(t1_meta.cshRows.get, t1_fire)
+    val mismatches = cshTable.zipWithIndex.map { case (table, i) =>
+      val read   = table.io.trainReadReq
+      val t1_row = RegEnable(read.bits.setIdx, read.valid)
+      val old    = table.io.trainReadResp
+      val updated =
+        updateEntry(old, t1_writeValidVec, t1_writeTakenVec, t1_branchesWayIdxVec, t1_branchesScIdxVec, t1_meta)
+      val write = table.io.update
+      write.valid    := t2_writeValid
+      write.setIdx   := RegEnable(t1_row, t1_fire)
+      write.bankMask := t2_bankMask
+      write.wayMask  := RegEnable(updateWayMask(old, updated), t1_fire)
+      write.entryVec := RegEnable(updated, t1_fire)
+      (t1_writeValid && t1_row =/= t1_meta.cshRows.get(i)) ||
+      (write.valid && write.setIdx =/= expectedRows(i))
+    }
+    val active = cshTable.map(_.io.predictReadReq.valid).reduce(_ && _)
+    XSPerfAccumulate("sc_csh_active", active)
+    XSPerfAccumulate("sc_csh_invalid", io.stageCtrl.s0_fire && !active)
+    XSPerfAccumulate("sc_csh_pred", s2_fire && s2_hitMask.asUInt.orR)
+    XSPerfAccumulate("sc_csh_train", t0_fire && t0_needWrite)
+    XSPerfAccumulate(
+      "sc_csh_update",
+      cshTable.map(t => t.io.update.valid && t.io.update.wayMask.asUInt.orR).reduce(_ || _)
+    )
+    XSPerfAccumulate("sc_csh_predIdx_diff_trainIdx", mismatches.reduce(_ || _))
+  }
 
   // new entries write back to tables
   pathTable.zip(t2_pathSetIdx).zip(t2_writePathEntryVec).zip(t2_writePathWayMaskVec).foreach {
@@ -849,19 +969,31 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   private val sc_path_predIdx_diff_trainIdx = t1_writeValid && (t1_meta.debug_predPathIdx.get.zip(t1_pathSetIdx).map {
     case (predIdx, trainIdx) => predIdx =/= trainIdx
   }.reduce(_ || _))
-  private val sc_global_predIdx_diff_trainIdx =
+  private val globalIdxDiff =
     t1_writeValid && (t1_meta.debug_predGlobalIdx.get.zip(t1_globalSetIdx).map {
       case (predIdx, trainIdx) => predIdx =/= trainIdx
     }.reduce(_ || _))
-  private val sc_bias_predIdx_diff_trainIdx = t1_writeValid && (t1_meta.debug_predBiasIdx.get =/= t1_biasSetIdx)
+  // R0 issues no global/BW read. R1 repairs its history for future
+  // redirects, so its placeholder index may differ without a table access.
+  private val sc_global_predIdx_diff_trainIdx = GlobalEnable.B && t1_commonHR.valid && globalIdxDiff
+  private val sc_bias_predIdx_diff_trainIdx   = t1_writeValid && (t1_meta.debug_predBiasIdx.get =/= t1_biasSetIdx)
 
   dontTouch(sc_path_predIdx_diff_trainIdx)
   dontTouch(sc_global_predIdx_diff_trainIdx)
   dontTouch(sc_bias_predIdx_diff_trainIdx)
 
+  private val bwIdxDiff = t1_meta.debug_predBWIdx.get.zip(t1_bwSetIdx).map {
+    case (predIdx, trainIdx) => predIdx =/= trainIdx
+  }.reduce(_ || _)
+  XSPerfAccumulate("sc_bw_predIdx_diff_trainIdx", t1_writeValid && BWEnable.B && t1_commonHR.valid && bwIdxDiff)
+  XSPerfAccumulate(
+    "sc_imli_predIdx_diff_trainIdx",
+    t1_writeValid && ImliEnable.B && t1_meta.debug_predImliIdx.get =/= t1_imliSetIdx
+  )
   XSPerfAccumulate("sc_global_table_invalid", s0_fire && !s0_commonHR.valid)
   XSPerfAccumulate("sc_global_table_valid", s0_fire && s0_commonHR.valid)
   XSPerfAccumulate("sc_path_predIdx_diff_trainIdx", sc_path_predIdx_diff_trainIdx)
+  XSPerfAccumulate("sc_global_skipped_idx_diff", !t1_commonHR.valid && globalIdxDiff)
   XSPerfAccumulate("sc_global_predIdx_diff_trainIdx", sc_global_predIdx_diff_trainIdx)
   XSPerfAccumulate("sc_bias_predIdx_diff_trainIdx", sc_bias_predIdx_diff_trainIdx)
 
