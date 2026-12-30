@@ -505,7 +505,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
       in.valid && in.bits.lastUop && isEntryTail
     }))
     uops(i).robIdx.isFormer := slotIsFormer(i)
-    uops(i).chanelIdx := i.U
+    uops(i).channelIdx := i.U
     uops(i).firstUop := io.in(i).bits.firstUop && isEntryHeadLane(i)
     uops(i).lastUop := io.in(i).bits.lastUop && isEntryTailLane(i)
     val formerMask = formerSlotMaskVec(i)
