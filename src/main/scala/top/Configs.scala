@@ -572,7 +572,11 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 ) with DeprecatedConfigWarning
 
 class DefaultConfig(n: Int = 1) extends Config(
-  OpenLLCConfig("32MB", ways = 16, banks = 4)
+  new Config((_, _, up) => {
+    case DebugOptionsKey => up(DebugOptionsKey).copy(UseYuQuan = true)
+  }) ++ LLCConfig("ZhuJiang")
+    ++ new Config((_, _, _) => { case xscache.chi.CHIIssue => xscache.chi.Issue.Eb })
+    ++ OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
     ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)

@@ -42,7 +42,7 @@ object ArgParser {
       |--hartidbits <Int>
       |--with-dramsim3
       |--with-mcsim
-      |--with-yuquan
+      |--with-yuquan / --without-yuquan
       |--with-iommu
       |--fpga-platform
       |--reset-gen
@@ -115,15 +115,15 @@ object ArgParser {
           }), tail)
         case "--with-dramsim3" :: tail =>
           nextOption(config.alter((site, here, up) => {
-            case DebugOptionsKey => up(DebugOptionsKey).copy(UseDRAMSim = true)
+            case DebugOptionsKey => up(DebugOptionsKey).copy(UseDRAMSim = true, UseYuQuan = false)
           }), tail)
         case "--with-mcsim" :: tail =>
           nextOption(config.alter((site, here, up) => {
-            case DebugOptionsKey => up(DebugOptionsKey).copy(UseMCSim = true)
+            case DebugOptionsKey => up(DebugOptionsKey).copy(UseMCSim = true, UseYuQuan = false)
           }), tail)
-        case "--with-yuquan" :: tail =>
+        case (flag @ ("--with-yuquan" | "--without-yuquan")) :: tail =>
           nextOption(config.alter((site, here, up) => {
-            case DebugOptionsKey => up(DebugOptionsKey).copy(UseYuQuan = true)
+            case DebugOptionsKey => up(DebugOptionsKey).copy(UseYuQuan = flag == "--with-yuquan")
           }), tail)
         case "--with-iommu" :: tail =>
           nextOption(config.alter((site, here, up) => {
