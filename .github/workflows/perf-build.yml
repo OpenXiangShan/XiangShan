@@ -7,6 +7,11 @@ on:
         description: Branch or commit to build
         required: true
         type: string
+      emu_threads:
+        description: "Host threads per EMU (auto: Verilator 8, otherwise 1)"
+        required: false
+        default: "auto"
+        type: string
       emulator:
         description: Emulator to build
         required: false
@@ -21,12 +26,12 @@ on:
         description: Number of simulated cores (1 or 2)
         required: false
         type: number
-        default: 2
+        default: 1
       llc:
         description: L3 cache implementation (OpenLLC or ZhuJiang)
         required: false
         type: string
-        default: ZhuJiang
+        default: OpenLLC
       benchmark_type:
         description: Benchmark profile selected by perf-trigger
         required: false
@@ -78,6 +83,7 @@ jobs:
   build:
     runs-on: perf
     env:
+      EMU_THREADS: ${{ inputs.emu_threads != 'auto' && inputs.emu_threads || (inputs.emulator == 'verilator' && '8' || '1') }}
       DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
     timeout-minutes: 7200
     name: Build EMU for Performance Regression
@@ -90,6 +96,32 @@ jobs:
       NUM_CORES: ${{ steps.set_env.outputs.NUM_CORES }}
       LLC: ${{ steps.set_env.outputs.LLC }}
     steps:
+      - name: Check hardware and checkpoint compatibility
+        env:
+          BACKEND: ${{ inputs.emulator }}
+          CORES: ${{ inputs.num_cores }}
+          PROFILE: ${{ inputs.benchmark_type }}
+          LLC_BACKEND: ${{ inputs.llc }}
+          THREADS: ${{ inputs.emu_threads }}
+        run: |
+          [[ "$CORES" =~ ^(1|2)$ && "$LLC_BACKEND" =~ ^(OpenLLC|ZhuJiang)$ && "$THREADS" =~ ^(auto|1|2|4|8)$ ]] || exit 1
+          case "$PROFILE" in
+            custom|'') exit 0 ;; # User-supplied workloads or scheduled builds without a profile.
+            spec06-rva23-novec-gcc16-2harts-*) expected=2 ;;
+            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c)
+              expected=2
+              if [[ "$BACKEND" != gsim ]]; then
+                echo "::error::Legacy dual/park profiles require GSIM; select an RVA23 two-hart profile for GRHSim"
+                exit 1
+              fi
+              ;;
+            *) expected=1 ;;
+          esac
+          if [[ "$CORES" != "$expected" ]]; then
+            echo "::error::$PROFILE requires num_cores=$expected, got $CORES"
+            exit 1
+          fi
+
       - name: Recover incomplete cached ready-to-run
         shell: bash
         run: |
@@ -175,18 +207,12 @@ jobs:
           echo "NUM_CORES=$NUM_CORES" >> "$GITHUB_OUTPUT"
           echo "LLC=$LLC" >> "$GITHUB_ENV"
           echo "LLC=$LLC" >> "$GITHUB_OUTPUT"
-          SPEC_TAG="-${{ inputs.xs_config }}-${NUM_CORES}c-${LLC}"
+          SPEC_TAG="-${{ inputs.xs_config }}-${NUM_CORES}c-${LLC}-${EMU_THREADS}t-${{ inputs.emulator }}-db${{ inputs.enable_db }}-rolling${{ inputs.enable_rolling }}"
           if [ "${{ inputs.emulator }}" = "gsim" ] && [ "$NUM_CORES" = 2 ]; then
-            SPEC_TAG="${SPEC_TAG}-gsim-bolt"
+            SPEC_TAG="${SPEC_TAG}-bolt"
           fi
           case "${{ inputs.benchmark_type }}" in
-            spec06-gcc16-2harts-dual-0.3c|spec06-gcc16-2harts-park-hart1-0.3c)
-              if [ "$NUM_CORES" != 2 ] || [ "${{ inputs.emulator }}" != "gsim" ]; then
-                echo "The dual/park checkpoint profiles require a two-core GSIM build" >&2
-                exit 1
-              fi
-              SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}"
-              ;;
+            spec06-*-2harts-*) SPEC_TAG="${SPEC_TAG}-${{ inputs.benchmark_type }}" ;;
           esac
           if [[ -n "${{ inputs.cst_file }}" ]]; then
             if [[ ! -f "${{ inputs.cst_file }}" ]]; then
@@ -282,7 +308,7 @@ jobs:
               --llc "$LLC"
               --make-var "NUM_CORES=$NUM_CORES"
               --make-var PGO_MAX_CYCLE=400000
-              --threads 1
+              --threads "$EMU_THREADS"
               --make-threads 200
               --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3
               --with-dramsim3
@@ -312,7 +338,7 @@ jobs:
                 --config "${{ inputs.xs_config }}" \
                 --num-cores "$NUM_CORES" --llc "$LLC" \
                 --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
-                --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+                --threads "$EMU_THREADS" \
                 --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin" \
                 --llvm-profdata llvm-profdata --trace-fst \
                 --emulator "${{ inputs.emulator }}" \

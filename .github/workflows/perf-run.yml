@@ -12,12 +12,17 @@ on:
         description: L3 cache implementation returned by perf-build
         required: false
         type: string
-        default: ZhuJiang
+        default: OpenLLC
       num_cores:
         description: Core count returned by perf-build
         required: false
         type: number
-        default: 2
+        default: 1
+      emu_threads:
+        description: "Host threads per EMU (auto: Verilator 8, otherwise 1)"
+        required: false
+        default: "auto"
+        type: string
       emulator:
         description: Emulator built by perf-build
         required: false
@@ -94,6 +99,7 @@ jobs:
   run:
     runs-on: perf
     env:
+      EMU_THREADS: ${{ inputs.emu_threads != 'auto' && inputs.emu_threads || (inputs.emulator == 'verilator' && '8' || '1') }}
       DUAL_HART_PROFILE_ROOT: /nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06-gcc16-2harts-0.3c-20261206
     timeout-minutes: 7200
     name: Run checkpoints and report
@@ -121,6 +127,7 @@ jobs:
             echo "CST_FILE=${{ inputs.cst_file }}" >> "$GITHUB_ENV"
           fi
 
+          DUAL_ROOT=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_2harts_261222
           # set CKPT_HOME
           case "${{ inputs.benchmark_type }}" in
             spec06-gcc16-2harts-dual-0.3c)
@@ -128,6 +135,9 @@ jobs:
               ;;
             spec06-gcc16-2harts-park-hart1-0.3c)
               echo "CKPT_HOME=$DUAL_HART_PROFILE_ROOT/park-hart1/checkpoint" >> "$GITHUB_ENV"
+              ;;
+            spec06-rva23-novec-gcc16-2harts-*)
+              echo "CKPT_HOME=/nfs/home/zhengzhongqiang/WorkMemblockTiming/ci-checkpoint-profiles/spec06_gcc16_rva23_novec_2harts_261222/checkpoint" >> "$GITHUB_ENV"
               ;;
             spec06-rva23-novec-gcc16*)
               echo "CKPT_HOME=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/checkpoint" >> $GITHUB_ENV
@@ -156,6 +166,12 @@ jobs:
               ;;
             spec06-gcc16-2harts-park-hart1-0.3c)
               echo "CKPT_JSON_PATH=$DUAL_HART_PROFILE_ROOT/park-hart1/checkpoints_cov0.3.json" >> "$GITHUB_ENV"
+              ;;
+            spec06-rva23-novec-gcc16-2harts-0.3c)
+              echo "CKPT_JSON_PATH=$DUAL_ROOT/json/checkpoints_cov0.3.json" >> "$GITHUB_ENV"
+              ;;
+            spec06-rva23-novec-gcc16-2harts-1.0c)
+              echo "CKPT_JSON_PATH=$DUAL_ROOT/json/checkpoints_all.json" >> "$GITHUB_ENV"
               ;;
             spec06-rva23-novec-gcc16-0.3c)
               echo "CKPT_JSON_PATH=/nfs/home/share/checkpoints_profiles/spec06_gcc16_rva23_novec_260820/json/checkpoints_cov0.3.json" >> $GITHUB_ENV
@@ -216,6 +232,15 @@ jobs:
             echo "Error: NEMU library not found in ${SPEC_DIR}"
             exit 1
           fi
+
+      - name: Verify dual-hart SPEC06 inputs
+        if: startsWith(inputs.benchmark_type, 'spec06-rva23-novec-gcc16-2harts-')
+        run: |
+          set -euo pipefail
+          [[ "${{ inputs.num_cores }}" == 2 && -d "$CKPT_HOME" && -s "$CKPT_JSON_PATH" ]] || {
+            echo "::error::Dual-hart SPEC06 requires two cores and accessible checkpoint aliases and JSON"
+            exit 1
+          }
 
       - name: Filter unavailable emulation servers
         shell: python
@@ -383,7 +408,7 @@ jobs:
             --result-path "$SPEC_DIR" \
             --benchmarks "${{ inputs.benchmarks }}" \
             --emu-path "$SPEC_DIR/emu-${{ inputs.emulator }}" \
-            --threads $([ "${{ inputs.emulator }}" = "gsim" ] && echo 1 || echo 8) \
+            --threads "$EMU_THREADS" \
             --server-list "$SERVER_LIST" \
             ${{ !inputs.disable_diff && '--nemu-so-path $SPEC_DIR/riscv64-nemu-interpreter-so' || '' }} \
             --log-level ${{ runner.debug && 'DEBUG' || 'INFO' }} \
