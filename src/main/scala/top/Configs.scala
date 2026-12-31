@@ -318,7 +318,8 @@ case class L2CacheConfig
   nl: Boolean = false,
   cdp: Boolean = true,
   enablePC: Boolean = false, // Enable PC field for L1Param
-  enableFlush: Boolean = false
+  enableFlush: Boolean = false,
+  fpopExperiment: Int = 0
 ) extends Config((site, here, up) => {
   case XSTileKey =>
     require(inclusive, "L2 must be inclusive")
@@ -331,6 +332,7 @@ case class L2CacheConfig
     upParams.map(p => p.copy(
       L2CacheParamsOpt = Some(L2Param(
         name = "L2",
+        fpopExperiment = fpopExperiment,
         ways = ways,
         sets = l2sets,
         clientCaches = Seq(L1Param(
@@ -580,7 +582,7 @@ class DefaultConfig(n: Int = 2) extends Config(
   LLCConfig("ZhuJiang")
     ++ OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
-    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
+    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false, fpopExperiment = 1)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)
 )
