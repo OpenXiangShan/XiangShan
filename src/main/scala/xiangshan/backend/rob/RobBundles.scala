@@ -46,6 +46,9 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
   val interruptSafe = Bool()
   val ftqIdx = new FtqPtr
   val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
+  val latterFtqIdx = UInt(log2Ceil(FtqSize).W)
+  val latterFtqOffset = UInt(FetchBlockInstOffsetWidth.W)
+  val instrRvcMask = UInt(RenameWidth.W)
   val slotHeadRvcMask = UInt(2.W)
   val predTaken = Bool()
   val needVTB = Bool()
@@ -68,6 +71,9 @@ class RobEntryBundle(implicit p: Parameters) extends XSBundle {
     this.interruptSafe := robEnq.interruptSafe
     this.ftqIdx := robEnq.ftqPtr
     this.ftqOffset := robEnq.ftqOffset
+    this.latterFtqIdx := robEnq.latterFtqPtr.value
+    this.latterFtqOffset := robEnq.latterFtqOffset
+    this.instrRvcMask := robEnq.instrRvcMask
     this.slotHeadRvcMask := robEnq.slotHeadRvcMask
     this.predTaken := robEnq.predTaken
     this.needVTB := robEnq.isVset
@@ -106,6 +112,9 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   val vls = Bool()
   val ftqIdx = new FtqPtr
   val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
+  val latterFtqIdx = UInt(log2Ceil(FtqSize).W)
+  val latterFtqOffset = UInt(FetchBlockInstOffsetWidth.W)
+  val instrRvcMask = UInt(RenameWidth.W)
 
   val slotNeedFlush = UInt(2.W)
   // trace
@@ -136,6 +145,9 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.vls := robEntry.vls // TODO: it is Duplicate
     this.ftqIdx := robEntry.ftqIdx
     this.ftqOffset := robEntry.ftqOffset
+    this.latterFtqIdx := robEntry.latterFtqIdx
+    this.latterFtqOffset := robEntry.latterFtqOffset
+    this.instrRvcMask := robEntry.instrRvcMask
     this.slotNeedFlush := robEntry.slotNeedFlush
     this.traceBlockInPipe := robEntry.traceBlockInPipe
     this.formerTraceIretire := robEntry.formerTraceBlockInPipe.iretire

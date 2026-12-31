@@ -1370,6 +1370,40 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     }
   }
 
+  // The frontend commit coordinates are adjusted for FTQ reclamation. Sample the
+  // original former slot, including a stalled head that has not written back yet.
+  out.hpmHead.valid := commitHeadValid && !isEmpty &&
+    !in.redirect.valid && !out.flushOut.valid && !lastCycleFlush && !deqHasFlushed
+  out.hpmHead.bits.ftqIdx := commitHeadEntry.ftqIdx.value
+  out.hpmHead.bits.ftqOffset := commitHeadEntry.ftqOffset
+  out.hpmHead.bits.isRVC := commitHeadEntry.slotHeadRvcMask(0)
+
+  out.hpmCommit.valid := out.commits.isCommit && out.commits.commitValid.asUInt.orR
+  for (i <- 0 until RobCommitWidth) {
+    val entry = deqEntries(i)
+
+    val valid = out.commits.isCommit && out.commits.commitValid(i)
+    val entries = out.hpmCommit.bits.entries(i)
+
+    entries.formerFtqIdx    := entry.ftqIdx.value
+    entries.formerFtqOffset := entry.ftqOffset
+    entries.latterFtqIdx    := entry.latterFtqIdx
+    entries.latterFtqOffset := entry.latterFtqOffset
+    entries.instrCount      := Mux(valid, instrSizeCommit(i), 0.U)
+    entries.formerCount     :=
+      Mux(
+        valid,
+        Mux(
+          CompressType.isNORMAL(entry.entryPairType),
+          instrSizeCommit(i),
+          formerInstrCntCommit(i)
+        ),
+        0.U
+      )
+    // A squashed latter slot is unreachable because its updated entry is NORMAL.
+    entries.instrRvcMask := entry.instrRvcMask
+  }
+
   // Retired instruction totals are shared by CSR, performance counters, and difftest.
   val isCommit = out.commits.isCommit
   val isCommitReg = GatedValidRegNext(out.commits.isCommit)
@@ -1469,7 +1503,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     ("TOTAL_FLUSH            ", in.redirect.valid)
   )
   require(perfEvents.length == out.perfEvents.length)
-  generatePerfEvent()
+  generatePerfEvent(delay = 1)
 
   /**************************** Post-Silicon / Pre-Silicon Boundary ****************************/
 
@@ -2444,6 +2478,11 @@ object Rob {
     // Instruction trace and backpressure.
     val trace = new RobTraceIO
 
+    // HPM head information for performance monitoring.
+    val hpmHead = ValidIO(new HpmHeadBundle)
+
+    val hpmCommit = Output(Valid(new SspesaCommitRow))
+
     // Difftest commit and trap notifications.
     val diffCommitPc = Option.when(env.EnableDifftest)(Output(Vec(RobCommitWidth, UInt(XLEN.W))))
     val diffCommitForTrap = Option.when(env.EnableDifftest || env.AlwaysBasicDiff)(Output(Bool()))
@@ -2647,5 +2686,25 @@ object Rob {
     val redirect = Valid(new Redirect)   // info of redirect
     val redirect_pc = UInt(VAddrBits.W)  // PC of the redirect uop
     val debugLsInfo = new DebugLsInfo()
+  }
+
+  class HpmHeadBundle()(implicit p: Parameters) extends XSBundle {
+    val ftqIdx    = UInt(log2Ceil(FtqSize).W)
+    val ftqOffset = UInt(FetchBlockInstOffsetWidth.W)
+    val isRVC     = Bool()
+  }
+
+  class SspesaCommitEntry(implicit p: Parameters) extends XSBundle {
+    val formerFtqIdx    = UInt(log2Ceil(FtqSize).W)
+    val formerFtqOffset = UInt(FetchBlockInstOffsetWidth.W)
+    val latterFtqIdx    = UInt(log2Ceil(FtqSize).W)
+    val latterFtqOffset = UInt(FetchBlockInstOffsetWidth.W)
+    val instrCount      = UInt(log2Ceil(RenameWidth + 1).W)
+    val formerCount     = UInt(log2Ceil(RenameWidth + 1).W)
+    val instrRvcMask    = UInt(RenameWidth.W)
+  }
+
+  class SspesaCommitRow(implicit p: Parameters) extends XSBundle {
+    val entries = Vec(RobCommitWidth, new SspesaCommitEntry)
   }
 }

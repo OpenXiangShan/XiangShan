@@ -33,6 +33,7 @@ import utility.sram.SramBroadcastBundle
 import xiangshan._
 import xiangshan.backend.Bundles._
 import xiangshan.backend.ctrlblock.{DebugLSIO, LsTopdownInfo}
+import xiangshan.backend.fu.NewCSR.SspesaPreciseResolver
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, VecData}
 import xiangshan.backend.datapath.WbConfig._
 import xiangshan.backend.datapath.DataConfig._
@@ -570,6 +571,10 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csrio.memExceptionGPAddr := io.mem.exceptionAddr.gpaddr
   csrio.memExceptionIsForVSnonLeafPTE := io.mem.exceptionAddr.isForVSnonLeafPTE
   csrio.externalInterrupt := RegNext(io.fromTop.externalInterrupt)
+  csrio.sspesaInfo.hpmSamplePC := ctrlBlock.io.toCSR.hpmSamplePC
+  csrio.sspesaInfo.hpmHeadCommit := ctrlBlock.io.toCSR.hpmHeadCommit
+  csrio.sspesaInfo.hpmCommit := ctrlBlock.io.toCSR.hpmCommit
+  csrio.sspesaInfo.pcWrite := ctrlBlock.io.toCSR.pcWrite
   csrio.perf <> io.perf
   csrio.perf.retiredInstr := rob2csr.perfinfo.retiredInstr
   private val fenceio = intRegion.io.fenceio.get
@@ -725,7 +730,13 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   )
   // let index = 0 be no event
   val allPerfEvents = Seq(("noEvent", 0.U)) ++ ctrlBlockPerf ++ topDownPerf ++ perfBackend
+  require(allPerfEvents.indices.filter(i => allPerfEvents(i)._1.trim == "rob_commitInstr") == Seq(38),
+    "Sspesa expects Backend 38 to be the unique rob_commitInstr event")
 
+  // Decode at the HPerfMonitor input. NewCSR uses the mask at T-1 to select
+  // the counting privilege, then registers it alongside the final HPM stage.
+  val precise38Mask = VecInit(csrevents.map(SspesaPreciseResolver.isPrecise38)).asUInt
+  csrio.sspesaInfo.precise38Mask := DelayN(precise38Mask, SspesaPreciseResolver.HpmDelay - 1)
 
   if (printEventCoding) {
     for (((name, inc), i) <- allPerfEvents.zipWithIndex) {
@@ -734,7 +745,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   }
 
   val allPerfInc = allPerfEvents.map(_._2.asTypeOf(new PerfEvent))
-  val perfEvents = HPerfMonitor(csrevents, allPerfInc).getPerfEvents
+  val perfEvents = HPerfMonitor(csrevents, allPerfInc, 1).getPerfEvents
   csrio.perf.perfEventsBackend := VecInit(perfEvents.map(_._2.asTypeOf(new PerfEvent)))
 
   val ctrlBlockError = ctrlBlock.getCriticalErrors

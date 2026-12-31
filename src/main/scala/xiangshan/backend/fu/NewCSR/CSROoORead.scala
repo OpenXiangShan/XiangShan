@@ -10,6 +10,8 @@ object CSROoORead {
    * Note: SHOULD NOT CONTAIN VL and VLENB, since they have other decode results
    */
   val waitForwardCsrReadList = List(
+    CSRs.shpmspc,
+    CSRs.shpmsdata,
     CSRs.fflags,
     CSRs.fcsr,
     CSRs.vxsat,
@@ -39,6 +41,8 @@ object CSROoORead {
     CSRs.mvip,
   )
   val blockBackwardCsrReadList = List(
+    CSRs.shpmspc,
+    CSRs.shpmsdata,
     CSRs.mireg,
     CSRs.sireg,
     CSRs.vsireg,

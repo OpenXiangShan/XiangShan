@@ -36,6 +36,7 @@ class CSRPermitModule(implicit p: Parameters) extends Module {
   sLevelPermitMod.io.in.csrAccess  := io.in.csrAccess
   sLevelPermitMod.io.in.privState  := io.in.privState
   sLevelPermitMod.io.in.xcounteren := io.in.xcounteren
+  sLevelPermitMod.io.in.xenvcfg    := io.in.xenvcfg
   sLevelPermitMod.io.in.xstateen   := io.in.xstateen
 
   privilegePermitMod.io.in.csrAccess := io.in.csrAccess
@@ -67,6 +68,7 @@ class CSRPermitModule(implicit p: Parameters) extends Module {
   val mPermit_EX_II = mLevelPermitMod.io.out.mLevelPermit_EX_II
 
   val sPermit_EX_II = sLevelPermitMod.io.out.sLevelPermit_EX_II
+  val sPermit_EX_VI = sLevelPermitMod.io.out.sLevelPermit_EX_VI
 
   val pPermit_EX_II = privilegePermitMod.io.out.privilege_EX_II
   val pPermit_EX_VI = privilegePermitMod.io.out.privilege_EX_VI
@@ -77,16 +79,12 @@ class CSRPermitModule(implicit p: Parameters) extends Module {
   val indirectPermit_EX_II = indirectCSRPermitMod.io.out.indirectCSR_EX_II
   val indirectPermit_EX_VI = indirectCSRPermitMod.io.out.indirectCSR_EX_VI
 
-  val directPermitIllegal = mPermit_EX_II || sPermit_EX_II || pPermit_EX_II || pPermit_EX_VI || vPermit_EX_II || vPermit_EX_VI
+  val directPermit_EX_II = mPermit_EX_II || sPermit_EX_II || pPermit_EX_II || vPermit_EX_II
+  val directPermit_EX_VI = sPermit_EX_VI || pPermit_EX_VI || vPermit_EX_VI
+  val directPermitIllegal = directPermit_EX_II || directPermit_EX_VI
 
-  val csrAccess_EX_II = csrAccess && (
-    (mPermit_EX_II || sPermit_EX_II || pPermit_EX_II || vPermit_EX_II) ||
-    (!directPermitIllegal && indirectPermit_EX_II)
-  )
-  val csrAccess_EX_VI = csrAccess && (
-    (pPermit_EX_VI || vPermit_EX_VI) ||
-    (!directPermitIllegal && indirectPermit_EX_VI)
-  )
+  val csrAccess_EX_II = csrAccess && (directPermit_EX_II || (!directPermitIllegal && indirectPermit_EX_II))
+  val csrAccess_EX_VI = csrAccess && (directPermit_EX_VI || (!directPermitIllegal && indirectPermit_EX_VI))
 
   val Xret_EX_II = xRetPermitMod.io.out.Xret_EX_II
   val Xret_EX_VI = xRetPermitMod.io.out.Xret_EX_VI
@@ -294,11 +292,13 @@ class MLevelPermitModule extends Module {
 
   // P1P13 bit 56, Read-only 0
 
+  private val csrIsSspesaCsr = addr === CSRs.shpmspc.U || addr === CSRs.shpmsdata.U
+
   // Custom bit 0
   // csr addr HVS: [0x6c0, 0x6ff], [0xac0, 0xaff], [0xec0, 0xeff]
   private val csrIsHVSCustom = (addr(11, 10) =/= "b00".U) && (addr(9, 8) === "b10".U) && (addr(7, 6) === "b11".U)
-  // [0x5c0, 0x5ff], [0x9c0, 0x9ff], [0xdc0, 0xdff]
-  private val csrIsSCustom   = (addr(11, 10) =/= "b00".U) && (addr(9, 8) === "b01".U) && (addr(7, 6) === "b11".U)
+  // [0x5c0, 0x5ff], [0x9c0, 0x9ff], [0xdc0, 0xdff] except for 0x5d0/0x5d1, for now
+  private val csrIsSCustom   = (addr(11, 10) =/= "b00".U) && (addr(9, 8) === "b01".U) && (addr(7, 6) === "b11".U) && !csrIsSspesaCsr
   // [0x800, 0x8ff], [0xcc0, 0xcff]
   private val csrIsUCustom   = (addr(11, 8) === "b1000".U) || (addr(11, 6) === "b110011".U)
   private val allCustom      = csrIsHVSCustom || csrIsSCustom || csrIsUCustom
@@ -322,10 +322,12 @@ class SLevelPermitModule extends Module {
       val csrAccess = new csrAccessIO
       val privState = new PrivState
       val xcounteren = new xcounterenIO
+      val xenvcfg = new xenvcfgIO
       val xstateen = new xstateenIO
     })
     val out = Output(new Bundle {
       val sLevelPermit_EX_II = Bool()
+      val sLevelPermit_EX_VI = Bool()
     })
   })
 
@@ -338,6 +340,8 @@ class SLevelPermitModule extends Module {
 
   private val sstateen0 = io.in.xstateen.sstateen0
 
+  private val menvcfgCDE = io.in.xenvcfg.menvcfg(60)
+
   private val csrIsHPM = addr >= CSRs.cycle.U && addr <= CSRs.hpmcounter31.U
   private val counterAddr = addr(4, 0) // 32 counters
 
@@ -346,7 +350,12 @@ class SLevelPermitModule extends Module {
   private val csrIsUCustom   = (addr(11, 8) === "b1000".U) || (addr(11, 6) === "b110011".U)
   private val accessCustom_EX_II = csrIsUCustom && privState.isModeHU && !sstateen0.C.asBool
 
-  io.out.sLevelPermit_EX_II := accessHPM_EX_II || accessCustom_EX_II
+  private val csrIsSspesaCsr = addr === CSRs.shpmspc.U || addr === CSRs.shpmsdata.U
+  private val accessSspesa_EX_II = csrIsSspesaCsr && !privState.isModeM && !menvcfgCDE
+  private val accessSspesa_EX_VI = csrIsSspesaCsr && privState.isVirtual && menvcfgCDE
+
+  io.out.sLevelPermit_EX_II := accessHPM_EX_II || accessCustom_EX_II || accessSspesa_EX_II
+  io.out.sLevelPermit_EX_VI := accessSspesa_EX_VI
 }
 
 class PrivilegePermitModule extends Module {
