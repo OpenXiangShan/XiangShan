@@ -32,6 +32,12 @@ import xiangshan.cache.mmu.TlbCmd
 trait PMPConst extends HasPMParameters {
   val PMPOffBits = 2 // minimal 4bytes
   val CoarserGrain: Boolean = PlatformGrain > PMPOffBits
+
+  def debugModuleAccess(addr: UInt, size: UInt, debug: Bool): Bool = {
+    // Only accesses wholly inside the Debug Module window bypass PMP/PMA permissions.
+    val lastByte = addr +& ((1.U << size) - 1.U)
+    debug && addr >= debugStart.U && lastByte <= debugEnd.U
+  }
 }
 
 abstract class PMPBundle(implicit val p: Parameters) extends Bundle with PMPConst
@@ -451,11 +457,22 @@ trait PMPCheckMethod extends PMPConst {
     match_vec(num) := true.B
     cfg_vec(num) := pmpDefault
 
-    if (leaveHitMux) {
+    val selected = if (leaveHitMux) {
       ParallelPriorityMux(match_vec.map(RegEnable(_, false.B, valid)), RegEnable(cfg_vec, valid))
     } else {
       ParallelPriorityMux(match_vec, cfg_vec)
     }
+
+    val allowDebugAccess = if (leaveHitMux) {
+      RegEnable(debugModuleAccess(addr, size, debug), false.B, valid)
+    } else {
+      debugModuleAccess(addr, size, debug)
+    }
+    val result = WireInit(selected)
+    result.cfg.r := selected.cfg.r || allowDebugAccess
+    result.cfg.w := selected.cfg.w || allowDebugAccess
+    result.cfg.x := selected.cfg.x || allowDebugAccess
+    result
   }
 }
 
