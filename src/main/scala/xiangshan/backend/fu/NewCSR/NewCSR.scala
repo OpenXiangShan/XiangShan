@@ -1610,6 +1610,16 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffCriticalErrorEvent.coreid := hartId
     diffCriticalErrorEvent.criticalError := io.status.criticalErrorState
 
+    // These reads (including read-modify-write) are serialized in both
+    // directions. The next retirement is theirs, even if writeback stalls.
+    val readPending = io.in.fire && ren && !redirectFlush &&
+      !permitMod.io.out.EX_II && !permitMod.io.out.EX_VI &&
+      Seq(CSRs.mip, CSRs.sip, CSRs.vsip, CSRs.hip).map(addr === _.U).reduce(_ || _)
+    // retiredInstr passes through one register in ROB and one in CtrlBlock.
+    // One more cycle matches the three stages of DiffInstrCommit.
+    val diffCommit = RegNext(io.fromRob.commit.instNum.bits.orR, false.B)
+    val pending = new DiffPendingSnapshot(readPending, diffCommit, redirectFlush || hasTrap)
+
     val diffCSRState = DifftestModule(new DiffCSRState)
     diffCSRState.coreid         := hartId
     diffCSRState.privilegeMode  := privState.PRVM.asUInt
@@ -1624,7 +1634,11 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffCSRState.mcause         := mcause.rdata.asUInt
     diffCSRState.scause         := scause.rdata.asUInt
     diffCSRState.satp           := satp.rdata.asUInt
-    diffCSRState.mip            := mip.rdata.asUInt
+    diffCSRState.mip := pending.mipState(
+      mip.rdataFields, mip.regOut.SEIP.asBool, platformIRP.SEIP || fromAIA.seip,
+      menvcfg.regOut.STCE.asBool, mip.w.wen || sip.toMip.LCOFIP.valid || vsip.toMip.LCOFIP.valid,
+      wdata(InterruptNO.COI), lcofiReq
+    )
     diffCSRState.mie            := mie.rdata.asUInt
     diffCSRState.mscratch       := mscratch.rdata.asUInt
     diffCSRState.sscratch       := sscratch.rdata.asUInt
@@ -1679,37 +1693,26 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffHCSRState.vsatp       := vsatp.rdata.asUInt
     diffHCSRState.vsscratch   := vsscratch.rdata.asUInt
 
-    val platformIRPMeipChange = !platformIRP.MEIP &&  RegNext(platformIRP.MEIP) || platformIRP.MEIP && !RegNext(platformIRP.MEIP)
-    val platformIRPMtipChange = !platformIRP.MTIP &&  RegNext(platformIRP.MTIP) || platformIRP.MTIP && !RegNext(platformIRP.MTIP)
-    val platformIRPMsipChange = !platformIRP.MSIP &&  RegNext(platformIRP.MSIP) || platformIRP.MSIP && !RegNext(platformIRP.MSIP)
-    val platformIRPSeipChange = !platformIRP.SEIP &&  RegNext(platformIRP.SEIP) || platformIRP.SEIP && !RegNext(platformIRP.SEIP)
-    val platformIRPStipChange = !sstcIRGen.o.STIP &&  RegNext(sstcIRGen.o.STIP) || sstcIRGen.o.STIP && !RegNext(sstcIRGen.o.STIP)
-    val platformIRPVseipChange = !platformIRP.VSEIP &&  RegNext(platformIRP.VSEIP) ||
-                                  platformIRP.VSEIP && !RegNext(platformIRP.VSEIP) ||
-                                 !hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt) &&  RegNext(hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt)) ||
-                                  hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt) && !RegNext(hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt))
-    val platformIRPVstipChange = !sstcIRGen.o.VSTIP && RegNext(sstcIRGen.o.VSTIP) || sstcIRGen.o.VSTIP && !RegNext(sstcIRGen.o.VSTIP)
-    val fromAIAMeipChange = !fromAIA.meip && RegNext(fromAIA.meip) || fromAIA.meip && !RegNext(fromAIA.meip)
-    val fromAIASeipChange = !fromAIA.seip && RegNext(fromAIA.seip) || fromAIA.seip && !RegNext(fromAIA.seip)
-    val lcofiReqChange = !lcofiReq && RegNext(lcofiReq) || lcofiReq && !RegNext(lcofiReq)
+    val ip = DifftestModule(new DiffNonRegInterruptPendingEvent)
+    ip.coreid := hartId
+    ip.platformIRPMeip := pending.hold(platformIRP.MEIP)
+    ip.platformIRPMtip := pending.hold(platformIRP.MTIP)
+    ip.platformIRPMsip := pending.hold(platformIRP.MSIP)
+    ip.platformIRPSeip := pending.hold(platformIRP.SEIP)
+    ip.platformIRPStip := pending.hold(sstcIRGen.o.STIP)
+    ip.platformIRPVseip := pending.hold(platformIRP.VSEIP || hgeip.rdata(hstatus.regOut.VGEIN.asUInt))
+    ip.platformIRPVstip := pending.hold(sstcIRGen.o.VSTIP)
+    ip.fromAIAMeip := pending.hold(fromAIA.meip)
+    ip.fromAIASeip := pending.hold(fromAIA.seip)
+    ip.localCounterOverflowInterruptReq := pending.hold(mip.regOut.LCOFIP.asBool)
 
-    val diffNonRegInterruptPendingEvent = DifftestModule(new DiffNonRegInterruptPendingEvent)
-    diffNonRegInterruptPendingEvent.coreid           := hartId
-    diffNonRegInterruptPendingEvent.valid            := (platformIRPMeipChange || platformIRPMtipChange || platformIRPMsipChange ||
-                                                        platformIRPSeipChange || platformIRPStipChange ||
-                                                        platformIRPVseipChange || platformIRPVstipChange ||
-                                                        fromAIAMeipChange || fromAIASeipChange ||
-                                                        lcofiReqChange || RegNext(reset.asBool)) & !reset.asBool
-    diffNonRegInterruptPendingEvent.platformIRPMeip  := platformIRP.MEIP
-    diffNonRegInterruptPendingEvent.platformIRPMtip  := platformIRP.MTIP
-    diffNonRegInterruptPendingEvent.platformIRPMsip  := platformIRP.MSIP
-    diffNonRegInterruptPendingEvent.platformIRPSeip  := platformIRP.SEIP
-    diffNonRegInterruptPendingEvent.platformIRPStip  := sstcIRGen.o.STIP
-    diffNonRegInterruptPendingEvent.platformIRPVseip := platformIRP.VSEIP || hgeip.rdata.asUInt(hstatus.regOut.VGEIN.asUInt)
-    diffNonRegInterruptPendingEvent.platformIRPVstip := sstcIRGen.o.VSTIP
-    diffNonRegInterruptPendingEvent.fromAIAMeip := fromAIA.meip
-    diffNonRegInterruptPendingEvent.fromAIASeip := fromAIA.seip
-    diffNonRegInterruptPendingEvent.localCounterOverflowInterruptReq  := mip.regOut.LCOFIP.asBool
+    // REF executes software writes to LCOFIP itself. Only hardware overflow
+    // requests and changes to external inputs should trigger an injection.
+    val sources = Cat(ip.platformIRPMeip, ip.platformIRPMtip, ip.platformIRPMsip,
+      ip.platformIRPSeip, ip.platformIRPStip, ip.platformIRPVseip, ip.platformIRPVstip,
+      ip.fromAIAMeip, ip.fromAIASeip)
+    ip.valid := !reset.asBool && (RegNext(reset.asBool) || sources =/= RegNext(sources) ||
+      pending.overflowUpdate(lcofiReq))
 
     val diffMhpmeventOverflowEvent = DifftestModule(new DiffMhpmeventOverflowEvent)
     diffMhpmeventOverflowEvent.coreid := hartId
@@ -1722,7 +1725,8 @@ class NewCSR(implicit val p: Parameters) extends Module
     val stopeiChange = RegNext(fromAIA.stopei.asUInt) =/= fromAIA.stopei.asUInt
     val vstopeiChange = RegNext(vstopei.rdata) =/= vstopei.rdata
     val vgeinChange = RegNext(hstatus.regOut.VGEIN.asUInt) =/= hstatus.regOut.VGEIN.asUInt
-    val hgeipChange = RegNext(fromAIA.vseip) =/= fromAIA.vseip
+    val diffHgeip = pending.hold(hgeip.rdata)
+    val hgeipChange = RegNext(diffHgeip) =/= diffHgeip
 
     val diffSyncAIAEvent = DifftestModule(new DiffSyncAIAEvent)
     diffSyncAIAEvent.coreid := hartId
@@ -1730,12 +1734,59 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffSyncAIAEvent.mtopei := mtopei.rdata
     diffSyncAIAEvent.stopei := stopei.rdata
     diffSyncAIAEvent.vstopei := vstopei.rdata
-    diffSyncAIAEvent.hgeip := hgeip.rdata
+    diffSyncAIAEvent.hgeip := diffHgeip
 
     val diffCustomMflushpwr = DifftestModule(new DiffSyncCustomMflushpwrEvent)
     diffCustomMflushpwr.coreid := hartId
     diffCustomMflushpwr.valid := RegNext(io.fromTop.l2FlushDone) =/= io.fromTop.l2FlushDone
     diffCustomMflushpwr.l2FlushDone := io.fromTop.l2FlushDone
+  }
+}
+
+// DiffTest applies pending events before executing the commit in the same
+// cycle. Present the sampled inputs through that cycle, then resume live data.
+private[NewCSR] class DiffPendingSnapshot(sample: Bool, commit: Bool, cancel: Bool) {
+  private val active = RegInit(false.B)
+  when (cancel || commit) { active := false.B }
+  when (sample) { active := true.B }
+
+  private val holding = active && !cancel
+  def hold[T <: Data](live: T): T = Mux(holding, RegEnable(live, sample), live)
+
+  // A one-cycle overflow request can end before the CSR retires. Remember
+  // that the sticky bit needs to be sent even if no other source changes.
+  def overflowUpdate(req: Bool): Bool = {
+    val raised = RegNext(req, false.B)
+    val deferred = RegInit(false.B)
+    deferred := holding && (raised || deferred)
+    !holding && (raised || deferred)
+  }
+
+  def mipState(live: MipBundle, softwareSeip: Bool, externalSeip: Bool, stce: Bool,
+               writeLcofip: Bool, wdata: Bool, overflow: Bool): UInt = {
+    val result = WireInit(live)
+    // Keep software-written fields live for the post-instruction comparison.
+    result.MSIP := hold(live.MSIP)
+    result.MTIP := hold(live.MTIP)
+    result.MEIP := hold(live.MEIP)
+    result.VSTIP := hold(live.VSTIP)
+    result.VSEIP := hold(live.VSEIP)
+    result.SGEIP := hold(live.SGEIP)
+    val stip = hold(live.STIP)
+    when (stce) { result.STIP := stip }
+    result.SEIP := softwareSeip || hold(externalSeip)
+
+    // The two-cycle hardware set in Mip takes priority over software.
+    // If they collide, REF first executes the write, then sees the deferred set.
+    val hwSet = overflow || RegNext(overflow, false.B)
+    val lcofip = Reg(Bool())
+    when (sample || RegNext(writeLcofip && !hwSet, false.B)) {
+      lcofip := live.LCOFIP.asBool
+    }.elsewhen (writeLcofip && hwSet) {
+      lcofip := wdata
+    }
+    when (holding) { result.LCOFIP := lcofip }
+    result.asUInt
   }
 }
 
