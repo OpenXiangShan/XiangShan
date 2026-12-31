@@ -47,16 +47,14 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
     // after respond to requester, invalid the MSHR
     val finish: Bool = Input(Bool())
 
+    val perf_valid:   Bool = Bool()
     val perf_latency: UInt = Output(UInt(16.W)) // magic number: latency should less than 65536 cycles
   }
 
   val io: ICacheMshrIO = IO(new ICacheMshrIO(edge))
 
-  def isFetch: Boolean = id < NumFetchMshr
-
   private val valid = RegInit(false.B)
-  // this MSHR doesn't respond to fetch and sram
-  private val flush  = RegInit(false.B)
+  // the bus respond arrives after a fence.i, should be dropped
   private val fencei = RegInit(false.B)
   // this MSHR has been issued
   private val issue = RegInit(false.B)
@@ -74,31 +72,25 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
 
   // look up and return result at the same cycle
   private val hits = io.lookUps.map { lookup =>
-    valid && !fencei && !flush && (lookup.req.bits.vSetIdx === vSetIdx) &&
+    valid && !fencei && (lookup.req.bits.vSetIdx === vSetIdx) &&
     (lookup.req.bits.blkPAddr === blkPAddr)
   }
   // Decoupling valid and bits
   (0 until 2).foreach(i => io.lookUps(i).resp.hit := hits(i))
 
-  // disable wake up when hit MSHR (fencei is low)
-  // when(hit) {
-  //   flush := false.B
-  // }
-
   // invalid when the req hasn't been issued
-  when(io.fencei || io.flush) {
+  when(!issue && (io.fencei || io.flush)) {
+    valid := false.B
+  }
+  // record fencei if already issued, ignore io.flush
+  when(issue && io.fencei) {
     fencei := true.B
-    flush  := true.B
-    when(!issue) {
-      valid := false.B
-    }
   }
 
   // receive request and register
   io.req.ready := !valid && !io.flush && !io.fencei
   when(io.req.fire) {
     valid    := true.B
-    flush    := false.B
     issue    := false.B
     fencei   := false.B
     blkPAddr := io.req.bits.blkPAddr
@@ -136,7 +128,7 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
   }
 
   // offer the information other than data for write sram and response fetch
-  io.info.valid         := valid && (!flush && !fencei)
+  io.info.valid         := valid && !fencei
   io.info.bits.blkPAddr := blkPAddr
   io.info.bits.vSetIdx  := vSetIdx
   io.info.bits.way      := way
@@ -144,5 +136,6 @@ class ICacheMshr(edge: TLEdgeOut, val id: Int)(implicit p: Parameters) extends I
   // we are safe to enter wfi if we have no pending response from L2
   io.wfi.wfiSafe := !(valid && issue)
 
+  io.perf_valid   := valid
   io.perf_latency := perf_latency
 }
