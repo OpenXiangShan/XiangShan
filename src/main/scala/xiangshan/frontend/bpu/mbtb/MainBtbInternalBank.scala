@@ -103,7 +103,7 @@ class MainBtbInternalBank(
         way = 1, // Not using way in the template, preparing for future skewed assoc
         singlePort = true,
         shouldReset = true,
-        holdRead = true,
+        holdRead = false, // Hold only prediction reads below, never snapshot reads.
         withClockGate = true,
         hasMbist = hasMbist,
         hasSramCtl = hasSramCtl,
@@ -119,7 +119,7 @@ class MainBtbInternalBank(
     way = NumWay,
     singlePort = true,
     shouldReset = true,
-    holdRead = true,
+    holdRead = false,
     withClockGate = true,
     hasMbist = hasMbist,
     hasSramCtl = hasSramCtl,
@@ -130,6 +130,7 @@ class MainBtbInternalBank(
     new MainBtbEntrySramWriteReq,
     numEntries = WriteBufferSize,
     numPorts = NumWay,
+    hasLookup = true,
     nameSuffix = s"mbtbEntryAlign${alignIdx}_Bank${bankIdx}"
   ))
 
@@ -216,9 +217,25 @@ class MainBtbInternalBank(
     }
   }
 
-  // each entry sram template has 1 way, so here we only read data.head
-  read.resp.entries  := VecInit(entrySrams.map(_.io.r.resp.data.head))
-  read.resp.counters := counterSram.io.r.resp.data
+  // S0: sample registered writes in parallel with the SRAM request. A dirty write
+  // supersedes an older snapshot for the same physical way, including invalidations.
+  // Tag and position checks in the align bank always see the selected payload.
+  private val s0_setIdx = read.req.bits.setIdx
+  private val lookup    = entryWriteBuffer.io.lookup.get
+  lookup.setIdx := s0_setIdx
+
+  for (i <- 0 until NumWay) {
+    val wb          = lookup.rows(i)
+    val snapshotHit = snapshotState(i) =/= SnapshotState.Idle && snapshotResp(i).setIdx === s0_setIdx
+    val entry       = Mux(wb.valid, wb.bits.entry, snapshotResp(i).incoming)
+    // Use the allocation seed while forwarding a miss, so a new branch cannot
+    // inherit its victim's direction. A newer WB hit takes precedence over a snapshot.
+    val allocBypass = Mux(wb.valid, !wb.bits.hit, snapshotHit)
+    read.resp.entries(i) :=
+      BypassAndHold(read.req.valid, wb.valid || snapshotHit, entry, entrySrams(i).io.r.resp.data.head)
+    read.resp.counters(i) :=
+      BypassAndHold(read.req.valid, allocBypass, TakenCounter.WeakPositive, counterSram.io.r.resp.data(i))
+  }
 
   /* *** counter writeBuffer -> sram *** */
   counterSram.io.r.req.valid            := read.req.valid
