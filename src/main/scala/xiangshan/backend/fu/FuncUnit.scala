@@ -12,7 +12,7 @@ import xiangshan.frontend.ftq.FtqPtr
 import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.fu.vector.Bundles.{V0, VType, Vl, Vxsat}
 import xiangshan.ExceptionNO
-import xiangshan.backend.fu.wrapper.{CSRInput, CSRToDecode}
+import xiangshan.backend.fu.wrapper.{CSRFileIO, CSRInput, CSRToDecode}
 import xiangshan.frontend.bpu.{BranchAttribute, BranchInfo}
 import xiangshan.backend.fu.fpu.Bundles._
 import yunsuan.fpu.fmul.utils.FMULToFADDCtrlBundle

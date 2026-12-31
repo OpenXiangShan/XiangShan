@@ -137,3 +137,12 @@ class VsetModule(cfg: FuConfig)(implicit p: Parameters) extends XSModule {
   io.testOut.vlmax := vlmax
   io.testOut.log2Vlmax := log2Vlmax
 }
+
+class VtypeStruct(implicit p: Parameters) extends XSBundle {
+  val vill = UInt(1.W)
+  val reserved = UInt((XLEN - 9).W)
+  val vma = UInt(1.W)
+  val vta = UInt(1.W)
+  val vsew = UInt(3.W)
+  val vlmul = UInt(3.W)
+}
