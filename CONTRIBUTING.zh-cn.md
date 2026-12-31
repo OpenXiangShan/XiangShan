@@ -154,6 +154,7 @@ PR 进入 ready 状态后，我们会开始 review；在此之前，您仍可继
 如果您判断问题来自某个环境仓库或外部工具，建议直接在对应仓库提交 issue，例如：
 
 - [GSIM](https://github.com/OpenXiangShan/GSIM/issues)
+- [GRHSim](https://github.com/Wolf-Tungsten/grhsim/issues)
 - [NEMU](https://github.com/OpenXiangShan/NEMU/issues)
 - [difftest](https://github.com/OpenXiangShan/difftest/issues)
 - [xs-env 环境及 docker 开发环境](https://github.com/OpenXiangShan/xs-env/issues)

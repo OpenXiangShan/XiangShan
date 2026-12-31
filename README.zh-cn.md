@@ -69,13 +69,15 @@
 
 ### 前置依赖
 
-裸机、Nix devshell 和 Docker 的环境搭建、依赖安装与环境变量设置，请参考 [OpenXiangShan/xs-env](https://github.com/OpenXiangShan/xs-env)。在 xs-env 仓库根目录执行 `source ./env.sh` 可配置项目路径；`nix develop` 也会自动加载该脚本。
+裸机、Nix devshell 和 Docker 的环境搭建、依赖安装与环境变量设置，请参考 [xs-env](https://github.com/OpenXiangShan/xs-env)。在 xs-env 仓库根目录执行 `source ./env.sh` 可配置项目路径；`nix develop` 也会自动加载该脚本。
 
-一句话说明：安装 Java、Mill、Clang 和仿真器（Verilator 或 GSIM），克隆 xs-env 或直接克隆本仓库，然后运行 `make init` 初始化子模块。
+TL;DR：安装 Java、Mill、Clang 和任一仿真器（[Verilator](https://verilator.org/guide/latest/)、[GSIM](https://github.com/OpenXiangShan/GSIM) 或 [GRHSim](https://github.com/Wolf-Tungsten/grhsim)），克隆 xs-env 或直接克隆本仓库，然后运行 `make init` 初始化子模块。
+
+GSIM 需要 Clang 19 或更新版本。GRHSim 需要 Clang 21 或更新版本。xs-env 的裸机安装脚本和 Dockerfile 使用 Clang 22，Nix devshell 使用锁定的 nixpkgs 提供的 Clang 21。
 
 #### 计算资源
 
-构建香山需要较多的 CPU 和内存资源。例如，`kunminghu-v3` 的 `DefaultConfig` 需要 **128 GB 内存**；**64 GB 内存 + 64 GB swap，并启用 zswap** 也可构建，但稍慢。`-j` 控制 Clang 编译的并行度，但单线程的 Verilator/GSIM 模型生成阶段仍需 **约 100 GB 内存**，这是降低 `-j` 无法绕过的硬性下限。
+构建 `kunminghu-v3` 的 `DefaultConfig` 时，GSIM 需要约 **128 GB** 内存，使用 FIRRTL 的 GRHSim 需要约 **64 GB**，Verilator 介于两者之间。物理内存不足时可启用 swap 和 zswap，构建速度会有所下降。降低 `-j` 可以减少 C++ 编译阶段的内存消耗。Verilator 和 GSIM 的模型生成是单线程的，即使使用 `-j1`，也要为这一阶段的内存峰值预留空间。
 
 ### IDE 支持
 
@@ -89,8 +91,28 @@ IntelliJ IDEA:
 ### 环境准备
 
 - 设定环境变量 `NOOP_HOME` 为香山工程文件夹的绝对路径，例如 `export NOOP_HOME=/path/to/XiangShan`。在构建/运行前**必须**设置此项。
-- 可选：自行编译 NEMU 作为 difftest 参考模型时，将 `NEMU_HOME` 设为 [OpenXiangShan/NEMU](https://github.com/OpenXiangShan/NEMU) 的绝对路径。通过 `--diff` 使用 `ready-to-run/` 提供的预编译参考模型库时，无需设置此变量。
-- 可选：编译自己的测试用例时，将 `AM_HOME` 设为 [OpenXiangShan/nexus-am](https://github.com/OpenXiangShan/nexus-am) 的绝对路径。运行预编译测试程序时，无需设置此变量。
+- 可选：自行编译 NEMU 作为 difftest 参考模型时，将 `NEMU_HOME` 设为 [NEMU](https://github.com/OpenXiangShan/NEMU) 的绝对路径。通过 `--diff` 使用 `ready-to-run/` 提供的预编译参考模型库时，无需设置此变量。
+- 可选：编译自己的测试用例时，将 `AM_HOME` 设为 [nexus-am](https://github.com/OpenXiangShan/nexus-am) 的绝对路径。运行预编译测试程序时，无需设置此变量。
+
+### 构建流程
+
+```mermaid
+graph LR
+    A[Chisel]
+    B[FIRRTL]
+    C[Verilog]
+    subgraph sim[软件仿真]
+        D["C++"]
+        E[EMU]
+    end
+    F[FPGA / 物理后端]
+    A -->|Mill| B
+    B -->|firtool| C
+    B -->|GSIM/GRHSim| D
+    C -->|Verilator/GRHSim| D
+    C --> F
+    D -->|C++ 编译器| E
+```
 
 ### 生成 Verilog
 
@@ -100,20 +122,32 @@ IntelliJ IDEA:
 
 ### 使用仿真器构建与运行
 
-- 安装开源 Verilog 仿真器 [Verilator](https://verilator.org/guide/latest/)，或 [OpenXiangShan/GSIM](https://github.com/OpenXiangShan/GSIM)。请按对应仓库的说明安装，并确保工具位于 `PATH` 中。
-- 使用 Verilator 时，运行 `make emu` 构建 C++ 仿真器 `./build/emu`。
-- 使用 GSIM 时，运行 `make gsim GSIM=1 -j10` 构建 `./build/emu`。请保留 `GSIM=1`，以便在生成硬件时选择 GSIM 的 difftest 配置。注意 GSIM 需要 `clang++` 19 或更新版本。
-- 推荐使用 `numactl` 将仿真进程绑定到同一 NUMA 节点的物理核心及内存；参考 [`scripts/xiangshan.py`](scripts/xiangshan.py)（`--numa`、`--threads`）。
-- 运行 `./build/emu --help` 可以获得仿真器的各种运行时参数。
-- 更多细节详见 `Makefile`、`difftest/verilator.mk` 与 `difftest/gsim.mk`。
+- 按所选仿真器的说明安装，并确保工具位于 `PATH` 中。
+- 使用以下任一命令构建 C++ 仿真器 `./build/emu`。
+  - Verilator：`make emu EMU_THREADS=<number_of_threads>`。目前建议使用 `EMU_THREADS=8`，进一步提高的收益不明显。
+  - GSIM：`make gsim GSIM=1`。注意 GSIM 目前仅支持单线程仿真。
+  - GRHSim：`make emu EMU_THREADS=<number_of_threads> GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert`。目前建议使用 `EMU_THREADS=8`（单次仿真） 或 `EMU_THREADS=1`（批量仿真）。
+  - 或使用 `scripts/xiangshan.py`：`python3 scripts/xiangshan.py --build --emulator {verilator,gsim,grhsim} --threads <number_of_threads>`。
+  - 如需 FST 波形支持，在 `make` 命令中添加 `EMU_TRACE=fst`，或在 Python 构建命令中添加 `--trace-fst`。
+- 运行时，推荐使用 `numactl` 将仿真进程绑定到同一 NUMA 节点的物理核心及内存，或用 `scripts/xiangshan.py` 的 `--numa` 和 `--threads` 自动选择。
+- 运行 `./build/emu --help` 可以获得仿真器的各种运行时参数，常见参数如：
+  - `-i <binary>`：指定要运行的二进制文件。
+  - `--diff <reference_model>`：指定 difftest 参考模型。
+  - `--enable-fork`：在 difftest 不匹配时通过 LightSSS 回放并自动 dump 波形。使用 GRHSim 时，运行前设置 `DIFFTEST_SPLITVIEW=0`。
+  - `--dump-wave -b <begin_cycle> -e <end_cycle>`：dump 指定周期范围的波形。与 `--enable-fork` 不兼容。
+- 更多细节详见 `Makefile`、`difftest/verilator.mk`、`difftest/gsim.mk` 和 `difftest/grhsim.mk`。
 
-选择一条构建命令，然后运行测试程序：
+以下示例使用 Verilator 运行 CoreMark。请根据机器的拓扑调整 `numactl` 的节点和 CPU 编号。
 
 ```bash
-make emu CONFIG=DefaultConfig EMU_THREADS=2 -j10  # Verilator
-# 或者：make gsim GSIM=1 CONFIG=DefaultConfig -j10
-./build/emu -b 0 -e 0 -i ./ready-to-run/coremark-2-iteration.bin --diff ./ready-to-run/riscv64-nemu-interpreter-so
+make emu CONFIG=DefaultConfig EMU_THREADS=8 -j10
+numactl -m 0 -C 0-7 ./build/emu -i ./ready-to-run/coremark-2-iteration.bin --diff ./ready-to-run/riscv64-nemu-interpreter-so
+# 或
+python3 scripts/xiangshan.py --build --emulator verilator --threads 8 --make-threads 10
+python3 scripts/xiangshan.py --numa --threads 8 ./ready-to-run/coremark-2-iteration.bin
 ```
+
+脚本默认使用 `./ready-to-run/riscv64-nemu-interpreter-so` 作为 difftest 参考模型。
 
 ### 测试
 
@@ -176,7 +210,7 @@ HIT GOOD LOOP at pc = 0xf0001cb0
 
 ## 致谢
 
-香山处理器是绝佳的微架构学术研究平台，能够充分支持学术界的试验创新想法。香山处理器中已经实现或参考借鉴了如下论文，列举如下：[致谢](https://docs.xiangshan.cc/zh-cn/latest/acknowledgments/)。我们非常鼓励并期待，未来能够基于香山处理器实现更多的学术创新。
+香山处理器是绝佳的微架构学术研究平台，能够充分支持学术界的试验创新想法。香山处理器中已经实现或参考借鉴了 [致谢](https://docs.xiangshan.cc/zh-cn/latest/acknowledgments/) 所列出的论文。我们非常鼓励并期待，未来能够基于香山处理器实现更多的学术创新。
 
 ## 文档和报告
 
