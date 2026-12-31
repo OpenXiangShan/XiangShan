@@ -137,6 +137,7 @@ class LoadUnit(implicit p: Parameters) extends XSModule
 
     // data path
     val tlb           = new TlbRequestIO(2)
+    val tlbReqNoNeedGpa = Output(Bool())
     val pmp           = Flipped(new PMPRespBundle()) // arrive same to tlb now
     val dcache        = new DCacheLoadIO
     val sbuffer       = new LoadForwardQueryIO
@@ -1165,6 +1166,11 @@ class LoadUnit(implicit p: Parameters) extends XSModule
   val s1_trigger_action = loadTrigger.io.toLoadStore.triggerAction
   val s1_trigger_debug_mode = TriggerAction.isDmode(s1_trigger_action)
   val s1_trigger_breakpoint = TriggerAction.isExp(s1_trigger_action)
+  // Breakpoint/debug triggers enter s2_exception even on a TLB miss, so this
+  // request will retire without replaying. Register the clear in DTLB to keep
+  // the trigger off the combinational refill/PTW path.
+  io.tlbReqNoNeedGpa := s1_valid && s1_vecActive && io.tlb.resp.valid && !s1_kill &&
+    (s1_trigger_breakpoint || s1_trigger_debug_mode)
   s1_out.uop.trigger                  := s1_trigger_action
   s1_out.uop.exceptionVec(breakPoint) := s1_trigger_breakpoint
   s1_out.vecVaddrOffset := Mux(
