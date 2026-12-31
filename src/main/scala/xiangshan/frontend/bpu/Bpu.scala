@@ -35,6 +35,9 @@ import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.TopdownOverrideBundle
 import xiangshan.frontend.TopDownPipeline
 import xiangshan.frontend.bpu.abtb.AheadBtb
+import xiangshan.frontend.bpu.history.CallStackHistory
+import xiangshan.frontend.bpu.history.LocalHistory
+import xiangshan.frontend.bpu.history.ScHistoryUpdate
 import xiangshan.frontend.bpu.history.commonhr.CommonHR
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.phr.Phr
@@ -741,11 +744,43 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.s3Update.prediction         := s3_firstBlock
   commonHR.io.s3Update.firstTakenBranchOH := s3_firstTakenBranchOH
   commonHR.io.redirect.valid              := redirect.valid
+  commonHR.io.redirect.cfiPosition        := redirect.bits.cfiPosition
   commonHR.io.redirect.cfiPc              := redirect.bits.cfiPc.unGuard
   commonHR.io.redirect.target             := redirect.bits.target.unGuard
   commonHR.io.redirect.taken              := redirect.bits.taken
   commonHR.io.redirect.attribute          := redirect.bits.attribute
   commonHR.io.redirect.meta               := redirect.bits.meta.commonHRMeta
+
+  if (bpuParameters.scParameters.LocalEnable || bpuParameters.scParameters.CshEnable) {
+    val update = Wire(new ScHistoryUpdate)
+    update.fromPipeline(
+      s2_fire,
+      commonHR.io.s2Update,
+      commonHR.io.s3Update,
+      s3_commonHRMeta,
+      s2_ftqPtr,
+      s3_ftqPtr,
+      redirect
+    )
+    if (bpuParameters.scParameters.LocalEnable) {
+      val local = Module(new LocalHistory)
+      local.io.s0Slot        := LocalHistory.slot(s0_startPc.get.unGuard)
+      local.io.update        := update
+      local.io.commit.valid  := commit.valid
+      local.io.commit.bits   := commit.bits.ftqIdx
+      local.io.retired       := commit.bits.local.get
+      sc.io.localHistory.get := local.io.s0History
+    }
+    if (bpuParameters.scParameters.CshEnable) {
+      val csh = Module(new CallStackHistory)
+      csh.io.update           := update
+      csh.io.commit.valid     := commit.valid
+      csh.io.commit.bits      := commit.bits.ftqIdx
+      csh.io.redirectSnapshot := redirect.bits.meta.csh.get
+      sc.io.cshHistory.get    := csh.io.s0History
+      s3_redirectMeta.csh.get := csh.io.s3Snapshot
+    }
+  }
 
   // Power-on reset
   private val powerOnResetState = RegInit(true.B)

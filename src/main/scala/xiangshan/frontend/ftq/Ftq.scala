@@ -55,6 +55,7 @@ import xiangshan.frontend.bpu.BpuTrain
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.HalfAlignHelper
+import xiangshan.frontend.bpu.history.LocalHistory
 import xiangshan.frontend.icache.ICacheDataHelper
 import xiangshan.frontend.icache.ICacheToFtqIO
 import xiangshan.frontend.icache.TwoFetchFailReason
@@ -430,13 +431,34 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // TraceRTL rewinds the trace to the redirecting instruction.
   if (env.TraceRTLMode) io.toIfu.redirect.bits := backendRedirect.bits
 
-  io.toBpu.redirect.valid          := redirect.valid
-  io.toBpu.redirect.bits.cfiPc     := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)
-  io.toBpu.redirect.bits.target    := redirect.bits.target
-  io.toBpu.redirect.bits.taken     := redirect.bits.taken
-  io.toBpu.redirect.bits.attribute := redirect.bits.attribute
-  io.toBpu.redirect.bits.meta      := RegNext(metaQueueRedirect(redirectFtqIdxInAdvance.value))
-  io.toBpu.redirectFromIFU         := ifuRedirect.valid
+  // Replay and trap redirects need not carry the block start in redirect.pc.
+  // Read it with the redirect meta so a bank-1 start wraps to bank 0 correctly.
+  private val redirectStartPc                   = RegNext(entryQueue(redirectFtqIdxInAdvance.value).startPc)
+  private val (redirectPosition, redirectCarry) = getAlignedPosition(redirectStartPc, redirect.bits.ftqOffset)
+  XSError(
+    redirect.valid && (redirectCarry ||
+      getCfiPcFromPosition(redirectStartPc, redirectPosition) =/= getCfiPcFromOffset(
+        redirectStartPc,
+        redirect.bits.ftqOffset
+      )),
+    "Redirect position outside fetch block"
+  )
+  XSError(
+    redirect.valid && redirect.bits.attribute.isConditional && redirect.bits.flushItself(),
+    "Conditional branch redirect must use flushAfter"
+  )
+  io.toBpu.redirect.bits.ftqIdx      := redirect.bits.ftqIdx
+  io.toBpu.redirect.bits.flushSelf   := redirect.bits.flushItself()
+  io.toBpu.redirect.bits.dropBlock   := redirect.bits.newFtqIdx === redirect.bits.ftqIdx
+  io.toBpu.redirect.bits.localSlot   := LocalHistory.slot(redirectStartPc.unGuard)
+  io.toBpu.redirect.bits.cfiPosition := redirectPosition
+  io.toBpu.redirect.valid            := redirect.valid
+  io.toBpu.redirect.bits.cfiPc       := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)
+  io.toBpu.redirect.bits.target      := redirect.bits.target
+  io.toBpu.redirect.bits.taken       := redirect.bits.taken
+  io.toBpu.redirect.bits.attribute   := redirect.bits.attribute
+  io.toBpu.redirect.bits.meta        := RegNext(metaQueueRedirect(redirectFtqIdxInAdvance.value))
+  io.toBpu.redirectFromIFU           := ifuRedirect.valid
 
   resolveQueue.io.backendRedirect    := backendRedirect.valid
   resolveQueue.io.backendRedirectPtr := backendRedirect.bits.ftqIdx
@@ -527,6 +549,18 @@ class Ftq(implicit p: Parameters) extends FtqModule
     metaQueueCommit(redirect.bits.ftqIdx.value).attribute.rasAction := redirect.bits.attribute.rasAction
   }
 
+  io.toBpu.commit.bits.ftqIdx := commitPtr(0)
+  io.toBpu.commit.bits.local.foreach { local =>
+    val tracker = Module(new LocalCommitTracker)
+    tracker.io.allocate.valid := io.fromBpu.meta.valid
+    tracker.io.allocate.bits  := io.fromBpu.s3FtqPtr
+    tracker.io.resolve        := io.fromBackend.resolve
+    tracker.io.redirect       := backendRedirect
+    tracker.io.head           := commitPtr(0)
+    local.slot                := LocalHistory.slot(entryQueue(commitPtr(0).value).startPc.unGuard)
+    local.shift               := tracker.io.shift
+    local.taken               := tracker.io.taken
+  }
   io.toBpu.commit.valid     := commit
   io.toBpu.commit.bits.meta := metaQueueCommit(commitPtr(0).value)
 
