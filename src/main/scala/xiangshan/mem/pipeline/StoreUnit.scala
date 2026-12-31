@@ -314,6 +314,9 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   val s1_exception = ExceptionNO.selectByFu(s1_out.uop.exceptionVec, StaCfg).asUInt.orR
   val s1_isvec     = RegEnable(s0_out.isvec, false.B, s0_fire)
   val s1_misalignNeedReplay = RegEnable(s0_misalignNeedReplay, false.B, s0_fire)
+  val s1_toMisalignBufferValid = s1_valid && !s1_in.isHWPrefetch &&
+    !s1_frm_mabuf && !s1_isCbo && s1_in.isMisalign && !s1_in.misalignWith16Byte &&
+    GatedValidRegNext(io.csrCtrl.hd_misalign_st_enable)
   //We don't want `StoreUnit` to have an additional effect on the Store of vector from a `misalignBuffer,`
   //But there are places where a marker bit is needed to enable additional processing of vector instructions.
   //For example: `StoreQueue` is exceptionBuffer
@@ -418,7 +421,10 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   io.lsq.bits      := s1_out
   io.lsq.bits.miss := s1_tlb_miss
   io.lsq.bits.isvec := s1_out.isvec || s1_frm_mab_vec
-  io.lsq.bits.updateAddrValid := (!s1_in.isMisalign || s1_in.misalignWith16Byte) && (!s1_frm_mabuf || s1_in.isFinalSplit) || s1_exception
+  io.lsq.bits.updateAddrValid :=
+    ((!s1_in.isMisalign || s1_in.misalignWith16Byte) && (!s1_frm_mabuf || s1_in.isFinalSplit)) ||
+    // Scalar MAB accesses replay in S2 without an exception writeback.
+    (s1_exception && (!s1_toMisalignBufferValid || s1_isvec))
   io.lsq.bits.isMisalign := s1_out.isMisalign
   // kill dcache write intent request when tlb miss or exception
   io.dcache.s1_kill  := (s1_tlb_miss || s1_exception || s1_out.mmio || s1_out.nc || s1_in.uop.robIdx.needFlush(io.redirect))
@@ -433,9 +439,6 @@ class StoreUnit(implicit p: Parameters) extends XSModule
   val s1_mis_align = s1_valid && !s1_tlb_miss && !s1_in.isHWPrefetch && !s1_isCbo && !s1_out.nc && !s1_out.mmio &&
                       GatedValidRegNext(io.csrCtrl.hd_misalign_st_enable) && s1_in.isMisalign && !s1_in.misalignWith16Byte &&
                       !s1_trigger_breakpoint && !s1_trigger_debug_mode
-  val s1_toMisalignBufferValid = s1_valid && !s1_in.isHWPrefetch &&
-    !s1_frm_mabuf && !s1_isCbo && s1_in.isMisalign && !s1_in.misalignWith16Byte &&
-    GatedValidRegNext(io.csrCtrl.hd_misalign_st_enable)
   io.misalign_enq.req.valid := s1_toMisalignBufferValid && !s1_misalignNeedReplay
   io.misalign_enq.req.bits.fromLsPipelineBundle(s1_in)
 
