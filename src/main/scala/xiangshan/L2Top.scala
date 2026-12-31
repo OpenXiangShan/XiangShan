@@ -134,6 +134,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       case CHIDataCheckKey if isZhuJiang => "none"
       case CHIPoisonKey if isZhuJiang => false
       case EnableL2DecoupledDownstreamCHI => isZhuJiang
+      case xscache.coupledL2.HermesDdrDefault => p(xscache.coupledL2.HermesDdrDefault)
       case BankBitsKey => log2Ceil(coreParams.L2NBanks)
       case MaxHartIdBits => p(MaxHartIdBits)
       case LogUtilsOptionsKey => p(LogUtilsOptionsKey)
