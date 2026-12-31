@@ -27,10 +27,11 @@ import xiangshan.frontend.bpu.WriteBuffer
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 
 class ScTable(
-    numSets:   Int,
-    numWays:   Int,
-    tableType: String,
-    tableIdx:  Int
+    numSets:          Int,
+    numWays:          Int,
+    tableType:        String,
+    tableIdx:         Int,
+    initEvenNegative: Boolean = false
 )(implicit p: Parameters)
     extends ScModule with HasScParameters with Helpers {
   class ScTableIO extends ScBundle {
@@ -87,13 +88,21 @@ class ScTable(
 
   io.sramResetDone := sram.map(_.io.resetDone).reduce(_ && _)
 
+  // SRAMTemplate resets to zero. Complement even lanes on both sides of
+  // storage so their logical reset value is -1 and arithmetic stays signed.
+  private def recode(row: Vec[ScEntry]): Vec[ScEntry] =
+    if (initEvenNegative) VecInit(row.zipWithIndex.map { case (entry, lane) =>
+      if (lane % 2 == 0) (~entry.asUInt).asTypeOf(new ScEntry) else entry
+    })
+    else row
+
   private val predictReadBankMaskNext = RegEnable(io.predictReadReq.bits.bankMask, io.predictReadReq.valid)
   private val predictReadData         = Mux1H(predictReadBankMaskNext, sram.map(_.io.r.resp.data))
   // Preserve the prediction response across s1 stalls while training reads share the SRAM banks.
-  io.predictReadResp := DataHoldBypass(predictReadData, RegNext(io.predictReadReq.valid, init = false.B))
+  io.predictReadResp := DataHoldBypass(recode(predictReadData), RegNext(io.predictReadReq.valid, init = false.B))
 
   private val trainReadBankMaskNext = RegEnable(io.trainReadReq.bits.bankMask, io.trainReadReq.valid)
-  io.trainReadResp := Mux1H(trainReadBankMaskNext, sram.map(_.io.r.resp.data))
+  io.trainReadResp := recode(Mux1H(trainReadBankMaskNext, sram.map(_.io.r.resp.data)))
 
   // update path table
   private val updateValid    = io.update.valid && io.update.wayMask.reduce(_ || _)
@@ -113,7 +122,7 @@ class ScTable(
       )
       buffer.io.write.head.bits.wayData.get := Mux(
         writeValid,
-        VecInit(io.update.entryVec.map(_.asUInt)),
+        VecInit(recode(io.update.entryVec).map(_.asUInt)),
         VecInit.fill(numWays)(0.U.asTypeOf(new ScEntry()).asUInt)
       )
   }

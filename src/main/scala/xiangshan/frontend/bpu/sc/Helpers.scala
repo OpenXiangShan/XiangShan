@@ -22,12 +22,13 @@ import utility.ParallelXOR
 import utils.AddrField
 import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.bpu.FoldedHistoryInfo
+import xiangshan.frontend.bpu.HalfAlignHelper
 import xiangshan.frontend.bpu.PhrHelper
 import xiangshan.frontend.bpu.SaturateCounter
 import xiangshan.frontend.bpu.ScTableInfo
 import xiangshan.frontend.bpu.history.phr.PhrAllFoldedHistories
 
-trait Helpers extends HasScParameters with PhrHelper {
+trait Helpers extends HasScParameters with PhrHelper with HalfAlignHelper {
   def sign(x: SInt): Bool = x(x.getWidth - 1)
   def pos(x:  SInt): Bool = !sign(x)
   def neg(x:  SInt): Bool = sign(x)
@@ -46,6 +47,21 @@ trait Helpers extends HasScParameters with PhrHelper {
   // sc should start using startPc as setIdx from the highest bit of CfiPosition
   def getBankMask(pc: PrunedAddr): UInt =
     UIntToOH(addrFields.extract("bankIdx", pc))
+
+  // Compact CSH mixes the 64-byte block number and table-specific XOR taps. Truncate
+  // the history before folding, then keep just the bank-local address.
+  def getCshIdx(pc: PrunedAddr, history: UInt, info: ScTableInfo, t: Int): UInt = {
+    val hist   = history(info.HistoryLength - 1, 0)
+    val taps   = Seq(0, 8 - t, 16 - 2 * t, 24 - 3 * t, 32 - 3 * t, 40 - 4 * t)
+    val folded = ParallelXOR(taps.filter(_ < info.HistoryLength).map(shift => hist >> shift))
+    ((pc >> 6) ^ folded)(log2Ceil(info.NumSets) - 1, 0)
+  }
+
+  def getChooserIdx(startPc: PrunedAddr, position: UInt, wayIdx: UInt): UInt = {
+    require(NumWays == 8, "The override chooser uses three lane bits")
+    val branchPc = getCfiPcFromPosition(startPc, position)
+    Cat(branchPc(7, 5) ^ branchPc(10, 8), wayIdx)
+  }
 
   def getWayIdx(cfiPosition: UInt): UInt = {
     val nChunks = (cfiPosition.getWidth + log2Ceil(NumWays) - 1) / log2Ceil(NumWays)

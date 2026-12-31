@@ -55,6 +55,7 @@ import xiangshan.frontend.bpu.BpuTrain
 import xiangshan.frontend.bpu.BranchInfo
 import xiangshan.frontend.bpu.CompareMatrix
 import xiangshan.frontend.bpu.HalfAlignHelper
+import xiangshan.frontend.bpu.history.LocalHistory
 import xiangshan.frontend.icache.ICacheDataHelper
 import xiangshan.frontend.icache.ICacheToFtqIO
 import xiangshan.frontend.icache.TwoFetchFailReason
@@ -446,6 +447,10 @@ class Ftq(implicit p: Parameters) extends FtqModule
     redirect.valid && redirect.bits.attribute.isConditional && redirect.bits.flushItself(),
     "Conditional branch redirect must use flushAfter"
   )
+  io.toBpu.redirect.bits.ftqIdx      := redirect.bits.ftqIdx
+  io.toBpu.redirect.bits.flushSelf   := redirect.bits.flushItself()
+  io.toBpu.redirect.bits.dropBlock   := redirect.bits.newFtqIdx === redirect.bits.ftqIdx
+  io.toBpu.redirect.bits.localSlot   := LocalHistory.slot(redirectStartPc.unGuard)
   io.toBpu.redirect.bits.cfiPosition := redirectPosition
   io.toBpu.redirect.valid            := redirect.valid
   io.toBpu.redirect.bits.cfiPc       := getCfiPcFromOffset(GuardedPcInit(redirect.bits.pc), redirect.bits.ftqOffset)
@@ -544,6 +549,18 @@ class Ftq(implicit p: Parameters) extends FtqModule
     metaQueueCommit(redirect.bits.ftqIdx.value).attribute.rasAction := redirect.bits.attribute.rasAction
   }
 
+  io.toBpu.commit.bits.ftqIdx := commitPtr(0)
+  io.toBpu.commit.bits.local.foreach { local =>
+    val tracker = Module(new LocalCommitTracker)
+    tracker.io.allocate.valid := io.fromBpu.meta.valid
+    tracker.io.allocate.bits  := io.fromBpu.s3FtqPtr
+    tracker.io.resolve        := io.fromBackend.resolve
+    tracker.io.redirect       := backendRedirect
+    tracker.io.head           := commitPtr(0)
+    local.slot                := LocalHistory.slot(entryQueue(commitPtr(0).value).startPc.unGuard)
+    local.shift               := tracker.io.shift
+    local.taken               := tracker.io.taken
+  }
   io.toBpu.commit.valid     := commit
   io.toBpu.commit.bits.meta := metaQueueCommit(commitPtr(0).value)
 
