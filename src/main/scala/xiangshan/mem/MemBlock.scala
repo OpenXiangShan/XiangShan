@@ -713,7 +713,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
 
   val ptw_resp_next = RegEnable(ptwio.resp.bits, ptwio.resp.valid)
-  val ptw_resp_v = RegNext(ptwio.resp.valid && !tlbcsr.isMmuFlush(sfence), init = false.B)
+  val ptw_resp_v = RegNext(ptwio.resp.valid && !DelayN(tlbcsr.isMmuFlush(sfence), ldtlbParams.fenceDelay - 1), init = false.B)
   ptwio.resp.ready := true.B
 
   val tlbreplay = WireInit(VecInit(Seq.fill(LdExuCnt)(false.B)))
