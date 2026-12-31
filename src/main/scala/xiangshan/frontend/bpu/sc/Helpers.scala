@@ -47,6 +47,15 @@ trait Helpers extends HasScParameters with PhrHelper {
   def getBankMask(pc: PrunedAddr): UInt =
     UIntToOH(addrFields.extract("bankIdx", pc))
 
+  // Compact CSH mixes the 64-byte block number and table-specific XOR taps. Truncate
+  // the history before folding, then keep just the bank-local address.
+  def getCshIdx(pc: PrunedAddr, history: UInt, info: ScTableInfo, t: Int): UInt = {
+    val hist   = history(info.HistoryLength - 1, 0)
+    val taps   = Seq(0, 8 - t, 16 - 2 * t, 24 - 3 * t, 32 - 3 * t, 40 - 4 * t)
+    val folded = ParallelXOR(taps.filter(_ < info.HistoryLength).map(shift => hist >> shift))
+    ((pc >> 6) ^ folded)(log2Ceil(info.NumSets) - 1, 0)
+  }
+
   def getWayIdx(cfiPosition: UInt): UInt = {
     val nChunks = (cfiPosition.getWidth + log2Ceil(NumWays) - 1) / log2Ceil(NumWays)
     val hashChunks = (0 until nChunks) map { i =>
