@@ -115,9 +115,14 @@ jobs:
         id: build
         run: |
           if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
+            MEMORY_ARGS=(--dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3)
+            if [[ "${{ inputs.xs_config }}" == DefaultConfig && "${{ inputs.emulator }}" == grhsim ]]; then
+              MEMORY_ARGS=(--llc ZhuJiang --with-yuquan)
+              test -r YuQuan/simulation/Makefile.difftest.mk
+            fi
             python3 $GITHUB_WORKSPACE/scripts/xiangshan.py --build \
               --config "${{ inputs.xs_config }}" \
-              --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
+              "${MEMORY_ARGS[@]}" \
               --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
               --pgo $GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin \
               --llvm-profdata llvm-profdata --trace-fst \
