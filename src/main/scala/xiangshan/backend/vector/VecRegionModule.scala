@@ -351,9 +351,15 @@ class VecRegionImp(
     .map { case (port, raddrSeq) => raddrSeq.ensuring(_.size == 1).head.addr }
 
   out.toDispatch.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
-  out.toDispatch.topdownIQInfoVec.foreach(x => x := 0.U.asTypeOf(x))
-  out.toDispatch.debug.foreach(_.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum))
-  out.toDispatch.debug.foreach(_.IQEnqHasIssuedVec.foreach(_ := 0.U) )
+  val topdownIQStats = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(
+      new xiangshan.backend.RegionTopdownIQStats(out.numIQ, out.numEntry),
+      utility.VerificationLayers.Debug
+    ) { stats =>
+      stats.validNum := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
+      stats.enqHasIssued.foreach(_ := false.B)
+    }
+  }
   for ((iq, i) <- issueQueues.filterNot(_.param.hasVStd).zipWithIndex) {
     out.toDispatch.canAccept(i).foreach(_ := iq.out.canAccept)
   }
@@ -547,13 +553,6 @@ object VecRegionModule {
       val canAccept: MixedVec[Vec[Bool]] = MixedVec(
         param.issueParams.filterNot(_.hasVStd).map(x => Flipped(Vec(x.numEnq, Bool())))
       )
-
-      val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Output(Vec(iqEntryNum, ValidIO(new TopdownIQExtendedInfo()))))
-
-      val debug = Option.when(backendParams.debugEn)(new Bundle {
-        val IQValidNumVec = Vec(numIQ, UInt(numEntry.U.getWidth.W))
-        val IQEnqHasIssuedVec = Vec(numIQ, Output(Bool()))
-      })
     }
 
     val toIntRegion = new Bundle {

@@ -317,13 +317,18 @@ class FltRegionImp(
   fpRaddr := fltRFReadArbiter.io.out.map(_.bits.addr)
 
   out.toDispatch.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum)
-  out.toDispatch.debug.foreach(_.IQValidNumVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.validNum))
-  out.toDispatch.debug.foreach(_.IQEnqHasIssuedVec := issueQueues.filterNot(_.param.hasVStd).map(_.out.debugEnqHasIssued.get))
   for ((iq, i) <- issueQueues.filterNot(_.param.hasVStd).zipWithIndex) {
     out.toDispatch.canAccept(i).foreach(_ := iq.out.canAccept)
   }
-  out.toDispatch.debugIQValidNumVec.foreach(_ := issueQueues.map(_.out.validNum))
-  out.toDispatch.debugIQEnqHasIssuedVec.foreach(_ := issueQueues.map(_.out.debugEnqHasIssued.get))
+  val topdownIQStats = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(
+      new xiangshan.backend.RegionTopdownIQStats(param.issueParams.size, param.issueParams.map(_.numEntry).max),
+      utility.VerificationLayers.Debug
+    ) { stats =>
+      stats.validNum := issueQueues.map(_.out.validNum)
+      stats.enqHasIssued := issueQueues.map(iq => utility.VerificationLayers.tap(iq.topdownEnqHasIssued.get))
+    }
+  }
   out.toDispatch.wakeUpFp := fpWbM2WakeupToDispatch
   out.toDispatch.wakeUpFpIs1Lat := fpWbM2WakeUpIs1Lat
   val wakeupF2I = Wire(new FltWakeUpBundle(backendParams.intPregParams))
@@ -381,57 +386,61 @@ class FltRegionImp(
       sink.delay := BypassDelay.delay1
   }
   out.toVecRegion.wb0 := fpWbDataPath.out.wb0.map(_.data)
-  out.toRob.debugIQDeqRobIdxVec.foreach(_ := 0.U.asTypeOf(out.toRob.debugIQDeqRobIdxVec.get))
   val issuedLastCycle = issueQueues.flatMap(_.out.deq).map(deq => RegNext(deq.valid, false.B))
   out.toTopDownMod.uopTopDown.uopsIssued := issuedLastCycle.reduce(_ || _)
   out.toTopDownMod.uopTopDown.uopsIssuedCnt := PopCount(issuedLastCycle)
   out.toTopDownMod.uopTopDown.noStoreIssued := true.B
 
-  if (backendParams.topdownDebugEn) {
-    val topdownIQInfoVec = issueQueues.flatMap(_.out.topdownIQInfoVec.get)
+  val topdownIQInfo = Option.when(backendParams.debugEn) {
     val configuredEntryNum = param.issueParams.map(_.numEntries).sum
-    val physicalEntryNum = param.issueParams.map(_.numEntry).sum
-    require(param.issueParams.forall(iq => iq.numEntries >= iq.numEntry))
-    require(topdownIQInfoVec.size == physicalEntryNum)
-    require(out.topdownIQInfoVec.get.size == configuredEntryNum)
+    utility.VerificationLayers.expose(
+      Vec(configuredEntryNum, ValidIO(new TopdownIQExtendedInfo)),
+      utility.VerificationLayers.Debug
+    ) { extendedInfo =>
+      val iqTopdownSeq = issueQueues.map(iq => utility.VerificationLayers.tap(iq.topdownIQInfo.get))
+      val topdownIQInfoVec = iqTopdownSeq.flatten
+      val physicalEntryNum = param.issueParams.map(_.numEntry).sum
+      require(param.issueParams.forall(iq => iq.numEntries >= iq.numEntry))
+      require(topdownIQInfoVec.size == physicalEntryNum)
+      require(extendedInfo.size == configuredEntryNum)
 
-    // The new FP IQ has no slow-entry storage; keep its configured ROB slots invalid.
-    val topdownIQInfoCollect = Module(new TopdownIQInfoCollect(physicalEntryNum))
-    val allIssueParams = backendParams.allIssueParams.filter(_.StdCnt == 0)
-    val allFuConfigs = allIssueParams.flatMap(_.exuBlockParams.flatMap(_.fuConfigs)).distinct.sortBy(_.fuType.id)
-    val fuConfigsInIssueParams = allIssueParams.map(_.allExuParams.flatMap(_.fuConfigs).toSet)
-    val fuMapPipelineNum = allFuConfigs.map { fu =>
-      val iqCount = fuConfigsInIssueParams.count(_.contains(fu))
-      (if (fu.fuType == FuType.stu) iqCount * 2 else iqCount).asUInt
-    }
-    topdownIQInfoCollect.io.in.zip(topdownIQInfoVec).foreach { case (sink, source) =>
-      sink.valid := source.valid
-      sink.robIdx := source.bits.robIdx.value
-      sink.robFlag := source.bits.robIdx.flag
-      sink.srcReady := source.bits.srcReady
-      sink.pipeNum := Mux1H(allFuConfigs.zip(fuMapPipelineNum).map { case (fu, count) =>
-        source.bits.fuType(fu.fuType.id) -> count
-      })
-      sink.cancelSource := source.bits.cancelSource
-      sink.futype := OHToUInt(source.bits.fuType)
-      sink.issued := source.bits.issued
-    }
-    val extendedInfo = out.topdownIQInfoVec.get
-    var configuredOffset = 0
-    var physicalOffset = 0
-    for (iq <- issueQueues) {
-      for (entryIdx <- 0 until iq.param.numEntry) {
-        val sink = extendedInfo(configuredOffset + entryIdx)
-        val source = iq.out.topdownIQInfoVec.get(entryIdx)
+      // The new FP IQ has no slow-entry storage; keep its configured ROB slots invalid.
+      val topdownIQInfoCollect = Module(new TopdownIQInfoCollect(physicalEntryNum))
+      val allIssueParams = backendParams.allIssueParams.filter(_.StdCnt == 0)
+      val allFuConfigs = allIssueParams.flatMap(_.exuBlockParams.flatMap(_.fuConfigs)).distinct.sortBy(_.fuType.id)
+      val fuConfigsInIssueParams = allIssueParams.map(_.allExuParams.flatMap(_.fuConfigs).toSet)
+      val fuMapPipelineNum = allFuConfigs.map { fu =>
+        val iqCount = fuConfigsInIssueParams.count(_.contains(fu))
+        (if (fu.fuType == FuType.stu) iqCount * 2 else iqCount).asUInt
+      }
+      topdownIQInfoCollect.io.in.zip(topdownIQInfoVec).foreach { case (sink, source) =>
         sink.valid := source.valid
-        connectSamePort(sink.bits, source.bits)
-        sink.bits.idealIssueTime := topdownIQInfoCollect.io.out(physicalOffset + entryIdx).idealIssueTime
+        sink.robIdx := source.bits.robIdx.value
+        sink.robFlag := source.bits.robIdx.flag
+        sink.srcReady := source.bits.srcReady
+        sink.pipeNum := Mux1H(allFuConfigs.zip(fuMapPipelineNum).map { case (fu, count) =>
+          source.bits.fuType(fu.fuType.id) -> count
+        })
+        sink.cancelSource := source.bits.cancelSource
+        sink.futype := OHToUInt(source.bits.fuType)
+        sink.issued := source.bits.issued
       }
-      for (entryIdx <- iq.param.numEntry until iq.param.numEntries) {
-        extendedInfo(configuredOffset + entryIdx) := 0.U.asTypeOf(ValidIO(new TopdownIQExtendedInfo))
+      var configuredOffset = 0
+      var physicalOffset = 0
+      for ((iq, iqInfo) <- issueQueues.zip(iqTopdownSeq)) {
+        for (entryIdx <- 0 until iq.param.numEntry) {
+          val sink = extendedInfo(configuredOffset + entryIdx)
+          val source = iqInfo(entryIdx)
+          sink.valid := source.valid
+          connectSamePort(sink.bits, source.bits)
+          sink.bits.idealIssueTime := topdownIQInfoCollect.io.out(physicalOffset + entryIdx).idealIssueTime
+        }
+        for (entryIdx <- iq.param.numEntry until iq.param.numEntries) {
+          extendedInfo(configuredOffset + entryIdx) := 0.U.asTypeOf(ValidIO(new TopdownIQExtendedInfo))
+        }
+        configuredOffset += iq.param.numEntries
+        physicalOffset += iq.param.numEntry
       }
-      configuredOffset += iq.param.numEntries
-      physicalOffset += iq.param.numEntry
     }
   }
   out.fpWb := fpWbDataPath.out.wb0
@@ -569,21 +578,12 @@ object FltRegionModule {
         param.issueParams.filterNot(_.hasVStd).map(_.numDeq).sum,
         UInt(numEntry.U.getWidth.W)
       )
-      val IQNum = param.issueParams.size
-      val maxIQSize = param.issueParams.map(_.numEntry).max
-      val debugIQValidNumVec = Option.when(backendParams.debugEn)(Vec(IQNum, Output(UInt(maxIQSize.U.getWidth.W))))
-      val debugIQEnqHasIssuedVec = Option.when(backendParams.debugEn)(Vec(IQNum, Output(Bool())))
       val wakeUpFp: Vec[FltWakeUpBundle] = Vec(backendParams.getFpWriteSize, new FltWakeUpBundle(backendParams.fpPregParams))
       val wakeUpFpIs1Lat: Vec[Bool] = Vec(backendParams.getFpWriteSize, Bool())
 
       val canAccept: MixedVec[Vec[Bool]] = MixedVec(
         param.issueParams.filterNot(_.hasVStd).map(x => Flipped(Vec(x.numEnq, Bool())))
       )
-
-      val debug = Option.when(backendParams.debugEn)(new Bundle {
-        val IQValidNumVec = Vec(numIQ, UInt(numEntry.U.getWidth.W))
-        val IQEnqHasIssuedVec = Vec(numIQ, Output(Bool()))
-      })
     }
 
     val toIntRegion = new Bundle {
@@ -599,13 +599,10 @@ object FltRegionModule {
 
     val toRob = new Bundle {
       val writeback: MixedVec[MixedVec[ValidIO[Exu.ToRob]]] = param.genExuToRobBundle(ValidIO(_))
-      val iqDeqSum = param.issueParams.map(_.numDeq).sum
-      val debugIQDeqRobIdxVec = Option.when(backendParams.debugEn)(Vec(iqDeqSum, ValidIO(new RobPtr())))
     }
     val toTopDownMod = new Bundle {
       val uopTopDown = new UopTopDown
     }
-    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Vec(param.issueParams.map(_.numEntries).sum, ValidIO(new TopdownIQExtendedInfo)))
     val gpWbNext: MixedVec[MixedVec[Exu.ToRf]] = param.genExuToRfBundle(backendParams.intPregParams)
     val fpWbNext: MixedVec[MixedVec[Exu.ToRf]] = param.genExuToRfBundle(backendParams.fpPregParams)
 

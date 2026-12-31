@@ -29,7 +29,6 @@ import chisel3._
 import chisel3.util._
 import difftest._
 import difftest.common._
-import difftest.plugin.topdown._
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
 import utility._
 import utils._
@@ -1770,9 +1769,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
    * Complex performance counters like TopDown
    */
 
-  // TopDown IO logic stays outside `debugLayer` until follow-up PR #7490 isolates Backend TopDown.
-  out.debugWaitForward.foreach(_ := hasWaitForward)
-  out.debugBlockBackward.foreach(_ := hasBlockBackward)
+  // Core / L2 / L3 TopDown ports (Backend TopDown accounting is exposed below in Verification.Debug).
   out.debugTopDown.toCore.robHeadVaddr.valid := debug_lsTopdownInfo(deqPtr.value).s1.vaddr_valid
   out.debugTopDown.toCore.robHeadVaddr.bits := debug_lsTopdownInfo(deqPtr.value).s1.vaddr_bits
   out.debugTopDown.toCore.robHeadPaddr.valid := debug_lsTopdownInfo(deqPtr.value).s2.paddr_valid
@@ -1782,163 +1779,34 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   // No downstream consumer reads robHeadLqIdx; keep tied off outside debugLayer.
   out.debugTopDown.robHeadLqIdx := 0.U.asTypeOf(out.debugTopDown.robHeadLqIdx)
 
-  val notIssue = !debug_lsIssue(deqPtr.value)
-  val tlbReplay = in.debugTopDown.fromCore.fromMem.robHeadTlbReplay
-  val tlbMiss = in.debugTopDown.fromCore.fromMem.robHeadTlbMiss
-  val vioReplay = in.debugTopDown.fromCore.fromMem.robHeadLoadVio
-  val mshrReplay = in.debugTopDown.fromCore.fromMem.robHeadLoadMSHR
-  val l1Miss = in.debugTopDown.fromCore.fromMem.robHeadMissInDCache
-  val l2Miss = in.debugTopDown.fromCore.l2MissMatch
-  val l3Miss = in.debugTopDown.fromCore.l3MissMatch
-  val ldReason = Mux(l3Miss, LoadMemStall.id.U,
-    Mux(l2Miss, LoadL3Stall.id.U,
-      Mux(l1Miss, LoadL2Stall.id.U,
-        Mux(notIssue, MemNotReadyStall.id.U,
-          Mux(tlbMiss, LoadTLBStall.id.U,
-            Mux(tlbReplay, LoadTLBStall.id.U,
-              Mux(mshrReplay, LoadMSHRReplayStall.id.U,
-                Mux(vioReplay, LoadVioReplayStall.id.U,
-                  LoadL1Stall.id.U))))))))
-
-  val allIssueParams = backendParams.allIssueParams.filter(_.StdCnt == 0)
-  val allExuParams = allIssueParams.map(_.exuBlockParams).flatten
-  val allFuConfigs = allExuParams.map(_.fuConfigs).flatten.toSet.toSeq
-  val sortedFuConfigs = allFuConfigs.sortBy(_.fuType.id)
-  val sortedFulatency = sortedFuConfigs.map(_.latency.latencyVal.getOrElse(4).asUInt)
-  val bypassLatency = 3.U
-  val writeBackLatency = 1.U
-
-  if (backendParams.topdownDebugEn) {
-    val entryTopdown = Reg(Vec(RobSize, new RobTopdownDebugBundle))
-    for (i <- 0 until RobSize) {
-      when(allocatingByEntry(i)) {
-        entryTopdown(i).connectEnq(enqBankSelectUops(i))
-      }
-    }
-    val topdownRobInfoCollect = Module(new TopdownRobInfoCollect(backendParams.iqEntryNum, RobSize))
-    topdownRobInfoCollect.io.in.zip(in.topdownIQInfoVec.get).foreach { case (sink, source) =>
-      sink.valid := source.valid
-      sink.robIdx := source.bits.robIdx.value
-      sink.robFlag := source.bits.robIdx.flag
-      sink.issued := source.bits.issued
-      sink.cancelSource := source.bits.cancelSource
-      sink.idealIssueTime := source.bits.idealIssueTime
-    }
-    val topdownRobCandidate = topdownRobInfoCollect.io.out
-    for (i <- 0 until RobSize) {
-      when(robEntries(i).valid) {
-        val debug = entryTopdown(i)
-        val hasWriteBack = robEntries(i).isWritebacked
-        val isRobHead = i.U === deqPtr.value
-
-        val topdownIQInfoCandidate = Mux(topdownRobCandidate(i).valid, topdownRobCandidate(i),
-          0.U.asTypeOf(new TopdownRobInfo))
-        val topdownIQInfoValid = topdownIQInfoCandidate.valid
-        val topdownIQIssued = topdownIQInfoCandidate.issued
-        val topdownIQIdealIssue = topdownIQInfoCandidate.idealIssueTime
-
-        val topdownIQCancelSource = topdownIQInfoCandidate.cancelSource
-
-        val topdownIssuedUpdate = topdownIQIssued || debug.topdownIssued
-        val topdownCanceled = !topdownIQIssued && debug.topdownIssued && topdownIQInfoValid &&
-          topdownIQCancelSource =/= IQCancelSource.none
-        val topdownCanceledUpdate = topdownCanceled || debug.topdownCanceled
-        val topdownRobHeadUpdate = isRobHead || debug.topdownRobHead
-        val topdownIdealIssueUpdate = topdownIQIdealIssue || debug.topdownIdealIssue
-        val topdownCancelSrcUpdate = Mux(topdownCanceled, topdownIQCancelSource,
-          debug.topdownCancelSource)
-        val topdownCancelTimeUpdate = topdownCanceled
-        debug.topdownCanceled := topdownCanceledUpdate
-        debug.topdownIssued := topdownIssuedUpdate
-        debug.topdownRobHead := topdownRobHeadUpdate
-        debug.topdownIdealIssue := topdownIdealIssueUpdate
-
-        debug.topdownIssueTime := Mux(hasWriteBack, 0.U,
-          debug.topdownIssueTime +& topdownIssuedUpdate)
-        debug.topdownLastIssueTime := Mux(hasWriteBack, 0.U,
-          Mux(topdownCanceled, 0.U,
-            debug.topdownLastIssueTime +& topdownIssuedUpdate)
-        )
-        debug.topdownRobHeadTime := Mux(hasWriteBack, 0.U,
-          debug.topdownRobHeadTime +& topdownRobHeadUpdate)
-        // only caculate rising edge of ideal issue
-        debug.topdownIdealIssueTime := Mux(hasWriteBack, 0.U,
-          Mux(topdownIQIdealIssue && !debug.topdownIdealIssue, 1.U,
-            debug.topdownIdealIssueTime +& debug.topdownIdealIssue)
-        )
-        debug.topdownCancelSource := topdownCancelSrcUpdate
-        debug.topdownCancelTimeVec.zipWithIndex.foreach { case (cancelTime, index) =>
-          val cancelMatch = topdownCancelSrcUpdate === index.asUInt
-          cancelTime := Mux(hasWriteBack, 0.U,
-            Mux(topdownCanceled && cancelMatch, debug.topdownCancelTimeVec(index) + debug.topdownLastIssueTime + 1.U,
-              debug.topdownCancelTimeVec(index) +& (cancelMatch & topdownCancelTimeUpdate)))
-        }
-      }
-    }
-    out.debugRobHeadStall.foreach { case stall =>
-      val deqEntry = robEntries(deqPtr.value)
-      val debug = entryTopdown(deqPtr.value)
-      val deqEntryNormalLatency = Mux1H(debug.debug_fuType, sortedFulatency) +& bypassLatency +& writeBackLatency
-      val issueTime = debug.topdownIssueTime
-      val lastIssueTime = debug.topdownLastIssueTime
-      val idealIssueTime = debug.topdownIdealIssueTime
-      val robHeadTime = debug.topdownRobHeadTime
-
-      val topdownIQInfoCandidate = topdownRobCandidate(deqPtr.value)
-      val issued = topdownIQInfoCandidate.issued && topdownIQInfoCandidate.valid
-
-      when(deqEntry.valid) {
-        assert(issueTime >= lastIssueTime)
-        assert(issueTime <= idealIssueTime)
-      }
-      val waitTime = idealIssueTime - robHeadTime
-      val idealWaitTime = idealIssueTime - issueTime
-      val robHeadFutype = debug.debug_fuType
-      val robHeadExecStall = deqEntry.valid && (lastIssueTime > deqEntryNormalLatency) && (lastIssueTime > waitTime)
-      val robHeadNotIssued = deqEntry.valid && (!debug.topdownIssued && !issued)
-      val robHeadIssueCancel = deqEntry.valid && debug.topdownCanceled && (issueTime > deqEntryNormalLatency)
-      // issueDelay priority than cancel; only calculate idealWaitTime stall
-      val robHeadIssueDelay = deqEntry.valid && (idealIssueTime > deqEntryNormalLatency) &&
-        (robHeadTime < idealWaitTime)
-      val robHeadExecStallReason = MuxCase(OtherNotReadyStall.id.U, Seq(
-        FuType.isAMO(robHeadFutype)          -> AtomicStall.id.U          ,
-        FuType.isStore(robHeadFutype)        -> StoreStall.id.U           ,
-        FuType.isLoad(robHeadFutype)         -> ldReason                  ,
-        FuType.isDivSqrt(robHeadFutype)      -> DivStall.id.U             ,
-        FuType.isInt(robHeadFutype)          -> IntNotReadyStall.id.U     ,
-        FuType.isFArith(robHeadFutype)       -> FPNotReadyStall.id.U      ,
-      ))
-
-      val cancelTimeVec = debug.topdownCancelTimeVec
-      val cancelTimeFixVec = debug.topdownCancelTimeFixVec
-      val fixedCancelTimeVec = cancelTimeVec.zip(cancelTimeFixVec).map { case (time, fix) =>
-        Mux(time < fix, 0.U, Mux((time === fix) && time.orR, 1.U, time - fix))
-      }
-      val maxCancelTime = fixedCancelTimeVec.reduce { (a, b) => Mux(a > b, a, b) }
-      val maxCancelTimeVec = VecInit(fixedCancelTimeVec.map(_ === maxCancelTime)).asUInt
-      val lastMaxCancelTimeOH = Reverse(PriorityEncoderOH(Reverse(maxCancelTimeVec)))
-      val lastMaxIdx = OHToUInt(lastMaxCancelTimeOH)
-      val cancelTimeFixUpdateVec = VecInit(cancelTimeFixVec.zip(lastMaxCancelTimeOH.asBools).map {
-        case (time, hit) => time +& hit
-      })
-
-      dontTouch(VecInit(lastMaxCancelTimeOH.asBools))
-
-      val cancelStallReason = MuxCase(IssueCancelStallOther.id.U, Seq(
-        IQCancelSource.isog0(lastMaxIdx) -> IssueCancelStallOg0.id.U  ,
-        IQCancelSource.isog1(lastMaxIdx) -> IssueCancelStallOg1.id.U  ,
-        IQCancelSource.isld(lastMaxIdx)  -> IssueCancelStallLd.id.U   ,
-        IQCancelSource.isst(lastMaxIdx)  -> IssueCancelStallSt.id.U   ,
-      ))
-      debug.topdownCancelTimeFixVec := cancelTimeFixUpdateVec
-
-      stall.valid := robHeadExecStall || robHeadNotIssued || robHeadIssueCancel || robHeadIssueDelay
-      stall.bits := MuxCase(BackendOtherCoreStall.id.U, Seq(
-        robHeadNotIssued                    -> RobHeadNotIssued.id.U     ,
-        robHeadExecStall                    -> robHeadExecStallReason    ,
-        robHeadIssueDelay                   -> IssueDelayStall.id.U      ,
-        robHeadIssueCancel                  -> cancelStallReason         ,
-      ))
+  val topdownSample = Option.when(backendParams.debugEn) {
+    utility.VerificationLayers.expose(new xiangshan.backend.TopdownRobSample, utility.VerificationLayers.Debug) { s =>
+      val notIssue = !debug_lsIssue(deqPtr.value)
+      val tlbReplay = in.debugTopDown.fromCore.fromMem.robHeadTlbReplay
+      val tlbMiss = in.debugTopDown.fromCore.fromMem.robHeadTlbMiss
+      val vioReplay = in.debugTopDown.fromCore.fromMem.robHeadLoadVio
+      val mshrReplay = in.debugTopDown.fromCore.fromMem.robHeadLoadMSHR
+      val l1Miss = in.debugTopDown.fromCore.fromMem.robHeadMissInDCache
+      val l2Miss = in.debugTopDown.fromCore.l2MissMatch
+      val l3Miss = in.debugTopDown.fromCore.l3MissMatch
+      val ldReason = Mux(l3Miss, LoadMemStall.id.U,
+        Mux(l2Miss, LoadL3Stall.id.U,
+          Mux(l1Miss, LoadL2Stall.id.U,
+            Mux(notIssue, MemNotReadyStall.id.U,
+              Mux(tlbMiss, LoadTLBStall.id.U,
+                Mux(tlbReplay, LoadTLBStall.id.U,
+                  Mux(mshrReplay, LoadMSHRReplayStall.id.U,
+                    Mux(vioReplay, LoadVioReplayStall.id.U,
+                      LoadL1Stall.id.U))))))))
+      s.entryValid := robEntries.map(_.valid)
+      s.entryWritebacked := robEntries.map(_.isWritebacked)
+      s.entryAlloc := allocatingByEntry
+      s.entryFuType := enqBankSelectUops.map(_.fuType)
+      s.deqPtr := deqPtr.value
+      s.ldReason := ldReason
+      s.robTrueCommit := ifCommitReg(trueCommitCnt)
+      s.hasWaitForward := hasWaitForward
+      s.hasBlockBackward := hasBlockBackward
     }
   }
 
@@ -2474,9 +2342,6 @@ object Rob {
     // Core TopDown observations.
     val debugTopDown = new RobTopDownInIO
 
-    // Issue queue TopDown samples.
-    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Input(Vec(backendParams.iqEntryNum, Flipped(ValidIO(new TopdownIQExtendedInfo())))))
-
     // Load pipeline TopDown samples.
     val lsTopdownInfo = Vec(params.LduCnt + params.HyuCnt, Input(new LsTopdownInfo))
   }
@@ -2529,15 +2394,8 @@ object Rob {
     // Core-extension commit PC (only populated when HasExtExec is enabled).
     val diffCommitPc = Option.when(env.EnableDifftest && coreParams.HasExtExec)(Output(Vec(RobCommitWidth, UInt(XLEN.W))))
 
-    // Serialization debug state.
-    val debugBlockBackward = Option.when(backendParams.debugEn)(Output(Bool()))
-    val debugWaitForward   = Option.when(backendParams.debugEn)(Output(Bool()))
-
     // Core TopDown reports.
     val debugTopDown = new RobTopDownOutIO
-
-    // ROB head stall reason.
-    val debugRobHeadStall = Option.when(backendParams.topdownDebugEn)(ValidIO(UInt(log2Ceil(TopDownCounters.NumStallReasons.id).W)))
 
     // Rolling retirement statistics.
     val debugRolling = new RobDebugRollingIO
