@@ -61,6 +61,7 @@ class L1PrefetchReq(implicit p: Parameters) extends XSBundle with HasDCacheParam
   val vaddr = UInt(VAddrBits.W)
   val confidence = UInt(1.W)
   val is_store = Bool()
+  val is_software = Bool()
   val pf_source = new L1PrefetchSource
 
   // when l1 cache prefetch req arrives at load unit:
@@ -99,5 +100,7 @@ class L1PrefetchFuzzer(implicit p: Parameters) extends DCacheModule{
   io.req.bits.vaddr := 0.U
   io.req.bits.confidence := LFSR64(seed=Some(789L))(4,0) === 0.U
   io.req.bits.is_store := LFSR64(seed=Some(890L))(4,0) === 0.U
+  io.req.bits.is_software := false.B
+  io.req.bits.pf_source.value := 0.U
   io.req.valid := LFSR64(seed=Some(901L))(3,0) === 0.U
 }

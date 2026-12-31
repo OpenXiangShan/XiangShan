@@ -11,6 +11,16 @@ import xiangshan.cache.HasDCacheParameters
 import xiangshan.cache.mmu._
 import xiangshan.mem.{L1PrefetchReq, L1PrefetchSource}
 
+class SoftwarePrefetchHint(implicit p: Parameters) extends XSBundle {
+  val addr = UInt(XLEN.W)
+  val write = Bool()
+}
+
+class SoftwarePrefetchInput(implicit p: Parameters) extends XSBundle {
+  val req = Valid(new SoftwarePrefetchHint)
+  val flush = Bool()
+}
+
 case class StreamStrideParams() extends PrefetcherParams{
   override def name = "StreamStride"
   override def tlbPlace = TLBPlace.dtlb_ld
@@ -310,6 +320,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val io = IO(new XSBundle {
     val enable = Input(Bool())
     val flush = Input(Bool())
+    val software = Input(new SoftwarePrefetchInput)
     val l1_prefetch_req = Flipped(ValidIO(new StreamPrefetchReqBundle))
     val l2_prefetch_req = Flipped(ValidIO(new StreamPrefetchReqBundle))
     val l3_prefetch_req = Flipped(ValidIO(new StreamPrefetchReqBundle))
@@ -322,6 +333,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   })
 
   val l1_array = Reg(Vec(MLP_L1_SIZE, new MLPReqFilterBundle))
+  val l1_software = Reg(Vec(MLP_L1_SIZE, Valid(new SoftwarePrefetchHint)))
   val l2_array = Reg(Vec(MLP_L2_SIZE, new MLPReqFilterBundle))
   val l3_array = Reg(Vec(MLP_L3_SIZE, new MLPReqFilterBundle))
   val l1_valids = RegInit(VecInit(Seq.fill(MLP_L1_SIZE)(false.B)))
@@ -381,24 +393,44 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   }, MLP_L2_SIZE))
   val l3_pf_req_arb = Module(new TwoLevelRRArbiter(new L3PrefetchReq, MLP_L3_SIZE))
 
-  val l1_opt_replace_vec = VecInit(l1_array.zip(l1_valids).map{case (e, v) => e.may_be_replace(v)})
+  // A pending allocation already owns its victim. Do not merge into or reuse that slot.
+  val l1_allocating = Wire(Vec(MLP_L1_SIZE, Bool()))
+  val l1_opt_replace_vec = VecInit((0 until MLP_L1_SIZE).map { i =>
+    !l1_allocating(i) && l1_array(i).may_be_replace(l1_valids(i))
+  })
   val l2_opt_replace_vec = VecInit(l2_array.zip(l2_valids).map{case (e, v) => e.may_be_replace(v)})
   val l3_opt_replace_vec = VecInit(l3_array.zip(l3_valids).map{case (e, v) => e.may_be_replace(v)})
   // if we have something to replace, then choose it, otherwise follow the plru manner
-  val l1_real_replace_vec = Mux(Cat(l1_opt_replace_vec).orR, l1_opt_replace_vec, VecInit(Seq.fill(MLP_L1_SIZE)(true.B)))
+  val l1_real_replace_vec = Mux(l1_opt_replace_vec.asUInt.orR, l1_opt_replace_vec, VecInit(l1_allocating.map(!_)))
   val l2_real_replace_vec = Mux(Cat(l2_opt_replace_vec).orR, l2_opt_replace_vec, VecInit(Seq.fill(MLP_L2_SIZE)(true.B)))
   val l3_real_replace_vec = Mux(Cat(l3_opt_replace_vec).orR, l3_opt_replace_vec, VecInit(Seq.fill(MLP_L3_SIZE)(true.B)))
 
   // l1 pf req enq
   // s0: hash tag match
+  // Software hints need their own translation and permissions, even within the same region.
+  val software = io.software.req
+  // Keep the byte address for TLB/PMP checks. The region and line index reconstruct aligned PA and VA.
+  val softwareVA = software.bits.addr(VAddrBits - 1, 0)
+  val l1_input = WireInit(io.l1_prefetch_req)
+  when(software.valid) {
+    l1_input.valid := true.B
+    l1_input.bits.region := get_region_tag(softwareVA)
+    l1_input.bits.bit_vec := UIntToOH(get_region_bits(softwareVA))
+    l1_input.bits.source.value := L1_HW_PREFETCH_NULL
+    l1_input.bits.confidence := 1.U
+  }
+
   val s0_l1_can_accept = Wire(Bool())
-  val s0_l1_valid = io.l1_prefetch_req.valid && s0_l1_can_accept
-  val s0_l1_region = io.l1_prefetch_req.bits.region
+  val s0_l1_valid = l1_input.valid && s0_l1_can_accept
+  val s0_l1_region = l1_input.bits.region
   val s0_l1_region_hash = region_hash_tag(s0_l1_region)
-  val s0_l1_match_vec = l1_array.zip(l1_valids).map{ case (e, v) => e.tag_match(v, s0_l1_valid, s0_l1_region_hash)}
+  val s0_l1_match_vec = (0 until MLP_L1_SIZE).map { i =>
+    val matchable = l1_valids(i) && !l1_allocating(i) && !l1_software(i).valid
+    l1_array(i).tag_match(matchable, s0_l1_valid && !software.valid, s0_l1_region_hash)
+  }
   val s0_l1_hit = VecInit(s0_l1_match_vec).asUInt.orR
   val s0_l1_index = Wire(UInt(log2Up(MLP_L1_SIZE).W))
-  val s0_l1_prefetch_req = (new MLPReqFilterBundle).fromStreamPrefetchReqBundle(io.l1_prefetch_req.bits)
+  val s0_l1_prefetch_req = (new MLPReqFilterBundle).fromStreamPrefetchReqBundle(l1_input.bits)
 
   s0_l1_index := Mux(s0_l1_hit, OHToUInt(VecInit(s0_l1_match_vec).asUInt), l1_replacement.way(l1_real_replace_vec.reverse)._2)
 
@@ -409,11 +441,12 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   assert(!s0_l1_valid || PopCount(VecInit(s0_l1_match_vec)) <= 1.U, "req region should match no more than 1 entry")
 
   XSPerfAccumulate("s0_l1_enq_fire", s0_l1_valid)
-  XSPerfAccumulate("s0_l1_enq_valid", io.l1_prefetch_req.valid)
-  XSPerfAccumulate("s0_l1_cannot_enq", io.l1_prefetch_req.valid && !s0_l1_can_accept)
+  XSPerfAccumulate("s0_l1_enq_valid", l1_input.valid)
+  XSPerfAccumulate("s0_l1_cannot_enq", l1_input.valid && !s0_l1_can_accept)
 
   // s1: alloc or update
-  val s1_l1_valid = RegNext(s0_l1_valid)
+  val s1_software = RegEnable(software, s0_l1_valid)
+  val s1_l1_valid = RegNext(s0_l1_valid, false.B) && !(s1_software.valid && io.software.flush)
   val s1_l1_region = RegEnable(s0_l1_region, s0_l1_valid)
   val s1_l1_region_hash = RegEnable(s0_l1_region_hash, s0_l1_valid)
   val s1_l1_hit = RegEnable(s0_l1_hit, s0_l1_valid)
@@ -421,7 +454,12 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s1_l1_prefetch_req = RegEnable(s0_l1_prefetch_req, s0_l1_valid)
   val s1_l1_alloc = s1_l1_valid && !s1_l1_hit
   val s1_l1_update = s1_l1_valid && s1_l1_hit
-  s0_l1_can_accept := !(s1_l1_valid && s1_l1_alloc && (s0_l1_region_hash === s1_l1_region_hash))
+  s0_l1_can_accept := software.valid || !(s1_l1_alloc && s0_l1_region_hash === s1_l1_region_hash)
+
+  l1_allocating := VecInit((0 until MLP_L1_SIZE).map(i => s1_l1_alloc && s1_l1_index === i.U))
+  when(s1_l1_alloc) {
+    l1_software(s1_l1_index) := s1_software
+  }
 
   updateFilterEntry(
     l1_array(s1_l1_index),
@@ -574,7 +612,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
       io.l1_prefetch_req.bits.bit_vec & ~(hit_entry.bit_vec),
       io.l1_prefetch_req.bits.bit_vec
     )
-    val log_enable = s0_l1_valid && new_req(i) && isFromStream(io.l1_prefetch_req.bits.source.value)
+    val log_enable = s0_l1_valid && !software.valid && new_req(i) && isFromStream(io.l1_prefetch_req.bits.source.value)
     val log_data = Wire(new StreamPFTraceInEntry)
 
     log_data.TriggerPC := io.l1_prefetch_req.bits.trigger_pc
@@ -648,12 +686,23 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     !s1_tlb_fire_vec(i) && !s2_tlb_fire_vec(i) && !s3_tlb_fire_vec(i)
   })
   for(i <- 0 until MLP_L1_SIZE) {
-    val l1_evict = s1_l1_alloc && (s1_l1_index === i.U)
+    val l1_evict = l1_allocating(i)
     connectTlbReq(
       l1_tlb_req_arb.io.in(i),
       l1_array(i),
       l1_valids(i) && l1_array(i).is_vaddr && not_tlbing_vec(i) && !l1_evict
     )
+    when(l1_software(i).valid) {
+      val req = l1_tlb_req_arb.io.in(i).bits
+      val hint = l1_software(i).bits
+      req.vaddr := hint.addr(VAddrBits - 1, 0)
+      req.fullva := hint.addr
+      req.checkfullva := true.B
+      req.cmd := Mux(hint.write, TlbCmd.write, TlbCmd.read)
+      req.size := 0.U
+      req.hlvx := false.B
+      req.hyperinst := false.B
+    }
   }
   for(i <- 0 until MLP_L2_SIZE) {
     val l2_evict = s1_l2_alloc && (s1_l2_index === i.U)
@@ -696,6 +745,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   XSPerfAccumulate("s1_tlb_req_evict", s1_tlb_req_valid && s1_tlb_evict)
 
   // s2: get response from tlb
+  val s2_tlb_write = RegEnable(s1_tlb_req_bits.cmd === TlbCmd.write, io.tlb_req.req.fire)
   val s2_tlb_resp_valid = io.tlb_req.resp.valid
   val s2_tlb_resp = io.tlb_req.resp.bits
   val s2_tlb_update_index = RegEnable(s1_tlb_req_index, s1_tlb_req_valid)
@@ -715,14 +765,14 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s3_tlb_evict = RegNext(s2_tlb_evict) || s3_alloc_evict
   val s3_pmp_resp = io.pmp_resp
   val s3_update_valid = s3_tlb_resp_valid && !s3_tlb_evict && !s3_tlb_resp.miss
-  val s3_drop = s3_update_valid && (
-    // page/access fault
-    s3_tlb_resp.excp.head.pf.ld || s3_tlb_resp.excp.head.gpf.ld || s3_tlb_resp.excp.head.af.ld ||
-    // uncache
-    s3_pmp_resp.mmio || Pbmt.isUncache(s3_tlb_resp.pbmt.head) ||
-    // pmp access fault
-    s3_pmp_resp.ld
-  )
+  val s3_write = RegEnable(s2_tlb_write, s2_tlb_resp_valid)
+  val s3_excp = s3_tlb_resp.excp.head
+  val s3_page_fault = Mux(s3_write, s3_excp.pf.st, s3_excp.pf.ld)
+  val s3_guest_fault = Mux(s3_write, s3_excp.gpf.st, s3_excp.gpf.ld)
+  val s3_access_fault = Mux(s3_write, s3_excp.af.st, s3_excp.af.ld)
+  val s3_pmp_fault = Mux(s3_write, s3_pmp_resp.st, s3_pmp_resp.ld)
+  val s3_drop = s3_update_valid && (s3_page_fault || s3_guest_fault || s3_access_fault ||
+    s3_pmp_fault || s3_pmp_resp.mmio || Pbmt.isUncache(s3_tlb_resp.pbmt.head))
   val s3_paddr_region = Cat(
     0.U((VAddrBits - PAddrBits).W),
     s3_tlb_resp.paddr.head(s3_tlb_resp.paddr.head.getWidth - 1, REGION_TAG_OFFSET)
@@ -771,14 +821,14 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   XSPerfAccumulate("s3_tlb_resp_alloc_evict", s3_tlb_resp_valid && s3_alloc_evict)
   XSPerfAccumulate("s3_tlb_resp_miss", s3_tlb_resp_valid && !s3_tlb_evict && s3_tlb_resp.miss)
   XSPerfAccumulate("s3_tlb_resp_updated", s3_update_valid)
-  XSPerfAccumulate("s3_tlb_resp_page_fault", s3_update_valid && s3_tlb_resp.excp.head.pf.ld)
-  XSPerfAccumulate("s3_tlb_resp_guestpage_fault", s3_update_valid && s3_tlb_resp.excp.head.gpf.ld)
-  XSPerfAccumulate("s3_tlb_resp_access_fault", s3_update_valid && s3_tlb_resp.excp.head.af.ld)
-  XSPerfAccumulate("s3_tlb_resp_pmp_access_fault", s3_update_valid && s3_pmp_resp.ld)
+  XSPerfAccumulate("s3_tlb_resp_page_fault", s3_update_valid && s3_page_fault)
+  XSPerfAccumulate("s3_tlb_resp_guestpage_fault", s3_update_valid && s3_guest_fault)
+  XSPerfAccumulate("s3_tlb_resp_access_fault", s3_update_valid && s3_access_fault)
+  XSPerfAccumulate("s3_tlb_resp_pmp_access_fault", s3_update_valid && s3_pmp_fault)
   XSPerfAccumulate("s3_tlb_resp_uncache", s3_update_valid && (Pbmt.isUncache(s3_tlb_resp.pbmt.head) || s3_pmp_resp.mmio))
 
   // l1 pf
-  val s1_pf_valid = Reg(Bool())
+  val s1_pf_valid = RegInit(false.B)
   val s1_l1_pf_chosen_oh = RegInit(0.U(MLP_L1_SIZE.W))
   val s1_l1_pf_candidate_oh = RegInit(0.U(BIT_VEC_WITDH.W))
 
@@ -791,14 +841,16 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s0_pf_candidate_oh = get_candidate_oh(l1_pf_req_arb.io.out.bits.req.paddr)
 
   for(i <- 0 until MLP_L1_SIZE) {
-    val evict = s1_l1_alloc && (s1_l1_index === i.U)
+    val evict = l1_allocating(i)
     val issue_forward_sent_vec = Mux(s1_pf_valid && s1_l1_pf_chosen_oh(i), s1_l1_pf_candidate_oh, 0.U)
     val forward_sent_vec = l1_array(i).sent_vec | issue_forward_sent_vec
-    l1_pf_req_arb.io.in(i).valid := l1_array(i).can_send_pf(l1_valids(i), forward_sent_vec) && !evict
+    val flush = l1_software(i).valid && io.software.flush
+    l1_pf_req_arb.io.in(i).valid := l1_array(i).can_send_pf(l1_valids(i), forward_sent_vec) && !evict && !flush
     l1_pf_req_arb.io.in(i).bits.req.paddr := l1_array(i).get_pf_paddr(forward_sent_vec)
     l1_pf_req_arb.io.in(i).bits.req.vaddr := l1_array(i).get_pf_vaddr(forward_sent_vec)
     l1_pf_req_arb.io.in(i).bits.req.confidence := l1_array(i).confidence
-    l1_pf_req_arb.io.in(i).bits.req.is_store := false.B
+    l1_pf_req_arb.io.in(i).bits.req.is_store := l1_software(i).valid && l1_software(i).bits.write
+    l1_pf_req_arb.io.in(i).bits.req.is_software := l1_software(i).valid
     l1_pf_req_arb.io.in(i).bits.req.pf_source := l1_array(i).source
     l1_pf_req_arb.io.in(i).bits.debug_vaddr := l1_array(i).get_pf_vaddr(forward_sent_vec)
   }
@@ -809,7 +861,8 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   // s1: send out to dcache and update sent_vec
   val s1_pf_bits = RegEnable(l1_pf_req_arb.io.out.bits, l1_pf_req_arb.io.out.fire)
   val s1_pf_index = RegEnable(s0_pf_index, l1_pf_req_arb.io.out.fire)
-  val s1_pf_can_go = io.l1_req.ready
+  val s1_pf_flush = s1_pf_bits.req.is_software && io.software.flush
+  val s1_pf_can_go = io.l1_req.ready || s1_pf_flush
   val s1_pf_fire = s1_pf_valid && s1_pf_can_go
 
   when(l1_pf_req_arb.io.out.fire) {
@@ -826,7 +879,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   }
 
   val in_pmem = PmemRanges.map(_.cover(s1_pf_bits.req.paddr)).reduce(_ || _)
-  io.l1_req.valid := s1_pf_valid && in_pmem && io.enable
+  io.l1_req.valid := s1_pf_valid && in_pmem && Mux(s1_pf_bits.req.is_software, !io.software.flush, io.enable)
   io.l1_req.bits := s1_pf_bits.req
   assert(
     !io.l1_req.valid || io.l1_req.bits.paddr(PAGE_OFFSET - 1, 0) === io.l1_req.bits.vaddr(PAGE_OFFSET - 1, 0),
@@ -836,7 +889,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   l1_pf_req_arb.io.out.ready := s1_pf_can_go || !s1_pf_valid
 
   for (i <- 0 until MLP_L1_SIZE) {
-    val evict = s1_l1_alloc && (s1_l1_index === i.U)
+    val evict = l1_allocating(i)
     when(s1_pf_fire && s1_l1_pf_chosen_oh(i) && !evict) {
       l1_array(i).sent_vec := l1_array(i).sent_vec | s1_l1_pf_candidate_oh
     }
@@ -944,7 +997,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
 
   // reset meta to avoid muti-hit problem
   for(i <- 0 until MLP_L1_SIZE) {
-    when(RegNext(io.flush)) {
+    when(RegNext(io.flush) || (io.software.flush && l1_software(i).valid && !l1_allocating(i))) {
       l1_valids(i) := false.B
     }
   }
@@ -992,6 +1045,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
 }
 
 class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamPrefetchHelper with HasStridePrefetchHelper {
+  val software = IO(Input(new SoftwarePrefetchInput))
   val pf_ctrl = IO(Input(Vec(L1PrefetcherNum, new PrefetchControlBundle)))
   val stride_train = IO(Flipped(Vec(backendParams.LduCnt + backendParams.HyuCnt, ValidIO(new TrainReqBundle()))))
   val l2PfqBusy = IO(Input(Bool()))
@@ -1067,11 +1121,9 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
     stream_bit_vec_array.io.l3_prefetch_req.valid && stream_pf_ctrl.enable && streamEnable
   pf_queue_filter.io.l3_prefetch_req.bits := stream_bit_vec_array.io.l3_prefetch_req.bits
 
-  io.l1_req.valid := pf_queue_filter.io.l1_req.valid && io.enable
-  io.l1_req.bits := pf_queue_filter.io.l1_req.bits
-
-  pf_queue_filter.io.l1_req.ready := io.l1_req.ready
-  pf_queue_filter.io.tlb_req <> io.tlb_req
+  pf_queue_filter.io.software := software
+  io.l1_req <> pf_queue_filter.io.l1_req
+  io.tlb_req <> pf_queue_filter.io.tlb_req
   pf_queue_filter.io.pmp_resp := io.pmp_resp
   pf_queue_filter.io.enable := io.enable
 

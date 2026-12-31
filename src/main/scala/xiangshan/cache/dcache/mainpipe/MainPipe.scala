@@ -125,7 +125,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.local_evict_way_en := 0.U
     req.probe_need_data := false.B
     req.source := DCACHE_PREFETCH_SOURCE.U
-    req.cmd := MemoryOpConstants.M_PFR
+    req.cmd := Mux(prefetch.is_software && prefetch.is_store, MemoryOpConstants.M_PFW, MemoryOpConstants.M_PFR)
     req.addr := prefetch.paddr
     req.vaddr := prefetch.vaddr
     req.replace := false.B
@@ -153,6 +153,7 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
   val s3_valid = Bool()
   val s3_miss_id = UInt(log2Up(cfg.nMissEntries).W) // For mshr release
   val s3_refill_resp = Bool()
+  val s3_probe_toN = Valid(new MissQueueBlockReqBundle)
   val s3_replay_to_mq = Bool()
 }
 
@@ -585,8 +586,8 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   val s2_store_hit_block = io.store_block.req.valid && io.store_block.block
   val s2_req_miss_without_data = Mux(s2_valid, s2_req.miss && !io.refill_info.valid, false.B)
   val s2_can_go_to_mq_no_data = (s2_req_miss_without_data && RegEnable(s2_req_miss_without_data && !io.mainpipe_info.s2_replay_to_mq, false.B, s2_valid)) // miss_req in s2 but refill data is invalid, can block 1 cycle
-  val s2_can_go_to_mq_evict_fail = s2_replace_block // refill eviction conflicts with in-flight MSHR (BtoT); replay to MQ for another evict way
-  val s2_can_go_to_mq_replay = s2_can_go_to_mq_no_data || s2_can_go_to_mq_evict_fail
+  val s2_available_ways = ~io.btot_ways_for_set
+  val s2_can_go_to_mq_replay = s2_can_go_to_mq_no_data || s2_replace_block
   val s2_can_go_to_s3 = (s2_sc || s2_req.replace || s2_req.probe ||
     Mux(
       s2_req.miss,
@@ -1324,9 +1325,21 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
 
   io.mainpipe_info.s2_valid := s2_valid && s2_req.miss
   io.mainpipe_info.s2_miss_id := s2_req.miss_id
-  io.mainpipe_info.s2_replay_to_mq := s2_can_go_to_mq_no_data
-  io.mainpipe_info.s2_evict_BtoT_way := s2_can_go_to_mq_evict_fail && !s2_tag_ce_recovery
-  io.mainpipe_info.s2_next_evict_way := PriorityEncoderOH(~io.btot_ways_for_set)
+  // Retry normal replacement when there is no alternative way to redirect to.
+  io.mainpipe_info.s2_replay_to_mq := s2_can_go_to_mq_no_data || (s2_replace_block && !s2_available_ways.orR)
+  io.mainpipe_info.s2_evict_BtoT_way := s2_replace_block && s2_available_ways.orR && !s2_can_go_to_mq_no_data
+  io.mainpipe_info.s2_next_evict_way := PriorityEncoderOH(s2_available_ways)
+  when (io.mainpipe_info.s2_evict_BtoT_way) {
+    assert(PopCount(io.mainpipe_info.s2_next_evict_way) === 1.U)
+    assert(!(io.mainpipe_info.s2_next_evict_way & io.btot_ways_for_set).orR)
+  }
+  when (s2_fire_to_s3 && s2_req.miss) {
+    assert(PopCount(s2_way_en) === 1.U, "Refill must select exactly one way")
+  }
+  io.mainpipe_info.s3_probe_toN.valid := io.meta_write.fire && probe_update_meta && !probe_new_coh.isValid()
+  // Local ECC evictions use the corrected victim tag on the writeback path.
+  io.mainpipe_info.s3_probe_toN.bits.addr := io.wb.bits.addr
+  io.mainpipe_info.s3_probe_toN.bits.vaddr := s3_req.vaddr
   io.mainpipe_info.s3_valid := s3_valid
   io.mainpipe_info.s3_miss_id := s3_req.miss_id
   // Refill ownership transfers on entry to s3 unless ECC requires a retry.
