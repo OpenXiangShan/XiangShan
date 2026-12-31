@@ -312,8 +312,10 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
         (predValid && tageConfLow)  -> s2_sumAboveThresholdShift3(i)
       )
     )
+    // Train with Shift1 for high TAGE confidence and Shift2 for mid/low confidence.
+    val trainAboveThres = Mux(tageConfHigh, s2_sumAboveThresholdShift1(i), s2_sumAboveThresholdShift2(i))
     s2_useScPred(i)     := conf && io.enable
-    s2_sumAboveThres(i) := Mux(predValid, conf, true.B)
+    s2_sumAboveThres(i) := Mux(predValid, trainAboveThres, true.B)
     dontTouch(tageConfHigh)
     dontTouch(tageConfMid)
     dontTouch(tageConfLow)
@@ -390,8 +392,7 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
     VecInit(t0_branches.zip(t0_branchesScIdxHitVec).zip(t0_branchesScIdxVec).zip(t0_writeTakenVec).map {
       case (((b, hit), predIdx), taken) =>
         b.valid && b.bits.attribute.isConditional && hit && t0_meta.tagePredValid(predIdx) &&
-        (!(t0_meta.useScPred(predIdx) && t0_meta.scPred(predIdx) === taken) || !(t0_meta.useScPred(predIdx) &&
-          t0_meta.tagePredValid(predIdx) && t0_meta.scPred(predIdx) === t0_tagePred(predIdx)))
+        (t0_meta.scPred(predIdx) =/= taken || !t0_meta.sumAboveThres(predIdx))
     })
   private val t0_needWrite    = t0_writeValidVec.reduce(_ || _)
   private val t0_bankConflict = t0_needWrite && s0_fire && t0_bankMask === s0_bankMask
@@ -499,8 +500,9 @@ class Sc(implicit p: Parameters) extends BasePredictor with HasScParameters with
   t1_writeValidVec.zip(t1_writeTakenVec).zip(t1_branchesWayIdxVec).zip(t1_branchesScIdxVec).zipWithIndex.foreach {
     case ((((valid, taken), writeIdx), oldIdx), i) =>
       val scWrong = taken =/= t1_meta.scPred(oldIdx)
+      // Adapt the threshold using the TAGE-dependent margin used for prediction.
       val needUpdate = valid && t1_meta.tagePredValid(oldIdx) &&
-        (scWrong || !t1_meta.sumAboveThres(oldIdx))
+        (scWrong || !t1_meta.useScPred(oldIdx))
       thresholdWayMask(i)(writeIdx) := needUpdate
       thresholdDirMask(i)(writeIdx) := scWrong
   }
