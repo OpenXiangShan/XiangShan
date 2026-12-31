@@ -166,7 +166,10 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
   )
   val dup_req_fire = mem_arb.io.out.fire && dupBitmapPPN(req_real_ppn, mem_arb.io.out.bits.ppn)
   val dup_vec_wait = dup_vec.zip(is_waiting).map{case (d, w) => d && w}
-  val dup_wait_resp = io.mem.resp.fire && VecInit(dup_vec_wait)(io.mem.resp.bits.id - (l2tlbParams.llptwsize + 2).U)
+  val memRespSlot = io.mem.resp.bits.id - (l2tlbParams.llptwsize + 2).U
+  val memRespOwnerMismatch = entries(memRespSlot).wait_id =/= memRespSlot
+  val dup_wait_resp = io.mem.resp.fire && VecInit(dup_vec_wait)(memRespSlot)
+  XSError(dup_wait_resp && memRespOwnerMismatch, "Bitmap: request bypass matched another slot's response")
   val wait_id = Mux(dup_req_fire, mem_arb.io.chosen, ParallelMux(dup_vec_wait zip entries.map(_.wait_id)))
 
   val to_wait = Cat(dup_vec_wait).orR || dup_req_fire
@@ -244,6 +247,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
     }
   }
 
+  val cacheMissBypass = WireInit(false.B)
   when (io.cache.resp.fire) {
     for (i <- state.indices) {
       val cm_dup_vec = state.indices.map(j =>
@@ -251,7 +255,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
       )
       val cm_dup_req_fire = mem_arb.io.out.fire && dupBitmapPPN(entries(i).ppn, mem_arb.io.out.bits.ppn)
       val cm_dup_vec_wait = cm_dup_vec.zip(is_waiting).map{case (d, w) => d && w}
-      val cm_dup_wait_resp = io.mem.resp.fire && VecInit(cm_dup_vec_wait)(io.mem.resp.bits.id - (l2tlbParams.llptwsize + 2).U)
+      val cm_dup_wait_resp = io.mem.resp.fire && VecInit(cm_dup_vec_wait)(memRespSlot)
       val cm_wait_id = Mux(cm_dup_req_fire, mem_arb.io.chosen, ParallelMux(cm_dup_vec_wait zip entries.map(_.wait_id)))
       val cm_to_wait = Cat(cm_dup_vec_wait).orR || cm_dup_req_fire
       val cm_to_mem_out = cm_dup_wait_resp
@@ -267,6 +271,7 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
             entries(i).cfs := io.cache.resp.bits.cfs
             state(i) := state_mem_out
           } .otherwise {
+            cacheMissBypass := cm_dup_wait_resp
             state(i) := cm_next_state_normal
             entries(i).wait_id := Mux(cm_to_wait, cm_wait_id, entries(i).wait_id)
             entries(i).hit := cm_to_wait || cm_to_mem_out
@@ -283,6 +288,8 @@ class Bitmap(implicit p: Parameters) extends XSModule with HasPtwConst {
       }
     }
   }
+
+  XSError(cacheMissBypass && memRespOwnerMismatch, "Bitmap: cache-miss bypass matched another slot's response")
 
   when (mem_arb.io.out.fire) {
     for (i <- state.indices) {

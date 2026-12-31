@@ -662,7 +662,7 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
       llptw.io.bitmap.get.resp.bits := Bitmap.io.resp.bits
 
       // mem -> bitmap
-      Bitmap.io.mem.resp.valid := mem_resp_done && mem_resp_from_bitmap
+      Bitmap.io.mem.resp.valid := mem_resp_done && mem_resp_from_bitmap && !flush_latch(mem.d.bits.source)
       Bitmap.io.mem.resp.bits.id := DataHoldBypass(mem.d.bits.source, mem.d.valid)
       Bitmap.io.mem.resp.bits.value := DataHoldBypass(refill_data_tmp.asUInt, mem.d.valid)
     }
