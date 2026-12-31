@@ -100,6 +100,7 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   val retireVec     = WireInit(VecInit(Seq.fill(RobCommitWidth)(false.B)))
   val retireCarryVec = WireInit(VecInit(Seq.fill(RobCommitWidth)(false.B)))
   val physicalQueueEnqPtr = RegInit(0.U.asTypeOf(PhysicalQueuePtr.cloneType))
+  val headIsRetired = Wire(Bool())
 
   // Reconstruct per-entry end sqIdx from the snapshot group's first-entry end sqIdx.
   private def getEntryEndSqIdx(entryPtr: VirtualStoreQueuePtr): PhysicalQueuePtrType = {
@@ -233,7 +234,6 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
 
   enqPtrVec := enqPtrVecNext
 
-  val headIsRetired = dataEntries(deqPtrHead.value).robIdx.isBeforeSlot(robHeadPtr) && ctrlEntries(deqPtrHead.value).allocated
   //redirect logic
   switch(state) {
     is(WalkState.idle) {
@@ -282,6 +282,9 @@ class VirtualStoreQueue[PhysicalQueuePtrType <: MultiFlagCircularQueuePtr[Physic
   val retireValidReg = RegNext(retireValid)
 
   deqPtrVec := deqPtrVecNext
+
+  headIsRetired := dataEntries(deqPtrHead.value).robIdx.isBeforeSlot(robHeadPtr) &&
+    ctrlEntries(deqPtrHead.value).allocated && !retireValid
 
   // precommit store, it will be write to sbuffer before rob retire.
   val preCommitEntry = ctrlEntries(preCommitPtr.value)
