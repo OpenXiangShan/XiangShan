@@ -29,25 +29,28 @@ import freechips.rocketchip.diplomacy.{AddressSet, LazyModule, LazyModuleImp, Re
 import org.chipsalliance.cde.config.Parameters
 import utility.{ClockGate, XSPerfAccumulate}
 
-class YuQuanPreloadDoneHelper extends ExtModule {
+class YuQuanPreloadDoneHelper(zhuJiang: Boolean) extends ExtModule {
+  // Bake the elaborated configuration into both simulator implementations.
+  private val qosMode = 0
+  private val profile = qosMode + (if (zhuJiang) 4 else 0)
   val clock = IO(Input(Clock()))
   val reset = IO(Input(Bool()))
   val done  = IO(Output(Bool()))
 
   private val cppExtModule =
-    """
+    s"""
       |void YuQuanPreloadDoneHelper(
       |  uint8_t  reset,
       |  uint8_t& done
       |) {
-      |  done = reset ? 0 : yuquan_preload_done_u8();
+      |  done = reset ? 0 : yuquan_checked_preload($profile);
       |}
       |""".stripMargin
   difftest.DifftestModule.createCppExtModule("YuQuanPreloadDoneHelper", cppExtModule, Some("\"dfi/yuquan_dpi.h\""))
 
   private val verilogLines = Seq(
     "`ifndef SYNTHESIS",
-    "import \"DPI-C\" function bit yuquan_preload_done();",
+    "import \"DPI-C\" function byte unsigned yuquan_checked_preload(input byte unsigned profile);",
     "`endif",
     "",
     "module YuQuanPreloadDoneHelper(",
@@ -60,7 +63,7 @@ class YuQuanPreloadDoneHelper extends ExtModule {
     "      done <= 1'b0;",
     "    end else begin",
     "`ifndef SYNTHESIS",
-    "      done <= yuquan_preload_done();",
+    s"      done <= yuquan_checked_preload(8'd$profile) != 0;",
     "`else",
     "      done <= 1'b1;",
     "`endif",
@@ -392,7 +395,32 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
   mc.io.physical.elements.foreach { case (name, value) =>
     XSPerfAccumulate(s"yuquan_prefetch_physical${name.capitalize}", value.asUInt)
   }
-  val preload = Module(new YuQuanPreloadDoneHelper)
+  // Count AXI read transactions, not beats. A disabled tagger has no origin data.
+  private def count(name: String, value: UInt): Unit =
+    utility.XSPerfAccumulate(name, value, utility.XSPerfLevel.CRITICAL)
+  private val arFire = in.ar.fire
+  private val origin = 0.U(2.W) // Base ARQOS is not a request-source tag.
+  private val lastFire = in.r.fire && in.r.bits.last
+  // Keep the live gauge across ROI clean pulses, not the accumulated integral.
+  private val outstanding = RegInit(0.U(32.W))
+  when(arFire =/= lastFire) {
+    outstanding := Mux(arFire, outstanding + 1.U, outstanding - 1.U)
+  }
+  count("ddr_read_total", arFire)
+  count("ddr_read_return_total", lastFire)
+  count("ddr_read_backpressure_cpu_clk", in.ar.valid && !in.ar.ready)
+  count("ddr_read_return_blocked_cpu_clk", in.r.valid && !in.r.ready)
+  count("ddr_read_busy_cpu_clk", outstanding.orR)
+  count("ddr_read_outstanding_cpu_clk", outstanding)
+  Seq("unknown", "l3_pf", "l1_l2_pf", "demand").zipWithIndex.foreach { case (name, i) =>
+    count(s"ddr_read_$name", arFire && origin === i.U)
+  }
+  // Keep a common dump schema. Mode 0 has no source tags or RLP arbitration.
+  count("rlp_station_total", Mux(perfEdge, perfChannels.map(_.scheduler.readStationEnqueues).reduce(_ +& _), 0.U))
+  Seq("station_demand", "station_pf", "candidate", "same_row_override", "closed_row_override",
+    "locality_reject", "dependency_reject", "bypass_cap_reject", "conflict_reject", "open_row_reject")
+    .foreach(name => count(s"rlp_$name", WireDefault(0.U(1.W))))
+  val preload = Module(new YuQuanPreloadDoneHelper(p(system.SoCParamsKey).LLC == LLCType.ZhuJiang))
   preload.clock := clock
   preload.reset := reset.asBool
 

@@ -263,6 +263,9 @@ endif
 # co-simulation with YuQuan (Chisel-integrated for Verilator and GSIM)
 ifeq ($(WITH_YUQUAN),1)
 override SIM_ARGS += --with-yuquan
+ifeq ($(CONFIG):$(LLC),DefaultConfig:ZhuJiang)
+EMU_BACKEND_ARGS += XS_RLP_EXPECT=0
+endif
 EMU_BACKEND_ARGS += WITH_EXTERNAL_MEMORY_BACKEND=1
 EMU_BACKEND_ARGS += EXTERNAL_MEMORY_BACKEND_MK=$(abspath ./YuQuan/simulation/Makefile.difftest.mk)
 else
@@ -401,7 +404,7 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE)
+$(SIM_TOP_OUT): $(SCALA_FILE) $(TEST_FILE) $(if $(filter 1,$(WITH_YUQUAN)),$(shell find YuQuan/src/main/scala -name '*.scala' 2>/dev/null))
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)
 	@date -R | tee -a $(TIMELOG)
