@@ -716,6 +716,7 @@ class CtrlBlockImp(
   dispatch.io.enqRob.canAccept := enqRob.canAcceptForDispatch && !enqRob.req.map(x => x.valid && x.bits.blockBackward && enqRob.canAccept).reduce(_ || _)
   dispatch.io.enqRob.canAcceptForDispatch := enqRob.canAcceptForDispatch
   dispatch.io.enqRob.isEmpty := enqRob.isEmpty && !enqRob.req.map(_.valid).reduce(_ || _)
+  dispatch.io.mixedHpm := io.fromCSR.mixedHpm
   dispatch.io.enqRob.resp := enqRob.resp
   rob.io.enq.needAlloc := enqRob.needAlloc
   rob.io.enq.req := enqRob.req
@@ -852,8 +853,13 @@ class CtrlBlockImp(
   io.perfInfo.ctrlInfo.fpdqFull := false.B
   io.perfInfo.ctrlInfo.lsdqFull := false.B
 
-  val perfEvents = Seq(decode, rename, dispatch, rob).flatMap(_.getPerfEvents)
+  val ctrlPerfEvents = Seq(decode, rename, dispatch).flatMap(_.getPerfEvents)
+  val perfEvents = ctrlPerfEvents ++ rob.getPerfEvents
   generatePerfEvent()
+
+  val commitEventOffset = ctrlPerfEvents.length + rob.commitEventOffset
+  val fastCommitEvents = IO(Output(chiselTypeOf(rob.fastCommitEvents)))
+  fastCommitEvents := rob.fastCommitEvents
 
   val criticalErrors = rob.getCriticalErrors
   generateCriticalErrors()
@@ -868,6 +874,7 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   }
   val frontend = Flipped(new FrontendToCtrlIO())
   val fromCSR = new Bundle{
+    val mixedHpm = Input(Vec(numCSRPCntCtrl, Bool()))
     val toDecode = Input(new CSRToDecode)
     val traceCSR = Input(new TraceCSR)
     val instrAddrTransType = Input(new AddrTransType)

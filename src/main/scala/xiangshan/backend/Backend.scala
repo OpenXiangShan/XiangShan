@@ -53,6 +53,31 @@ import xiangshan.mem.{LqPtr, LsqEnqIO, SqPtr}
 
 import scala.collection.mutable
 
+private[backend] object BackendPerfMonitor {
+  def apply(
+    selectors: Seq[UInt],
+    events: Seq[PerfEvent],
+    commitOffset: Int,
+    fastCommits: Seq[PerfEvent]
+  )(implicit p: Parameters): Seq[(UInt, Bool)] = {
+    require(commitOffset > 0 && commitOffset + fastCommits.length <= events.length)
+    val commits = events.slice(commitOffset, commitOffset + fastCommits.length)
+    selectors.map { selector =>
+      // Preserve the original pipeline depth if any nonzero operand is
+      // outside the commit group. Only mixed selectors need extra drain time.
+      val ids = selector(39, 0).asTypeOf(Vec(4, UInt(10.W)))
+      val isCommit = ids.map(id => id >= commitOffset.U && id < (commitOffset + commits.length).U)
+      val mixed = isCommit.reduce(_ || _) && ids.zip(isCommit).map {
+        case (id, commit) => id.orR && !commit
+      }.reduce(_ || _)
+      val selected = fastCommits.zip(commits).map { case (fast, aligned) => Mux(mixed, aligned, fast) }
+      val inputs = events.patch(commitOffset, selected, commits.length)
+      val monitor = HPerfMonitor(Seq(selector), inputs, fast = true)
+      (monitor.getPerfEvents.head._2, mixed)
+    }
+  }
+}
+
 class Backend(val params: BackendParams)(implicit p: Parameters) extends LazyModule
   with HasXSParameter {
   override def shouldBeInlined: Boolean = false
@@ -924,7 +949,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   // perf events
   val pfevent = Module(new PFEvent)
   pfevent.io.distribute_csr := RegNext(csrio.customCtrl.distribute_csr)
-  val csrevents = pfevent.io.hpmevent.slice(8,16)
+  val csrevents = pfevent.io.hpmevent.slice(numCSRPCntFrontend, numCSRPCntFrontend + numCSRPCntCtrl)
 
   val ctrlBlockPerf    = ctrlBlock.getPerfEvents
   val intSchedulerPerf = intScheduler.asInstanceOf[SchedulerArithImp].getPerfEvents
@@ -952,7 +977,12 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   }
 
   val allPerfInc = allPerfEvents.map(_._2.asTypeOf(new PerfEvent))
-  val perfEvents = HPerfMonitor(csrevents, allPerfInc).getPerfEvents
+  // Account for noEvent at index zero.
+  private val (increments, mixedHpm) =
+    BackendPerfMonitor(csrevents, allPerfInc, 1 + ctrlBlock.commitEventOffset, ctrlBlock.fastCommitEvents).unzip
+  val perfEvents = increments.zipWithIndex.map { case (value, i) => (s"selected_$i", value) }
+  // Selector writes are serialized. Register the decode off the dispatch path.
+  ctrlBlock.io.fromCSR.mixedHpm := RegNext(VecInit(mixedHpm), VecInit(Seq.fill(numCSRPCntCtrl)(false.B)))
   csrio.perf.perfEventsBackend := VecInit(perfEvents.map(_._2.asTypeOf(new PerfEvent)))
 
   val ctrlBlockError = ctrlBlock.getCriticalErrors

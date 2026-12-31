@@ -39,7 +39,9 @@ object CSROoORead {
     CSRs.instret,
     CSRs.mcycle,
     CSRs.cycle,
+    CSRs.scountovf,
   ) ++
+    (CSRs.mhpmevent3 to CSRs.mhpmevent31) ++
     (CSRs.mhpmcounter3 to CSRs.mhpmcounter31) ++
     (CSRs.hpmcounter3 to CSRs.hpmcounter31)
   val blockBackwardInOrderCsrReadList = List(
