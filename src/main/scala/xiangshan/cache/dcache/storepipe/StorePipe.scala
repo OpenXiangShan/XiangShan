@@ -190,6 +190,7 @@ class StorePipe(id: Int)(implicit p: Parameters) extends DCacheModule{
   io.miss_req.bits.cancel := io.lsu.s2_kill
   io.miss_req.bits.isSpecMiss := false.B
   io.miss_req.bits.pc := io.lsu.s2_pc
+  io.miss_req.bits.bop := 0.U.asTypeOf(io.miss_req.bits.bop)
 
   /**
     * update replacer, for now, disable this

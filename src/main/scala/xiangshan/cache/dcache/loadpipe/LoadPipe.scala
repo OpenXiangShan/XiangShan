@@ -26,6 +26,7 @@ import xiangshan.cache.wpu._
 import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch._
 import xiangshan.XSCoreParamsKey
+import xscache.coupledL2.BopOrigin
 
 class LoadPfDbBundle(implicit p: Parameters) extends DCacheBundle {
   val paddr = UInt(PAddrBits.W)
@@ -471,6 +472,12 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   io.miss_req.bits.isSpecMiss := s2_specmiss_confirm
   io.miss_req.bits.id := s2_spec_id
   io.miss_req.bits.pc := io.lsu.s2_pc
+  io.miss_req.bits.bop.pc := io.lsu.s2_bop_pc
+  io.miss_req.bits.bop.origin := Mux(io.lsu.s2_bop_pc.orR, BopOrigin.load, BopOrigin.unknown)
+  val specPc = RegEnable(io.spec_query.req.bits.pc, s1_fire)
+  when(io.miss_req.valid && s2_specmiss_confirm) {
+    assert(specPc === io.lsu.s2_bop_pc, "Speculative and confirmed BOP load PCs differ")
+  }
   io.miss_req.bits.lqIdx := s2_req.lqIdx
   io.miss_req.bits.isBtoT := s2_grow_perm_btot
   io.miss_req.bits.occupy_way := s2_tag_match_way

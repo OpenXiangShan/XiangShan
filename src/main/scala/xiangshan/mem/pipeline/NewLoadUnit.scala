@@ -554,6 +554,7 @@ class LoadUnitS1(param: ExeUnitParams)(
 
     // prefetch train hint
     val prefetchTrainHint = Output(Bool())
+    val bopPc = Output(UInt(VAddrBits.W))
 
     // Software instruction prefetch
     val swInstrPrefetch = ValidIO(new SoftIPrefetchBundle)
@@ -785,6 +786,7 @@ class LoadUnitS1(param: ExeUnitParams)(
   io.unalignTail.valid := unalignTailInjectValid
   io.unalignTail.bits := unalignTail
 
+  io.bopPc := bopTriggerPc(uop.pc, uop.isRVC, accessType.isScalar())
   io.prefetchTrainHint := pipeIn.valid && !kill && in.isFirstIssue() && !isSwInstrPrefetch
 
   io.swInstrPrefetch.valid := pipeIn.valid && isSwInstrPrefetch
@@ -1242,6 +1244,7 @@ class LoadUnitS2(param: ExeUnitParams)(
     in.isFirstIssue() && !isVector
   io.prefetchTrain.bits.robIdx := uop.robIdx
   io.prefetchTrain.bits.pc := uop.pc
+  io.prefetchTrain.bits.bopPc := bopTriggerPc(uop.pc, uop.isRVC, accessType.isScalar())
   io.prefetchTrain.bits.vaddr := in.vaddr
   io.prefetchTrain.bits.paddr := paddr
   io.prefetchTrain.bits.miss := io.dcacheResp.bits.miss
@@ -2287,7 +2290,8 @@ class NewLoadUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
     s2.io.debugInfo.isTlbNotMiss // missDbUpdated is always DontCare
 
   io.dcache.s0_pc := s0.io.debugInfo.pc
-  io.dcache.s1_pc := s1.io.debugInfo.pc
+  io.dcache.s1_pc := s1.io.bopPc
+  io.dcache.s2_bop_pc := s2.io.prefetchTrain.bits.bopPc
   io.dcache.s2_pc := s2.io.debugInfo.pc
 
   val perfEvents = stages.collect { case stage if stage.isInstanceOf[HasPerfEvents] =>

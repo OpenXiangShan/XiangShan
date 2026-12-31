@@ -318,7 +318,8 @@ case class L2CacheConfig
   nl: Boolean = false,
   cdp: Boolean = true,
   enablePC: Boolean = false, // Enable PC field for L1Param
-  enableFlush: Boolean = false
+  enableFlush: Boolean = false,
+  enableBopPcFilter: Boolean = false
 ) extends Config((site, here, up) => {
   case XSTileKey =>
     require(inclusive, "L2 must be inclusive")
@@ -328,6 +329,7 @@ case class L2CacheConfig
     }
     val upParams = up(XSTileKey)
     val l2sets = nKB * 1024 / banks / ways / 64
+    val bopPcFilter = enableBopPcFilter && !site(DebugOptionsKey).FPGAPlatform
     upParams.map(p => p.copy(
       L2CacheParamsOpt = Some(L2Param(
         name = "L2",
@@ -339,7 +341,7 @@ case class L2CacheConfig
           ways = p.dcacheParametersOpt.get.nWays + 2,
           aliasBitsOpt = p.dcacheParametersOpt.get.aliasBitsOpt,
           vaddrBitsOpt = Some(p.GPAddrBitsSv48x4 - log2Up(p.dcacheParametersOpt.get.blockBytes)),
-          pcBitOpt = if (enablePC) Some(p.GPAddrBitsSv48x4) else None, // Enable PC field if needed
+          pcBitOpt = Option.when(enablePC || bopPcFilter)(p.GPAddrBitsSv48x4),
           isKeywordBitsOpt = p.dcacheParametersOpt.get.isKeywordBitsOpt
         )),
         reqField = Seq(utility.ReqSourceField()),
@@ -350,7 +352,7 @@ case class L2CacheConfig
         enableDataECC = true,
         dataCheck = Some("oddparity"),
         enablePoison = true,
-        prefetch = Seq(BOPParameters()) ++
+        prefetch = Seq(BOPParameters(pcFilter = bopPcFilter)) ++
           (if (tp) Seq(TPParameters()) else Nil) ++
           (if (nl) Seq(NLParameters()) else Nil) ++
           (if (cdp) Seq(CDPParameters()) else Nil) ++
@@ -574,7 +576,7 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 class DefaultConfig(n: Int = 1) extends Config(
   OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
-    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
+    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false, enableBopPcFilter = true)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)
 )

@@ -704,6 +704,7 @@ class StoreUnitS2(param: ExeUnitParams)(
   io.prefetchTrain.valid := prefetchTrainValid
   io.prefetchTrain.bits.robIdx := uop.robIdx
   io.prefetchTrain.bits.pc := uop.pc
+  io.prefetchTrain.bits.bopPc := 0.U
   io.prefetchTrain.bits.vaddr := in.vaddr
   io.prefetchTrain.bits.paddr := in.paddr.get
   io.prefetchTrain.bits.miss := cacheMiss

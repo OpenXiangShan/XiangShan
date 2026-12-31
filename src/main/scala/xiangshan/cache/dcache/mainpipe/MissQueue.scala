@@ -27,14 +27,14 @@ import chisel3._
 import chisel3.experimental.BundleLiterals._
 import chisel3.experimental.dataview._
 import chisel3.util._
-import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
+import xscache.coupledL2.{BopOriginKey, IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
 import difftest._
 import freechips.rocketchip.tilelink._
 import xscache.common.{AliasKey, DirtyKey, PrefetchKey}
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan._
-import xiangshan.mem.LqPtr
+import xiangshan.mem.{BopTrigger, LqPtr}
 import xiangshan.mem.prefetch._
 import xiangshan.mem.trace._
 import xiangshan.mem.Bundles.SbufferForwardReq
@@ -52,6 +52,7 @@ class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
   val vaddrAlias = UInt(math.max(1, blockOffBits + idxBits - pgIdxBits).W)
   val vaddrSet = UInt((DCacheAboveIndexOffset - DCacheSetOffset).W)
   val pc = UInt(VAddrBits.W)
+  val bop = new BopTrigger
 
   val lqIdx = new LqPtr
   // store
@@ -229,7 +230,8 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
     // pass vaddr to l2
     acquire.user.lift(VaddrKey).foreach(_ := req.vaddr(VAddrBits - 1, blockOffBits))
     // pass pc to l2
-    acquire.user.lift(PCKey).foreach(_ := req.pc) 
+    acquire.user.lift(PCKey).foreach(_ := req.bop.pc)
+    acquire.user.lift(BopOriginKey).foreach(_ := req.bop.origin)
 
     // miss req pipe reg pass keyword to L2, is priority
     // acquire.echo.lift(IsKeywordKey).foreach(_ := isKeyword())
@@ -818,7 +820,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   // pass vaddr to l2
   io.mem_acquire.bits.user.lift(VaddrKey).foreach( _ := req.vaddr(VAddrBits-1, blockOffBits))
   // pass pc to l2
-  io.mem_acquire.bits.user.lift(PCKey).foreach(_ := req.pc)
+  io.mem_acquire.bits.user.lift(PCKey).foreach(_ := req.bop.pc)
+  io.mem_acquire.bits.user.lift(BopOriginKey).foreach(_ := req.bop.origin)
   // pass keyword to L2
   // io.mem_acquire.bits.echo.lift(IsKeywordKey).foreach(_ := isKeyword)
   io.mem_acquire.bits.echo.lift(IsKeywordKey).foreach(_ := false.B)
@@ -875,6 +878,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.main_pipe_req.bits.amo_cmp  := req.amo_cmp
   io.main_pipe_req.bits.id := req.id
   io.main_pipe_req.bits.pf_source := req.pf_source
+  io.main_pipe_req.bits.bop := req.bop
   io.main_pipe_req.bits.access := access
   io.main_pipe_req.bits.isNtl := isNtl
   io.main_pipe_req.bits.occupy_way := req.occupy_way
@@ -913,6 +917,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
 
   io.refill_train.valid := req_valid && w_grantlast
   io.refill_train.bits.pc := req.pc
+  io.refill_train.bits.bopPc := req.bop.pc
   io.refill_train.bits.paddr := req.addr
   io.refill_train.bits.vaddr := req.vaddr
   io.refill_train.bits.miss := true.B

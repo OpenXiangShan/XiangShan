@@ -208,7 +208,7 @@ class StreamBitVectorArray(implicit p: Parameters) extends XSModule
   // s0: generate region tag, parallel match
   val s0_can_accept = Wire(Bool())
   val s0_fire = io.train_req.fire
-  val s0_pc    = io.train_req.bits.pc
+  val s0_pc    = io.train_req.bits.bopPc
   val s0_vaddr = io.train_req.bits.vaddr
   val s0_miss  = io.train_req.bits.miss
   val s0_pfHit = isFromStream(io.train_req.bits.metaSource)

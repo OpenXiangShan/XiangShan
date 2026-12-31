@@ -15,7 +15,7 @@ import freechips.rocketchip.util.BundleField
 import org.chipsalliance.cde.config.Parameters
 import utility.{MemReqSource, ReqSourceKey, XSPerfAccumulate}
 import xscache.common.{AliasKey, PrefetchKey}
-import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
+import xscache.coupledL2.{BopOrigin, BopOriginKey, IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
 import xiangshan.cache.SpecMissFabricIO
 
 /**
@@ -167,6 +167,7 @@ class CustomL1L2Fabric(
         specA.user.lift(AliasKey).foreach(_ := request.alias)
         specA.user.lift(VaddrKey).foreach(_ := request.vaddr >> log2Ceil(specBlockBytes))
         specA.user.lift(PCKey).foreach(_ := request.pc)
+        specA.user.lift(BopOriginKey).foreach(_ := Mux(request.pc.orR, BopOrigin.load, BopOrigin.unknown))
         specA.user.lift(PrefetchKey).foreach(_ := request.prefetch)
         specA.user.lift(ReqSourceKey).foreach(_ := MemReqSource.CPULoadData.id.U)
         specA.user.lift(MemBackTypeMM).foreach(_ := true.B)

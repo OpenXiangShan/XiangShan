@@ -80,6 +80,7 @@ class TrainReqBundle()(implicit p: Parameters) extends DCacheBundle {
   val vaddr = UInt(VAddrBits.W)
   val paddr = UInt(PAddrBits.W)
   val pc = UInt(VAddrBits.W)
+  val bopPc = UInt(VAddrBits.W)
   val miss = Bool()
   val metaSource = UInt(L1PfSourceBits.W)
   val isFirstIssue = Bool()

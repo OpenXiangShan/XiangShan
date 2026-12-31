@@ -988,6 +988,7 @@ extends DCacheModule {
   io.l1_req.bits.confidence := 1.U
   io.l1_req.bits.is_store := false.B
   io.l1_req.bits.pf_source.value := L1_HW_PREFETCH_BERTI
+  io.l1_req.bits.bop := 0.U.asTypeOf(io.l1_req.bits.bop)
   when(l1PfIdxArb.io.out.fire) {
     valids(l1PfIdxGlobal) := false.B
   }

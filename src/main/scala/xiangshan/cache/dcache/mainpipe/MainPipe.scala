@@ -28,7 +28,7 @@ import xiangshan.mem.HasL1PrefetchSourceParameter
 import xiangshan.mem.prefetch._
 import xiangshan.XSCoreParamsKey
 import device.reri.{ErrorSource, RERIErrorInfo, SeverityLevel}
-import xiangshan.mem.{L1PrefetchReq, skidBuffer}
+import xiangshan.mem.{BopTrigger, L1PrefetchReq, skidBuffer}
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val miss = Bool() // only amo miss will refill in main pipe
@@ -76,6 +76,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
 
   // prefetch
   val pf_source = UInt(L1PfSourceBits.W)
+  val bop = new BopTrigger
   val access = Bool()
   val isNtl = Bool()
 
@@ -132,6 +133,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.error := false.B
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
+    req.bop := prefetch.bop
     req.access := false.B
     req.isNtl := false.B
     req.id := 0.U
@@ -1035,6 +1037,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   miss_req := DontCare
   miss_req.source := s2_req.source
   miss_req.pf_source := s2_req.pf_source
+  miss_req.bop := Mux(s2_req.isPrefetch, s2_req.bop, 0.U.asTypeOf(new BopTrigger))
   miss_req.isNtl := s2_req.isStore && s2_req.isNtl
   miss_req.cmd := s2_req.cmd
   miss_req.addr := s2_req.addr
