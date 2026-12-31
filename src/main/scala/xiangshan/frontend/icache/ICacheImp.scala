@@ -106,6 +106,13 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   private val wayLookup  = Module(new ICacheWayLookup)
 
   private val eccEnable = if (EnableCtrlUnit) outer.ctrlUnitOpt.get.module.io.eccEnable else true.B
+  private val injecting = if (EnableCtrlUnit) outer.ctrlUnitOpt.get.module.io.injecting else false.B
+
+  // A clean refill blocked by ECC injection is not present in the SRAM arrays.
+  // Keep the response to mainPipe so a waiting fetch can still complete.
+  private val cacheMissResp = Wire(Valid(new MissRespBundle))
+  cacheMissResp       := missUnit.io.resp
+  cacheMissResp.valid := missUnit.io.resp.valid && !injecting
 
   // dataArray io
   if (EnableCtrlUnit) {
@@ -148,7 +155,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   prefetcher.io.flush        := io.fromFtq.redirectFlush
   prefetcher.io.csrPfEnable  := io.csrPfEnable
   prefetcher.io.eccEnable    := eccEnable
-  prefetcher.io.missResp     := missUnit.io.resp
+  prefetcher.io.missResp     := cacheMissResp
   prefetcher.io.flushFromBpu := io.fromFtq.flushFromBpu
   prefetcher.io.fromFtq <> io.fromFtq.toPrefetch
 
@@ -179,7 +186,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   wayLookup.io.flushFromBpu := io.fromFtq.flushFromBpu
   wayLookup.io.fromMainPipe := mainPipe.io.toWayLookup
   wayLookup.io.write <> prefetcher.io.wayLookupWrite
-  wayLookup.io.update := missUnit.io.resp
+  wayLookup.io.update := cacheMissResp
 
   replacer.io.touch <> mainPipe.io.replacerTouch
   replacer.io.victim <> missUnit.io.victim

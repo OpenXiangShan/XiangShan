@@ -371,7 +371,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     val difftest = DifftestModule(new DiffRefillEvent, dontCare = true)
     difftest.coreid := io.hartId
     difftest.index  := 0.U
-    difftest.valid  := writeSramValid
+    difftest.valid  := io.metaWrite.req.fire && io.dataWrite.req.fire
     difftest.addr   := Cat(mshrInfo.blkPAddr, 0.U(blockOffBits.W))
     difftest.data   := respDataReg.asTypeOf(difftest.data)
     difftest.mask   := VecInit.fill(difftest.mask.getWidth)(true.B).asUInt
