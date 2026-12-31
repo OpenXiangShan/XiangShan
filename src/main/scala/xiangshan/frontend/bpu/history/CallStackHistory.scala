@@ -83,8 +83,8 @@ class CallStackHistory(implicit p: Parameters) extends BpuModule with Helpers {
     next.top := Mux(u.push, before.top + 1.U, parent)
   }
   when(u.valid)(state := next)
-  io.s0History  := Mux(u.valid, next.active, state.active)
-  io.s3Snapshot := saved
+  io.s0History        := Mux(u.valid, next.active, state.active)
+  io.s3Snapshot       := saved
 
   XSPerfAccumulate("csh_call", u.valid && u.push && !u.pop)
   XSPerfAccumulate("csh_return", u.valid && u.pop && !u.push)
