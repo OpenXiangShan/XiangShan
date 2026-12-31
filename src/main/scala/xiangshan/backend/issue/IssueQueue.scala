@@ -49,6 +49,8 @@ class IssueQueueIO()(implicit p: Parameters, params: IssueBlockParams) extends X
   val replaceRCIdx = Option.when(params.needWriteRegCache)(Vec(params.numDeq, Input(UInt(RegCacheIdxWidth.W))))
   // memAddrIQ
   val memIO = Option.when(params.isMemAddrIQ)(new IssueQueueMemBundle)
+  val lrqPermit = Option.when(params.isLdAddrIQ)(Input(Bool()))
+  val robHeadPtr = Option.when(params.isLdAddrIQ)(Input(new RobPtr))
 
   // Outputs
   val wakeupToIQ: MixedVec[ValidIO[IssueQueueIQWakeUpBundle]] = params.genIQWakeUpSourceValidBundle
@@ -428,6 +430,17 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     }
   }
 
+  // When LRQ credits are exhausted for this load lane, only allow the ROB head
+  // to issue so younger OG1-rejected loads cannot starve it.
+  val lrqAllowMask = Option.when(params.isLdAddrIQ)(
+    RegNext(
+      VecInit(validVec.zip(entries.io.robIdx.get).map { case (v, robIdx) =>
+        io.lrqPermit.get || (v && robIdx.isSameSlot(io.robHeadPtr.get))
+      }),
+      VecInit(Seq.fill(params.numEntries)(true.B))
+    ).asUInt
+  )
+
   canIssueMergeAllBusy.zipWithIndex.foreach { case (merge, i) =>
     val mergeFuBusy = {
       if (fuBusyTableWrite(i).nonEmpty) canIssueVec.asUInt & (~fuBusyTableMask(i)).asUInt
@@ -453,7 +466,11 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
       if (vlWbBusyTableRead(i).nonEmpty) mergeV0WbBusy & (~vlWbBusyTableMask(i)).asUInt
       else  mergeV0WbBusy
     }
-    merge := mergeVlWbBusy
+    val mergeLrqAllow = {
+      if (params.isLdAddrIQ) mergeVlWbBusy & lrqAllowMask.get
+      else mergeVlWbBusy
+    }
+    merge := mergeLrqAllow
   }
 
   deqCanIssue.zipWithIndex.foreach { case (req, i) =>

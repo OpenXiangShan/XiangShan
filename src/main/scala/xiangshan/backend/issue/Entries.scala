@@ -390,6 +390,7 @@ class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule
   io.othersEntryEnqSelVec.foreach(_ := finalOthersTransSelVec.get.zip(enqEntryTransVec).map(x => x._1 & Fill(OthersEntryNum, x._2.valid)))
   io.validRegNext                   := validVecRegNext.asUInt
   io.issuedRegNext                  := issuedVecRegNext.asUInt
+  io.robIdx.foreach(_               := robIdxVec)
   io.debugRobIdxVec.foreach(_       := robIdxVec)
   io.debugCancelSourceVec.foreach(_ := debugCancelSourceVec.get)
   io.debugSrcReadyVec.foreach(_     := debugSrcReadyVec.get)
@@ -551,6 +552,7 @@ class EntriesIO(implicit p: Parameters, params: IssueBlockParams) extends XSBund
   val fuType              = Vec(params.numEntries, Output(FuType()))
   val loadDependency      = Vec(params.numEntries, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
   val exuSources          = OptionWrapper(params.hasIQWakeUp, Vec(params.numEntries, Vec(params.numRegSrc, Output(ExuSource()))))
+  val robIdx              = Option.when(params.isLdAddrIQ)(Output(Vec(params.numEntries, new RobPtr)))
   // for enq.ready timing
   val validRegNext        = Output(UInt(params.numEntries.W))
   val issuedRegNext       = Output(UInt(params.numEntries.W))
