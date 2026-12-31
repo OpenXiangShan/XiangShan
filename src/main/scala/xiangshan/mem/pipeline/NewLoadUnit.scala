@@ -1132,7 +1132,7 @@ class LoadUnitS2(param: ExeUnitParams)(
     isUncache
   )
   cause(C_MA) := troubleMaker && uop.storeSetHit && sqAddrInvalid
-  cause(C_TM) := (troubleMaker && tlbMiss || specialModeReplay)
+  cause(C_TM) := troubleMaker && (tlbMiss || specialModeReplay)
   cause(C_FF) := troubleMaker && sqDataInvalid
   cause(C_DR) := troubleMaker && needDCacheAccess && mshrNack
   cause(C_DM) := troubleMaker && needDCacheAccess && dcacheMiss
@@ -1602,8 +1602,10 @@ class LoadUnitS3(param: ExeUnitParams)(
   val lqWriteTlbId = Mux(useS4HeadReplay, s4Head.tlbId.get, in.tlbId.get)
   val lqWriteTlbFull = Mux(useS4HeadReplay, s4Head.tlbFull.get, in.tlbFull.get)
 
-  val lqWriteNeedReplay = useS4HeadReplay || causeOrR
-  val lqWriteCauseOH = PriorityEncoderOH(lqWriteCause)
+  // A fault or forced head writeback takes priority over replay for the whole load.
+  val allowLqReplay = !exception && !(s4HeadValid && s4HeadAlwaysWriteback)
+  val lqWriteNeedReplay = allowLqReplay && (useS4HeadReplay || causeOrR)
+  val lqWriteCauseOH = PriorityEncoderOH(lqWriteCause).map(_ && allowLqReplay)
   val lqWrite = Wire(new LqWriteBundle)
   val lqWriteMshrId = Mux(s4HeadCacheMiss && s4HeadValid, s4HeadMshrId, in.mshrId.get)
   val lqWriteHandledByMSHR = Mux(s4HeadCacheMiss && s4HeadValid, s4HeadHandledByMSHR, in.handledByMSHR.get)
@@ -1652,6 +1654,12 @@ class LoadUnitS3(param: ExeUnitParams)(
   lqWrite.rep_info.tlb_id := lqWriteTlbId
   lqWrite.rep_info.tlb_full := lqWriteTlbFull
   lqWrite.rep_info.rep_from_unalign_head := useS4HeadReplay
+
+  XSError(
+    lqWriteValid && lqWrite.rep_info.need_rep &&
+      (lqWrite.uop.exceptionVec.orR || (s4HeadValid && s4HeadAlwaysWriteback)),
+    "A faulting load or forced unaligned head writeback must not enqueue replay"
+  )
 
   val perfIsReplayExec = LoadEntrance.isReplay(entrance) || s4HeadIsReplay && s4HeadValid
   val perfMdpAddrValid = Mux(s4HeadValid, s4Head.perfMdpAddrValid.get, in.perfMdpAddrValid.get)
