@@ -27,7 +27,7 @@ import freechips.rocketchip.amba.axi4.{
 }
 import freechips.rocketchip.diplomacy.{AddressSet, LazyModule, LazyModuleImp, RegionType, TransferSizes}
 import org.chipsalliance.cde.config.Parameters
-import utility.ClockGate
+import utility.{ClockGate, XSPerfAccumulate}
 
 class YuQuanPreloadDoneHelper extends ExtModule {
   val clock = IO(Input(Clock()))
@@ -368,6 +368,30 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
     else Cat(0.U((width - x.getWidth).W), x)
 
   val mc      = Module(new OpenMc.sim.YuQuanDualChannel)
+  // The MC clock is gated. Sample the two channels only on active MC edges.
+  private val perfChannels = mc.io.channelPerf.toSeq
+  private val perfEdge = mc.io.mcClkEn && mc.io.trainingOver
+  private def memoryPerf(name: String, value: UInt): Unit =
+    XSPerfAccumulate(s"yuquan_mc_$name", Mux(perfEdge, value, 0.U))
+  private def sumPerf(samples: Seq[Bundle]): Unit = {
+    samples.head.elements.keys.foreach { name =>
+      val values = samples.map(_.elements(name).asUInt)
+      val total = if (values.head.getWidth == 1) PopCount(values.map(_.asBool))
+                  else VecInit(values).reduceTree(_ +& _)
+      memoryPerf(name, total)
+    }
+  }
+  sumPerf(perfChannels.flatMap(_.banks.toSeq))
+  sumPerf(perfChannels.map(_.scheduler))
+  memoryPerf("cycles", 1.U)
+  memoryPerf("idleChannelCycles", PopCount(perfChannels.map(_.idle)))
+  memoryPerf("busyChannelCycles", PopCount(perfChannels.map(c => !c.idle && !c.unsafe)))
+  memoryPerf("unsafeChannelCycles", PopCount(perfChannels.map(_.unsafe)))
+  memoryPerf("bothIdleCycles", perfChannels.map(_.idle).reduce(_ && _))
+  // Keep the existing Feature log keys for DFI counts (all physical traffic).
+  mc.io.physical.elements.foreach { case (name, value) =>
+    XSPerfAccumulate(s"yuquan_prefetch_physical${name.capitalize}", value.asUInt)
+  }
   val preload = Module(new YuQuanPreloadDoneHelper)
   preload.clock := clock
   preload.reset := reset.asBool
