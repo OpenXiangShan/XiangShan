@@ -25,7 +25,7 @@ on:
         description: Branch or commit to run performance test on
         required: false
         type: string
-        default: grhSim/perf/l2-filter-only-20261208
+        default: grhSim/perf/fpop-level-off-20270101
       emulator:
         description: emulator to use
         required: false
