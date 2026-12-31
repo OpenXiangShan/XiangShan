@@ -176,7 +176,13 @@ trait SupervisorLevel { self: NewCSR with MachineLevel =>
     // appears as read-only zero in the matching hstateen and sstateen CSRs. For every bit in an hstateen
     // CSR that is zero (whether read-only zero or set to zero), the same bit appears as read-only zero in
     // sstateen when accessed in VS-mode.
-    regOut := Mux(privState.isVirtual, fromHstateen0.asUInt, fromMstateen0.asUInt) & reg.asUInt
+    private val stateenMask = Mux(privState.isVirtual, fromHstateen0.asUInt, fromMstateen0.asUInt)
+    regOut := stateenMask & reg.asUInt
+    // Bits masked to read-only zero by mstateen0/hstateen0 must also ignore writes,
+    // otherwise a VS-mode write would modify the backing register visible in HS-mode.
+    when (wen && !stateenMask(0).asBool) {
+      reg.C := reg.C
+    }
   }).setAddr(CSRs.sstateen0)
 
   // sstateen[1|2|3] read-only zero
