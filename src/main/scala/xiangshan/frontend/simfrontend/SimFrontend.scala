@@ -253,15 +253,17 @@ class SimFrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBa
     cfVec.bits.isLastInFtqEntry := fetchOut.preDecode(14)
     cfVec.bits.ftqOffset        := fetchOut.preDecode(18, 15)
 
-    cfVec.bits.debug_seqNum := 0.U.asTypeOf(new InstSeqNum)
-    cfVec.bits.debug_seqNum.seqNum := PerfCCT.createInstMetaAtFetch(
-      (idx + 1).U,
-      fetchOut.pc,
-      fetchOut.instr,
-      io.backend.toIBuf.decodeCanAccept && cfVec.fire,
-      clock,
-      reset
-    )
+    cfVec.bits.debug_seqNum.foreach { seqNum =>
+      seqNum := 0.U.asTypeOf(new InstSeqNum)
+      seqNum.seqNum := PerfCCT.createInstMetaAtFetch(
+        (idx + 1).U,
+        fetchOut.pc,
+        fetchOut.instr,
+        io.backend.toIBuf.decodeCanAccept && cfVec.fire,
+        clock,
+        reset
+      )
+    }
   }
 
   // the fetch helper writes at most one pc mem entry per cycle, so only the first write port is used

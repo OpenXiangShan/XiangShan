@@ -53,9 +53,10 @@ class IssuePipe(
   val is0Resp = out.is0Resp
   val is1Resp = out.is1Resp
 
-  is0.bits.debug.foreach(x => PerfCCT.updateInstPos(x.seqNum, PerfCCT.InstPos.AtIssueArb.id.U, is0.valid, clock, reset))
-  is1.bits.debug.foreach(x => PerfCCT.updateInstPos(x.seqNum, PerfCCT.InstPos.AtIssueReadReg.id.U, is1.valid, clock, reset))
-  is2.bits.debug.foreach(x => PerfCCT.updateInstPos(x.seqNum, PerfCCT.InstPos.AtIssueReadReg.id.U, is2.valid, clock, reset))
+  // seqNum is gated by EnablePerfCCT
+  is0.bits.debug.flatMap(_.seqNum).foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueArb.id.U, is0.valid, clock, reset))
+  is1.bits.debug.flatMap(_.seqNum).foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueReadReg.id.U, is1.valid, clock, reset))
+  is2.bits.debug.flatMap(_.seqNum).foreach(x => PerfCCT.updateInstPos(x, PerfCCT.InstPos.AtIssueReadReg.id.U, is2.valid, clock, reset))
 
   /**
    * is0 stage

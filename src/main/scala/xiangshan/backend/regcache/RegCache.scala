@@ -118,14 +118,13 @@ class RegCache()(implicit p: Parameters, params: BackendParams) extends XSModule
   writePorts.zip(delayToWakeupQueueRCIdx).foreach{ case (w, rcIdx) => 
     w.addr := rcIdx
   }
-
   if (params.basicDebugEn) {
-    io.diffRcIdx.get.zipWithIndex.foreach { case (x, i) =>
-      when(x.wen) {
-        assert(x.rcIdx === delayToWakeupQueueRCIdx(i), "When rfWen is raised, the RcIdx to the wakeupQueue three clock cycles ago must match the RcIdx written back to the RegCache in the current clock cycle.")
-      }
-    }
+    VerificationLayers.expose(RegCache.DelayRCIdxKey, delayToWakeupQueueRCIdx)
   }
+}
+
+object RegCache {
+  object DelayRCIdxKey extends VerificationLayers.ProbeKey[Vec[UInt]]
 }
 
 class RegCacheIO()(implicit p: Parameters, params: BackendParams) extends XSBundle {
@@ -137,6 +136,4 @@ class RegCacheIO()(implicit p: Parameters, params: BackendParams) extends XSBund
     new RCWritePort(params.intSchdParams.get.rfDataWidth, RegCacheIdxWidth, params.intSchdParams.get.pregIdxWidth, params.debugEn))
 
   val toWakeupQueueRCIdx = Vec(params.getExuRCWriteSize, Output(UInt(RegCacheIdxWidth.W)))
-
-  val diffRcIdx = Option.when(params.basicDebugEn && params.intSchdParams.get.needWriteRegCache)(Input(Vec(params.getExuRCWriteSize, new DiffRCIdx)))
 }

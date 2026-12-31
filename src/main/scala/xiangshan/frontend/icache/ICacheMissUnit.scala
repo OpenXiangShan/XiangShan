@@ -311,63 +311,65 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     val canceled: Bool = Bool()
   }
 
-  private val fetchTable    = ChiselDB.createTable("ICacheFetchMissTrace", new FetchTrace, EnableTrace)
-  private val prefetchTable = ChiselDB.createTable("ICachePrefetchMissTrace", new PrefetchTrace, EnableTrace)
-  private val respTable     = ChiselDB.createTable("ICacheMissRespTrace", new RespTrace, EnableTrace)
+  utility.VerificationLayers.db {
+    val fetchTable    = ChiselDB.createTable("ICacheFetchMissTrace", new FetchTrace, EnableTrace)
+    val prefetchTable = ChiselDB.createTable("ICachePrefetchMissTrace", new PrefetchTrace, EnableTrace)
+    val respTable     = ChiselDB.createTable("ICacheMissRespTrace", new RespTrace, EnableTrace)
 
-  private val fetchTrace = Wire(new FetchTrace)
-  fetchTrace.blkPAddr := io.fetchReq.bits.blkPAddr
-  fetchTrace.vSetIdx  := io.fetchReq.bits.vSetIdx
-  fetchTrace.mshr := Mux(
-    fetchHit,
-    PriorityEncoder(allMshr.map(_.io.lookUps(0).resp.hit)),
-    fetchDemux.io.chosen
-  )
-  fetchTrace.hitMshr := fetchHit
-  fetchTable.log(
-    data = fetchTrace,
-    en = io.fetchReq.fire,
-    clock = clock,
-    reset = reset
-  )
+    val fetchTrace = Wire(new FetchTrace)
+    fetchTrace.blkPAddr := io.fetchReq.bits.blkPAddr
+    fetchTrace.vSetIdx  := io.fetchReq.bits.vSetIdx
+    fetchTrace.mshr := Mux(
+      fetchHit,
+      PriorityEncoder(allMshr.map(_.io.lookUps(0).resp.hit)),
+      fetchDemux.io.chosen
+    )
+    fetchTrace.hitMshr := fetchHit
+    fetchTable.log(
+      data = fetchTrace,
+      en = io.fetchReq.fire,
+      clock = clock,
+      reset = reset
+    )
 
-  private val prefetchTrace = Wire(new PrefetchTrace)
-  prefetchTrace.blkPAddr := io.prefetchReq.bits.blkPAddr
-  prefetchTrace.vSetIdx  := io.prefetchReq.bits.vSetIdx
-  prefetchTrace.mshr := Mux(
-    prefetchHit,
-    PriorityEncoder(allMshr.map(_.io.lookUps(1).resp.hit)),
-    prefetchDemux.io.chosen
-  )
-  prefetchTrace.hitMshr  := prefetchHit && !prefetchHitFetchReq
-  prefetchTrace.hitFetch := prefetchHitFetchReq
-  prefetchTable.log(
-    data = prefetchTrace,
-    en = io.prefetchReq.fire,
-    clock = clock,
-    reset = reset
-  )
+    val prefetchTrace = Wire(new PrefetchTrace)
+    prefetchTrace.blkPAddr := io.prefetchReq.bits.blkPAddr
+    prefetchTrace.vSetIdx  := io.prefetchReq.bits.vSetIdx
+    prefetchTrace.mshr := Mux(
+      prefetchHit,
+      PriorityEncoder(allMshr.map(_.io.lookUps(1).resp.hit)),
+      prefetchDemux.io.chosen
+    )
+    prefetchTrace.hitMshr  := prefetchHit && !prefetchHitFetchReq
+    prefetchTrace.hitFetch := prefetchHitFetchReq
+    prefetchTable.log(
+      data = prefetchTrace,
+      en = io.prefetchReq.fire,
+      clock = clock,
+      reset = reset
+    )
 
-  private val respTrace = Wire(new RespTrace)
-  respTrace.mshr     := idNext
-  respTrace.victim   := mshrInfo.way
-  respTrace.latency  := VecInit(allMshr.map(_.io.perf_latency))(idNext)
-  respTrace.corrupt  := corruptReg
-  respTrace.denied   := deniedReg
-  respTrace.canceled := !mshrValid // fence.i or flushed
-  respTable.log(
-    data = respTrace,
-    en = lastFireNext,
-    clock = clock,
-    reset = reset
-  )
+    val respTrace = Wire(new RespTrace)
+    respTrace.mshr     := idNext
+    respTrace.victim   := mshrInfo.way
+    respTrace.latency  := VecInit(allMshr.map(_.io.perf_latency))(idNext)
+    respTrace.corrupt  := corruptReg
+    respTrace.denied   := deniedReg
+    respTrace.canceled := !mshrValid // fence.i or flushed
+    respTable.log(
+      data = respTrace,
+      en = lastFireNext,
+      clock = clock,
+      reset = reset
+    )
+  }
 
   /**
     ******************************************************************************
     * Difftest
     ******************************************************************************
     */
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffRefillEvent, dontCare = true)
     difftest.coreid := io.hartId
     difftest.index  := 0.U

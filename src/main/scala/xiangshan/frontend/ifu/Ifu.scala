@@ -630,19 +630,21 @@ class Ifu(implicit p: Parameters) extends IfuModule
 
   io.toIBuffer.bits.triggered := s2_alignTriggered
 
-  val enqVec = io.toIBuffer.bits.enqEnable
-  val allocateSeqNum = VecInit((0 until IBufferEnqueueWidth).map { i =>
-    val idx  = PopCount(enqVec.take(i + 1))
-    val pc   = s2_alignedInstrPcVec(i).toUInt
-    val code = io.toIBuffer.bits.instrs(i)
-    val seq  = PerfCCT.createInstMetaAtFetch(idx, pc, code, s2_fire & enqVec(i), clock, reset)
-    val res  = WireDefault(0.U.asTypeOf(new InstSeqNum))
-    res.seqNum := seq
-    // leave uopIdx to 0.U
-    res
-  })
-  io.toIBuffer.bits.debug_seqNum.zipWithIndex.foreach { case (seqNum, i) =>
-    seqNum := Mux(s2_fire, allocateSeqNum(i), 0.U.asTypeOf(new InstSeqNum))
+  io.toIBuffer.bits.debug_seqNum.foreach { debugSeqVec =>
+    val enqVec = io.toIBuffer.bits.enqEnable
+    val allocateSeqNum = VecInit((0 until IBufferEnqueueWidth).map { i =>
+      val idx  = PopCount(enqVec.take(i + 1))
+      val pc   = s2_alignedInstrPcVec(i).toUInt
+      val code = io.toIBuffer.bits.instrs(i)
+      val seq  = PerfCCT.createInstMetaAtFetch(idx, pc, code, s2_fire & enqVec(i), clock, reset)
+      val res  = WireDefault(0.U.asTypeOf(new InstSeqNum))
+      res.seqNum := seq
+      // leave uopIdx to 0.U
+      res
+    })
+    debugSeqVec.zipWithIndex.foreach { case (seqNum, i) =>
+      seqNum := Mux(s2_fire, allocateSeqNum(i), 0.U.asTypeOf(new InstSeqNum))
+    }
   }
 
   /** to backend */

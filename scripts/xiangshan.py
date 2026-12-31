@@ -268,7 +268,7 @@ class XiangShan(object):
         elif self.args.emulator == "gsim":
             return_code = self.__exec_cmd(f'make -C $NOOP_HOME gsim GSIM=1 -j{threads} SIM_ARGS="{sim_args}" {make_args}')
         elif self.args.emulator == "grhsim":
-            return_code = self.__exec_cmd(f'make -C $NOOP_HOME emu GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert -j{threads} SIM_ARGS="{sim_args}" {make_args}')
+            return_code = self.__exec_cmd(f'make -C $NOOP_HOME emu GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS="Verification.Assert Verification.Debug.*" -j{threads} SIM_ARGS="{sim_args}" {make_args}')
         else:
             raise ValueError(f"Unsupported emulator: {self.args.emulator}")
         return return_code

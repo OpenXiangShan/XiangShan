@@ -1,3 +1,4 @@
+import os
 import sys
 
 def err(file, line, loc, msg):
@@ -10,13 +11,15 @@ if __name__ == "__main__":
     count_xstile = 0
     line_number = 1
     files = []
-    with open(f"{sys.argv[1]}/filelist.f", "r") as f:
+    rtl_dir = sys.argv[1]
+    filelist = "rtl.f" if os.path.isfile(f"{rtl_dir}/rtl.f") else "filelist.f"
+    with open(f"{rtl_dir}/{filelist}", "r") as f:
         for line in f:
             files.append(line.strip())
             if line.startswith("XSTile") and not line.startswith("XSTileWrap"):
                 count_xstile += 1
                 if count_xstile > 1:
-                    err("filelist.f", line, line_number,
+                    err(filelist, line, line_number,
                         "Found duplicated XSTile!\n" +
                         "Please convert Map, Set to Seq and sort it to generate RTL in Scala.\n" +
                         "And always use HartID from IO.\n")

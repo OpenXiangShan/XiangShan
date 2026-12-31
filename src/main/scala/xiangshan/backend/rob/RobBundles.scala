@@ -111,14 +111,6 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
   // trace
   val traceBlockInPipe = new TracePipe(IretireWidthEncoded)
   val formerTraceIretire = UInt(IretireWidthEncoded.W)
-  // debug_begin
-  val noCompressReason = OptionWrapper(backendParams.debugEn, UInt(2.W))
-  val rfWen = OptionWrapper(backendParams.debugEn, Bool())
-  val commitType = OptionWrapper(backendParams.debugEn, CommitType())
-  val debug_pc = OptionWrapper(backendParams.debugEn, UInt(VAddrBits.W))
-  val basicDebug = OptionWrapper(backendParams.basicDebugEn, new BasicDebugInfo)
-  val debug_fuType = OptionWrapper(backendParams.debugEn, FuType())
-  // debug_end
 
   def connectCommitEntry(
     robEntry: RobEntryBundle,
@@ -140,6 +132,16 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.traceBlockInPipe := robEntry.traceBlockInPipe
     this.formerTraceIretire := robEntry.formerTraceBlockInPipe.iretire
   }
+}
+
+// Commit view with simulation debug fields restored so the ChiselDB `Tip_*` schema stays unchanged.
+class TipCommitInfo(implicit p: Parameters) extends RobCommitEntryBundle {
+  val noCompressReason = OptionWrapper(backendParams.debugEn, UInt(2.W))
+  val rfWen = OptionWrapper(backendParams.debugEn, Bool())
+  val commitType = OptionWrapper(backendParams.debugEn, CommitType())
+  val debug_pc = OptionWrapper(backendParams.debugEn, UInt(VAddrBits.W))
+  val basicDebug = OptionWrapper(backendParams.basicDebugEn, new BasicDebugInfo)
+  val debug_fuType = OptionWrapper(backendParams.debugEn, FuType())
 
   def connectCommitDebug(debug: RobCommitDebugBundle): Unit = {
     this.noCompressReason.foreach(_ := debug.noCompressReason.get)
@@ -149,6 +151,15 @@ class RobCommitEntryBundle(implicit p: Parameters) extends XSBundle {
     this.basicDebug.foreach(_ := debug.basicDebug.get)
     this.debug_fuType.foreach(_ := debug.debug_fuType.get)
   }
+}
+
+class TipCommitIO(implicit p: Parameters) extends XSBundle {
+  val isCommit = Bool()
+  val commitValid = Vec(RobCommitWidth, Bool())
+  val isWalk = Bool()
+  val walkValid = Vec(RobCommitWidth, Bool())
+  val info = Vec(RobCommitWidth, new TipCommitInfo)
+  val robIdx = Vec(RobCommitWidth, new RobPtr)
 }
 
 class RobExceptionInfo(exceptList: Seq[Int]=ExceptionNO.all)(implicit p: Parameters) extends XSBundle {
@@ -232,17 +243,6 @@ class RobEntryDebugBundle(implicit p: Parameters) extends XSBundle {
   val commit = new RobCommitDebugBundle
   val debug_vecWen = OptionWrapper(backendParams.debugEn, Bool())
   val debug_v0Wen = OptionWrapper(backendParams.debugEn, Bool())
-  val topdownIssued = OptionWrapper(backendParams.debugEn, Bool())
-  val topdownCanceled = OptionWrapper(backendParams.debugEn, Bool())
-  val topdownRobHead = OptionWrapper(backendParams.debugEn, Bool())
-  val topdownIdealIssue = OptionWrapper(backendParams.debugEn, Bool())
-  val topdownIssueTime = OptionWrapper(backendParams.debugEn, UInt(XLEN.W))
-  val topdownLastIssueTime = OptionWrapper(backendParams.debugEn, UInt(XLEN.W))
-  val topdownRobHeadTime = OptionWrapper(backendParams.debugEn, UInt(XLEN.W))
-  val topdownIdealIssueTime = OptionWrapper(backendParams.debugEn, UInt(XLEN.W))
-  val topdownCancelSource = OptionWrapper(backendParams.debugEn, IQCancelSource())
-  val topdownCancelTimeVec = OptionWrapper(backendParams.debugEn, Vec(IQCancelSource.num, UInt(XLEN.W)))
-  val topdownCancelTimeFixVec = OptionWrapper(backendParams.debugEn, Vec(IQCancelSource.num, UInt(XLEN.W)))
 
   def connectEnq(robEnq: EnqRobUop): Unit = {
     this.commit.noCompressReason.foreach(_ := robEnq.noCompressReason)
@@ -255,16 +255,27 @@ class RobEntryDebugBundle(implicit p: Parameters) extends XSBundle {
     robEnq.debug.foreach { debug =>
       this.commit.debug_pc.foreach(_ := debug.pc)
     }
-    this.topdownIssued.foreach(_ := false.B)
-    this.topdownCanceled.foreach(_ := false.B)
-    this.topdownRobHead.foreach(_ := false.B)
-    this.topdownIdealIssue.foreach(_ := false.B)
-    this.topdownIssueTime.foreach(_ := 0.U)
-    this.topdownLastIssueTime.foreach(_ := 0.U)
-    this.topdownRobHeadTime.foreach(_ := 0.U)
-    this.topdownIdealIssueTime.foreach(_ := 0.U)
-    this.topdownCancelSource.foreach(_ := IQCancelSource.none)
-    this.topdownCancelTimeVec.foreach(_.foreach(_ := 0.U))
-    this.topdownCancelTimeFixVec.foreach(_.foreach(_ := 0.U))
+  }
+}
+
+// Temporary split of ROB TopDown state while RobEntryDebugBundle lives in Verification.Debug;
+// only instantiated under `backendParams.debugEn` (unused in `make verilog`) and removed in follow-up #7490.
+class RobTopdownDebugBundle(implicit p: Parameters) extends XSBundle {
+  val debug_fuType = FuType()
+  val topdownIssued = Bool()
+  val topdownCanceled = Bool()
+  val topdownRobHead = Bool()
+  val topdownIdealIssue = Bool()
+  val topdownIssueTime = UInt(XLEN.W)
+  val topdownLastIssueTime = UInt(XLEN.W)
+  val topdownRobHeadTime = UInt(XLEN.W)
+  val topdownIdealIssueTime = UInt(XLEN.W)
+  val topdownCancelSource = IQCancelSource()
+  val topdownCancelTimeVec = Vec(IQCancelSource.num, UInt(XLEN.W))
+  val topdownCancelTimeFixVec = Vec(IQCancelSource.num, UInt(XLEN.W))
+
+  def connectEnq(robEnq: EnqRobUop): Unit = {
+    this := 0.U.asTypeOf(this)
+    this.debug_fuType := robEnq.fuType
   }
 }

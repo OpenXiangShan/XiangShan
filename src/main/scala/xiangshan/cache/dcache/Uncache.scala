@@ -450,7 +450,7 @@ class UncacheImp(outer: Uncache)extends LazyModuleImp(outer)
   }
 
   // uncache store but memBackTypeMM should update the golden memory
-  if (env.EnableDifftest) {
+  if (env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffUncacheMMStoreEvent, delay = 1)
     difftest.coreid := io.hartId
     difftest.index  := 0.U

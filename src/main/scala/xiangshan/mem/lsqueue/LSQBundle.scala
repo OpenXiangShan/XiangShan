@@ -20,7 +20,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.{InstSeqNum, MultiFlagCircularQueuePtr}
 import utils.OptionWrapper
 import xiangshan._
-import xiangshan.backend.Bundles.{DynInst, ExuOutput, MemExuOutput, MemToRob, UopIdx}
+import xiangshan.backend.Bundles.{ExuOutput, MemExuOutput, MemToRob, UopIdx}
 import xiangshan.backend.exu.ExeUnitParams
 import xiangshan.backend.fu.FuType
 import xiangshan.backend.fu.vector.Bundles.NumLsElem
@@ -62,8 +62,6 @@ class StoreQueueEnqIO(implicit p: Parameters) extends MemBlockBundle {
   class FromDispatchReq(implicit p: Parameters) extends MemBlockBundle {
     val needAlloc       = Bool()
     val uop             = new ReqUopInfo
-    // debug signal
-    val debugUop        = Option.when(debugEn)(new DynInst()) // only for difftest
   }
 
   // to Dispatch
@@ -103,7 +101,7 @@ class StaUopInfo(implicit p: Parameters) extends MemBlockBundle {
   // debug info
   val pc              = Option.when(debugEn)(UInt(VAddrBits.W))
   val debugInfo       = Option.when(debugEn)(new PerfDebugInfo)
-  val debug_seqNum    = Option.when(debugEn)(InstSeqNum())
+  val debug_seqNum    = Option.when(perfCCTEn)(InstSeqNum())
 }
 // TODO: distinguish storeAddrIn and storeAddrInRe
 class StoreAddrIO(implicit p: Parameters) extends MemBlockBundle {
@@ -132,7 +130,6 @@ class StoreAddrIO(implicit p: Parameters) extends MemBlockBundle {
   // ctrl signal
   val isLastRequest      = Bool() /* It's last request to write to storeQueue. if is normal request, it will be true,
                                       if it was unalign splited, first request will be false, second will be true. */
-  val debugUop           = Option.when(debugEn)(new DynInst())
 }
 
 class StoreQueueDataWrite(implicit p: Parameters) extends MemBlockBundle {
@@ -210,7 +207,6 @@ class StoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) extends Me
   val exceptionInfo      = ValidIO(new MemExceptionInfo)// to exceptionInfoGen, only for mmio/cbo writeback exception gen
   val sqDeq              = ValidIO(UInt(log2Ceil(EnsbufferWidth + 1).W)) // to backend, dispatch
   val sqDeqPtr           = Output(new SqPtr) // to store unit
-  val diffStore          = Option.when(debugEn)(Flipped(new DiffStoreIO)) // for store difftest
   val physicalUpperSqIdx = Output(new SqPtr)
 }
 
@@ -239,8 +235,6 @@ class PhysicalStoreQueueIO(val param: ExeUnitParams) (implicit p: Parameters) ex
   // to store unit
   val sqDeqPtr           = Output(new SqPtr)
   val physicalUpperSqIdx = Output(new SqPtr)
-  // for store difftest
-  val diffStore          = Option.when(debugEn)(Flipped(new DiffStoreIO))
 }
 
 class VirtualStoreQueueEnqIO(PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]) (implicit p: Parameters) extends MemBlockBundle {
@@ -261,8 +255,6 @@ class VirtualStoreQueueEnqIO(PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]) (im
     val uop             = new ReqUopInfo
     val reqEndPtr       = new LSIdx // uop end lqIdx/sqIdx
     val reqStartPtr     = new LSIdx // uop start lqIdx/sqIdx
-    // debug signal
-    val debugUop        = Option.when(debugEn)(new DynInst()) // only for difftest
   }
   class ToDispatchResp(PhysicalQueuePtr: MultiFlagCircularQueuePtr[_]) (implicit p: Parameters) extends MemBlockBundle {
     val physicalQueuePtr = Output(PhysicalQueuePtr.cloneType)

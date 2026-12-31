@@ -20,6 +20,7 @@ import chisel3.util._
 import freechips.rocketchip.util.SeqToAugmentedSeq
 import org.chipsalliance.cde.config.Parameters
 import utility.HasCircularQueuePtrHelper
+import utility.VerificationLayers
 import utility.XSError
 import xiangshan.frontend.Pc
 import xiangshan.frontend.bpu.StageCtrl
@@ -60,7 +61,6 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   private val s2_commonHR            = RegEnable(s1_commonHR, 0.U.asTypeOf(new CommonHREntry), s1_fire)
   private val s3_commonHR            = RegEnable(s2_commonHR, 0.U.asTypeOf(new CommonHREntry), s2_fire)
   private val commonHR               = RegInit(0.U.asTypeOf(new CommonHREntry))
-  private val debugCommonHR          = RegInit(0.U.asTypeOf(new CommonHREntry))
   private val s3_commonHRResolveMeta = WireInit(0.U.asTypeOf(new CommonHRResolveMeta))
 
   private val r1_valid    = RegNext(io.redirect.valid, false.B)
@@ -214,54 +214,12 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
   dontTouch(r1_commonHR)
 
   /*
-   * Directly resume and update commonHR after redirection for debugging
-   */
-  private val debug_metaGhr      = io.redirect.meta.ghr
-  private val debug_metaBW       = io.redirect.meta.bw
-  private val debug_oldPositions = io.redirect.meta.position
-  private val debug_oldCondHits = VecInit(io.redirect.meta.hitMask.zip(io.redirect.meta.attribute).map {
-    case (hit, attr) => hit && attr.isConditional
-  })
-  private val debug_oldHits       = dedupHitPositions(debug_oldCondHits, debug_oldPositions)
-  private val debug_taken         = io.redirect.taken
-  private val debug_isCond        = io.redirect.attribute.isConditional
-  private val debug_bwTaken       = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
-  private val debug_takenPosition = getAlignedInstOffset(io.redirect.cfiPc)
-  private val debug_lessThanPc = debug_oldPositions.zip(debug_oldHits).map {
-    case (pos, hit) => hit && (pos < debug_takenPosition)
-  } // positions less than redirect branch pc
-  private val debug_numLess  = PopCount(debug_lessThanPc)
-  private val debug_numHit   = PopCount(debug_oldHits)
-  private val debug_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
-  debug_commonHR.valid           := false.B
-  debug_commonHR.predStartPc.get := io.s0_startPc.get
-  debug_commonHR.ghr := getNewHR(debug_metaGhr, debug_numLess, debug_numHit, debug_taken, debug_isCond)(
-    GhrHistoryLength
-  )
-  debug_commonHR.bw := getNewHR(
-    debug_metaBW,
-    debug_numLess,
-    debug_numHit,
-    debug_taken,
-    debug_isCond,
-    Option(debug_bwTaken && debug_taken)
-  )(
-    BWHistoryLength
-  )
-
-  /*
    * History register update and recovery logic
    */
   when(r1_valid) {
     commonHR := r1_commonHR
   }.elsewhen(s3_fire) {
     commonHR := s3_newCommonHR
-  }
-
-  when(r0_valid) {
-    debugCommonHR := debug_commonHR
-  }.elsewhen(s3_fire) {
-    debugCommonHR := s3_newCommonHR
   }
 
   // On r1 redirect recovery, overwrite s1/s2 history with the recomputed CommonHR
@@ -405,14 +363,57 @@ class CommonHR(implicit p: Parameters) extends CommonHRModule with Helpers with 
     )
   )
 
-  private val diffCommonHR           = debugCommonHR.asUInt =/= commonHR.asUInt
-  private val diffDebugAndR1CommonHR = debugCommonHR.asUInt =/= r1_commonHR.asUInt
-  XSError(
-    (!r1_valid && diffCommonHR) || (r1_valid && diffDebugAndR1CommonHR),
-    "debugCommonHR is not equal commonHR!"
-  )
+  if (!env.FPGAPlatform) VerificationLayers.log {
+    // Directly resume and update commonHR after redirection for debugging
+    val debugCommonHR      = RegInit(0.U.asTypeOf(new CommonHREntry))
+    val debug_metaGhr      = io.redirect.meta.ghr
+    val debug_metaBW       = io.redirect.meta.bw
+    val debug_oldPositions = io.redirect.meta.position
+    val debug_oldCondHits = VecInit(io.redirect.meta.hitMask.zip(io.redirect.meta.attribute).map {
+      case (hit, attr) => hit && attr.isConditional
+    })
+    val debug_oldHits       = dedupHitPositions(debug_oldCondHits, debug_oldPositions)
+    val debug_taken         = io.redirect.taken
+    val debug_isCond        = io.redirect.attribute.isConditional
+    val debug_bwTaken       = isBackwardBranch(io.redirect.cfiPc, io.redirect.target)
+    val debug_takenPosition = getAlignedInstOffset(io.redirect.cfiPc)
+    val debug_lessThanPc = debug_oldPositions.zip(debug_oldHits).map {
+      case (pos, hit) => hit && (pos < debug_takenPosition)
+    } // positions less than redirect branch pc
+    val debug_numLess  = PopCount(debug_lessThanPc)
+    val debug_numHit   = PopCount(debug_oldHits)
+    val debug_commonHR = WireInit(0.U.asTypeOf(new CommonHREntry))
+    debug_commonHR.valid           := false.B
+    debug_commonHR.predStartPc.get := io.s0_startPc.get
+    debug_commonHR.ghr := getNewHR(debug_metaGhr, debug_numLess, debug_numHit, debug_taken, debug_isCond)(
+      GhrHistoryLength
+    )
+    debug_commonHR.bw := getNewHR(
+      debug_metaBW,
+      debug_numLess,
+      debug_numHit,
+      debug_taken,
+      debug_isCond,
+      Option(debug_bwTaken && debug_taken)
+    )(
+      BWHistoryLength
+    )
 
-  dontTouch(diffCommonHR)
+    when(r0_valid) {
+      debugCommonHR := debug_commonHR
+    }.elsewhen(s3_fire) {
+      debugCommonHR := s3_newCommonHR
+    }
+
+    val diffCommonHR           = debugCommonHR.asUInt =/= commonHR.asUInt
+    val diffDebugAndR1CommonHR = debugCommonHR.asUInt =/= r1_commonHR.asUInt
+    XSError(
+      (!r1_valid && diffCommonHR) || (r1_valid && diffDebugAndR1CommonHR),
+      "debugCommonHR is not equal commonHR!"
+    )
+    dontTouch(diffCommonHR)
+  }
+
   dontTouch(writePtr)
   dontTouch(enqPtr)
   dontTouch(predPtr)

@@ -45,6 +45,11 @@ case class BackendParams(
     debugOpts.EnableDifftest || debugOpts.FullBasicDiff
   }
 
+  def topdownDebugEn(implicit p: Parameters): Boolean =
+    debugEn && !p(DebugOptionsKey).FPGAPlatform
+
+  def perfCCTEn(implicit p: Parameters): Boolean = p(DebugOptionsKey).EnablePerfCCT
+
   def regCacheEn: Boolean = true
 
   def basicDebugEn(implicit p: Parameters): Boolean = p(DebugOptionsKey).AlwaysBasicDiff || debugEn

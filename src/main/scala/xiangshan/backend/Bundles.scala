@@ -139,12 +139,12 @@ object Bundles {
       this.vtype            := source.vtype
       this.specvtype        := source.specvtype
       this.debug.foreach(_.pc := source.pc)
-      this.debug.foreach(_.debug_seqNum := source.debug_seqNum)
+      this.debug.flatMap(_.debug_seqNum).zip(source.debug_seqNum).foreach { case (dst, src) => dst := src }
     }
   }
   class DecodeInUopDebug(implicit p: Parameters) extends XSBundle {
     val pc = UInt(VAddrBits.W)
-    val debug_seqNum = InstSeqNum()
+    val debug_seqNum = Option.when(env.EnablePerfCCT)(InstSeqNum())
   }
 
   // DecodeInUop --[Decode]--> DecodeOutUop
@@ -222,7 +222,7 @@ object Bundles {
   }
   class DecodeOutUopDebug(implicit p: Parameters) extends XSBundle {
     val pc = UInt(VAddrBits.W)
-    val debug_seqNum = InstSeqNum()
+    val debug_seqNum = Option.when(env.EnablePerfCCT)(InstSeqNum())
   }
 
   class TrapInstInfo(implicit p: Parameters) extends XSBundle {
@@ -337,7 +337,7 @@ object Bundles {
   }
   class RenameOutUopDebug(implicit p: Parameters) extends XSBundle {
     val pc = UInt(VAddrBits.W)
-    val debug_seqNum = InstSeqNum()
+    val debug_seqNum = Option.when(env.EnablePerfCCT)(InstSeqNum())
     val instr = UInt(32.W)
     val fusionNum = UInt(log2Ceil(RenameWidth / 2 + 1).W)
     val perfDebugInfo = new PerfDebugInfo
@@ -455,7 +455,7 @@ object Bundles {
   }
   class IssueQueueInDebug(implicit p: Parameters) extends XSBundle {
     val pc = UInt(VAddrBits.W)
-    val debug_seqNum = InstSeqNum()
+    val debug_seqNum = Option.when(env.EnablePerfCCT)(InstSeqNum())
     val perfDebugInfo = new PerfDebugInfo
   }
   class DispatchOutUop(implicit p: Parameters) extends DispatchOutBaseUop {
@@ -624,7 +624,7 @@ object Bundles {
     // debug bundle
     val debug = new DebugBundle
     val perfDebugInfo = new PerfDebugInfo
-    val debug_seqNum = InstSeqNum()
+    val debug_seqNum = Option.when(env.EnablePerfCCT)(InstSeqNum())
   }
   // DecodeOutUop --[Rename]--> DynInst
   class DynInst(implicit p: Parameters) extends XSBundle {
@@ -703,7 +703,7 @@ object Bundles {
     // Take snapshot at this CFI inst
     val snapshot        = Bool()
     val perfDebugInfo   = new PerfDebugInfo
-    val debug_seqNum    = InstSeqNum()
+    val debug_seqNum    = Option.when(env.EnablePerfCCT)(InstSeqNum())
     val storeSetHit     = Bool() // inst has been allocated an store set
     val waitSqIdx       = new SqPtr // store set predicted previous store sqIdx
     // Load wait is needed
@@ -759,7 +759,7 @@ object Bundles {
       this.ntl := NtlType.toDcacheNtl(source.ntl, source.fuType, source.fuOpType)
       source.debug.foreach(x => {
         this.pc := x.pc
-        this.debug_seqNum := x.debug_seqNum
+        this.debug_seqNum.zip(x.debug_seqNum).foreach { case (dst, src) => dst := src }
         this.instr := x.instr
         this.fusionNum := x.fusionNum
         this.perfDebugInfo := x.perfDebugInfo
@@ -953,7 +953,7 @@ object Bundles {
     val loadDependency = OptionWrapper(exuParams.needLoadDependency, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
 
     val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-    val debug_seqNum  = OptionWrapper(backendParams.debugEn, InstSeqNum())
+    val debug_seqNum  = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
   }
 
   class Og1InUop(
@@ -1013,7 +1013,7 @@ object Bundles {
     val predTarget = Option.when(exuParams.needTarget)(UInt(VAddrData().dataWidth.W))
 
     val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-    val debug_seqNum  = OptionWrapper(backendParams.debugEn, InstSeqNum())
+    val debug_seqNum  = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
 
     def fromIssueBundle(source: Og0InUop): Unit = {
       // common fields from s0.bits
@@ -1232,7 +1232,7 @@ object Bundles {
     val loadDependency = OptionWrapper(params.needLoadDependency, Vec(LoadPipelineWidth, UInt(LoadDependencyWidth.W)))
 
     val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-    val debug_seqNum  = OptionWrapper(backendParams.debugEn, InstSeqNum())
+    val debug_seqNum  = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
 
     def exuIdx = this.params.exuIdx
 
@@ -1302,7 +1302,7 @@ object Bundles {
       uop.ftqOffset      := this.ftqOffset.getOrElse(0.U)
       uop.tracertlInfo.foreach(_ := this.tracertlInfo.get)
       uop.perfDebugInfo  := this.perfDebugInfo.getOrElse(0.U.asTypeOf(new PerfDebugInfo))
-      uop.debug_seqNum   := this.debug_seqNum.getOrElse(0.U.asTypeOf(InstSeqNum()))
+      uop.debug_seqNum.zip(this.debug_seqNum).foreach { case (dst, src) => dst := src }
       uop.vtype          := this.vtype.getOrElse(0.U.asTypeOf(VType()))
       uop.frm            := this.frm.getOrElse(0.U.asTypeOf(Frm()))
       uop.isRVC          := this.isRVC.getOrElse(false.B)
@@ -1387,7 +1387,7 @@ object Bundles {
     val sqIdx          = Option.when(params.hasLoadExu || params.hasStoreAddrFu || params.hasStdFu || params.hasVStdFu)(new SqPtr)
     val ntl            = Option.when(params.hasMemAddrFu)(Bool())
     val perfDebugInfo  = Option.when(backendParams.debugEn)(new PerfDebugInfo())
-    val debug_seqNum   = Option.when(backendParams.debugEn)(InstSeqNum())
+    val debug_seqNum   = Option.when(backendParams.perfCCTEn)(InstSeqNum())
   }
 
 
@@ -1443,7 +1443,7 @@ object Bundles {
     val isFromLoadUnit = if (params.hasLoadFu) Some(Bool()) else None
     val debug = new DebugBundle
     val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-    val debug_seqNum = OptionWrapper(backendParams.debugEn, InstSeqNum())
+    val debug_seqNum = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
   }
 
   class ExuOutputToRob(val params: ExeUnitParams)(implicit p: Parameters) extends Bundle {
@@ -1478,7 +1478,7 @@ object Bundles {
     val isFromLoadUnit = Option.when(params.hasLoadFu)(Bool())
     val debug          = new DebugBundle
     val perfDebugInfo  = Option.when(backendParams.debugEn)(new PerfDebugInfo())
-    val debug_seqNum   = Option.when(backendParams.debugEn)(InstSeqNum())
+    val debug_seqNum   = Option.when(backendParams.perfCCTEn)(InstSeqNum())
   }
 
   class MemDebugBundle(implicit p: Parameters) extends XSBundle {
@@ -1494,7 +1494,7 @@ object Bundles {
     val paddr = Option.when(backendParams.debugEn)(UInt(PAddrBits.W))
     val vaddr = Option.when(backendParams.debugEn)(UInt(VAddrBits.W))
     val perfDebugInfo = Option.when(backendParams.debugEn)(new PerfDebugInfo())
-    val debug_seqNum = Option.when(backendParams.debugEn)(new InstSeqNum())
+    val debug_seqNum = Option.when(backendParams.perfCCTEn)(new InstSeqNum())
   }
   class MemToRob(params: ExeUnitParams)(implicit p: Parameters) extends ExuOutputToRob(params) {
     val debugInfo = new MemDebugBundle
@@ -1572,7 +1572,7 @@ object Bundles {
     val exceptionVec = ExceptSparseVec()
     val debug = new DebugBundle
     val perfDebugInfo = OptionWrapper(backendParams.debugEn, new PerfDebugInfo())
-    val debug_seqNum = OptionWrapper(backendParams.debugEn, InstSeqNum())
+    val debug_seqNum = OptionWrapper(backendParams.perfCCTEn, InstSeqNum())
 
     this.wakeupSource = s"WB(${params.toString})"
 
@@ -1748,7 +1748,7 @@ object Bundles {
     val v0Wen         = Option.when(params.writeV0Rf)(Bool())
     val debug         = new DebugBundle
     val perfDebugInfo = Option.when(backendParams.debugEn)(new PerfDebugInfo())
-    val debug_seqNum  = Option.when(backendParams.debugEn)(InstSeqNum())
+    val debug_seqNum  = Option.when(backendParams.perfCCTEn)(InstSeqNum())
   }
 
   // ExuOutput --> ExuBypassBundle --[DataPath]-->ExuInput
@@ -1764,7 +1764,6 @@ object Bundles {
 
   class ExceptionInfo(implicit p: Parameters) extends XSBundle {
     val pc = UInt((VAddrData().dataWidth + 1).W)
-    val instr = Option.when(env.EnableDifftest || (env.AlwaysBasicDiff && env.FullBasicDiff))(UInt(32.W))
     val exceptionVec = ExceptSparseVec() // TODO: optimize valid indices
     val satpFlushFirstFetchFault = Bool()
     val isFetchMalAddr = Bool()
@@ -1882,7 +1881,7 @@ object Bundles {
       output.replay.foreach(_ := this.uop.replayInst)
       output.debug := this.debug
       output.perfDebugInfo.foreach(_ := this.uop.perfDebugInfo)
-      output.debug_seqNum.foreach(_ := this.uop.debug_seqNum)
+      output.debug_seqNum.zip(this.uop.debug_seqNum).foreach { case (dst, src) => dst := src }
       output.lqIdx.foreach(_ := this.uop.lqIdx)
       output.sqIdx.foreach(_ := this.uop.sqIdx)
       output.isRVC.foreach(_ := this.uop.isRVC)

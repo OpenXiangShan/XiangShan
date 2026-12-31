@@ -20,6 +20,7 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import scala.math.min
 import utility.ParallelXOR
+import utility.VerificationLayers
 import utility.XSDebug
 import utility.XSPerfAccumulate
 import utility.mbist.MbistPipeline
@@ -308,7 +309,7 @@ class IttageTable(
     .reduce(_ || _)
   XSPerfAccumulate("ittage_table_update_overwrite", io.update.valid && updateOverwrite)
 
-  if (debug) {
+  if (debug) VerificationLayers.log {
     val u    = io.update
     val bank = s0_bankIdx
     val idx  = s0_setIdx

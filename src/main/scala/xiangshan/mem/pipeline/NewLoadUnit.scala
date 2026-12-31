@@ -1578,7 +1578,7 @@ class LoadUnitS3(param: ExeUnitParams)(
   ldout.toRob.bits.debugInfo.paddr.foreach(_ := paddr)
   ldout.toRob.bits.debugInfo.vaddr.foreach(_ := vaddr)
   ldout.toRob.bits.debugInfo.perfDebugInfo.foreach(_ := uop.perfDebugInfo)
-  ldout.toRob.bits.debugInfo.debug_seqNum.foreach(_ := uop.debug_seqNum)
+  ldout.toRob.bits.debugInfo.debug_seqNum.zip(uop.debug_seqNum).foreach { case (dst, src) => dst := src }
 
   // Writeback to backend(vector)
   val vldoutValid = pipeIn.valid && shouldWriteback && uop.vecWen && endPipe
@@ -1682,38 +1682,40 @@ class LoadUnitS3(param: ExeUnitParams)(
   perfMdpAddr.perfLqFull := io.perfLqFull
 
   // StoreSet ChiselDB trace
-  val storeSetLoadUnitCheckHartId = p(XSCoreParamsKey).HartId
-  val storeSetLoadUnitCheckTable = ChiselDB.createTable(
-    s"StoreSetLoadUnitCheckDB$storeSetLoadUnitCheckHartId",
-    new StoreSetLoadUnitCheckDBEntry,
-    basicDB = false
-  )
-  val storeSetLoadUnitCheckEntry = Wire(new StoreSetLoadUnitCheckDBEntry)
-  val storeSetLoadUnitCheckUop = Mux(s4HeadValid, s4Head.uop, uop)
-  val storeSetLoadUnitCheckAddrInvalidSqIdx = Mux(s4HeadValid, s4Head.addrInvalidSqIdx.get, in.addrInvalidSqIdx.get)
-  val storeSetLoadUnitCheckStoreSqIdxValid = lqWriteCause(LoadReplayCauses.C_MA)
-  val storeSetLoadUnitCheckFoldPc =
-    XORFold(storeSetLoadUnitCheckUop.pc(VAddrBits - 1, 1), MemPredPCWidth)
-  storeSetLoadUnitCheckEntry.timeCnt := GTimer()
-  storeSetLoadUnitCheckEntry.robIdx := storeSetLoadUnitCheckUop.robIdx.value
-  storeSetLoadUnitCheckEntry.foldPc := storeSetLoadUnitCheckFoldPc
-  storeSetLoadUnitCheckEntry.ssid := storeSetLoadUnitCheckUop.ssid
-  storeSetLoadUnitCheckEntry.loadSqIdx := storeSetLoadUnitCheckUop.sqIdx.value
-  storeSetLoadUnitCheckEntry.storeSqIdx := storeSetLoadUnitCheckAddrInvalidSqIdx.value
-  storeSetLoadUnitCheckEntry.loadWaitBit := storeSetLoadUnitCheckUop.loadWaitBit
-  storeSetLoadUnitCheckEntry.loadWaitStrict := storeSetLoadUnitCheckUop.loadWaitStrict
-  storeSetLoadUnitCheckEntry.mdpAddrValid := perfMdpAddrValid
-  storeSetLoadUnitCheckEntry.mdpAddrStrict := perfMdpAddrStrict
-  storeSetLoadUnitCheckEntry.mdpAddrHit := perfMdpAddrHit
-  storeSetLoadUnitCheckEntry.storeSqIdxValid := storeSetLoadUnitCheckStoreSqIdxValid
-  storeSetLoadUnitCheckTable.log(
-    data = storeSetLoadUnitCheckEntry,
-    en = lqWriteValid &&
-      storeSetLoadUnitCheckUop.storeSetHit && storeSetLoadUnitCheckUop.loadWaitBit,
-    site = s"${param.name}_StoreSetLoadUnitCheck$storeSetLoadUnitCheckHartId",
-    clock = clock,
-    reset = reset
-  )
+  utility.VerificationLayers.db {
+    val storeSetLoadUnitCheckHartId = p(XSCoreParamsKey).HartId
+    val storeSetLoadUnitCheckTable = ChiselDB.createTable(
+      s"StoreSetLoadUnitCheckDB$storeSetLoadUnitCheckHartId",
+      new StoreSetLoadUnitCheckDBEntry,
+      basicDB = false
+    )
+    val storeSetLoadUnitCheckEntry = Wire(new StoreSetLoadUnitCheckDBEntry)
+    val storeSetLoadUnitCheckUop = Mux(s4HeadValid, s4Head.uop, uop)
+    val storeSetLoadUnitCheckAddrInvalidSqIdx = Mux(s4HeadValid, s4Head.addrInvalidSqIdx.get, in.addrInvalidSqIdx.get)
+    val storeSetLoadUnitCheckStoreSqIdxValid = lqWriteCause(LoadReplayCauses.C_MA)
+    val storeSetLoadUnitCheckFoldPc =
+      XORFold(storeSetLoadUnitCheckUop.pc(VAddrBits - 1, 1), MemPredPCWidth)
+    storeSetLoadUnitCheckEntry.timeCnt := GTimer()
+    storeSetLoadUnitCheckEntry.robIdx := storeSetLoadUnitCheckUop.robIdx.value
+    storeSetLoadUnitCheckEntry.foldPc := storeSetLoadUnitCheckFoldPc
+    storeSetLoadUnitCheckEntry.ssid := storeSetLoadUnitCheckUop.ssid
+    storeSetLoadUnitCheckEntry.loadSqIdx := storeSetLoadUnitCheckUop.sqIdx.value
+    storeSetLoadUnitCheckEntry.storeSqIdx := storeSetLoadUnitCheckAddrInvalidSqIdx.value
+    storeSetLoadUnitCheckEntry.loadWaitBit := storeSetLoadUnitCheckUop.loadWaitBit
+    storeSetLoadUnitCheckEntry.loadWaitStrict := storeSetLoadUnitCheckUop.loadWaitStrict
+    storeSetLoadUnitCheckEntry.mdpAddrValid := perfMdpAddrValid
+    storeSetLoadUnitCheckEntry.mdpAddrStrict := perfMdpAddrStrict
+    storeSetLoadUnitCheckEntry.mdpAddrHit := perfMdpAddrHit
+    storeSetLoadUnitCheckEntry.storeSqIdxValid := storeSetLoadUnitCheckStoreSqIdxValid
+    storeSetLoadUnitCheckTable.log(
+      data = storeSetLoadUnitCheckEntry,
+      en = lqWriteValid &&
+        storeSetLoadUnitCheckUop.storeSetHit && storeSetLoadUnitCheckUop.loadWaitBit,
+      site = s"${param.name}_StoreSetLoadUnitCheck$storeSetLoadUnitCheckHartId",
+      clock = clock,
+      reset = reset
+    )
+  }
 
   /**
     * Exception info
@@ -1886,26 +1888,28 @@ class LoadUnitS3(param: ExeUnitParams)(
   /**
    * PerfCCT
    */
-  val perfCCTReplayEn = pipeIn.valid && !kill && endPipe && lqWriteCause.asUInt.orR
-  val perfCCTReplayCause = ParallelPriorityMux(Seq(
-    lqWriteCause(C_TM) -> PerfCCT.ReplayReason.TLBMiss.id.U,
-    lqWriteCause(C_DM) -> PerfCCT.ReplayReason.CacheMiss.id.U,
-    lqWriteCause(C_RAR) -> PerfCCT.ReplayReason.RARReplay.id.U,
-    lqWriteCause(C_RAW) -> PerfCCT.ReplayReason.RAWReplay.id.U,
-    lqWriteCause(C_BC) -> PerfCCT.ReplayReason.BankConflict.id.U,
-    lqWriteCause(C_SMF) -> PerfCCT.ReplayReason.STDForwardFail.id.U, // TODO
-    lqWriteCause(C_FF) -> PerfCCT.ReplayReason.STDForwardFail.id.U,
-    lqWriteCause(C_DR) -> PerfCCT.ReplayReason.DcacheStall.id.U,
-    true.B -> PerfCCT.ReplayReason.OtherReplay.id.U
-  ))
-  val perfCCTRecordAddrEn = io.ldout.toRob.fire && !kill
-  val timer = GTimer()
-  PerfCCT.updateInstMeta(
-    uop.debug_seqNum, PerfCCT.InstDetail.ReplayStr.id.U, perfCCTReplayCause, perfCCTReplayEn, clock, reset
-  )
-  PerfCCT.updateInstMeta(uop.debug_seqNum, PerfCCT.InstDetail.LastReplay.id.U, timer, perfCCTReplayEn, clock, reset)
-  PerfCCT.updateInstMeta(uop.debug_seqNum, PerfCCT.InstDetail.VAddress.id.U, vaddr, perfCCTRecordAddrEn, clock, reset)
-  PerfCCT.updateInstMeta(uop.debug_seqNum, PerfCCT.InstDetail.PAddress.id.U, paddr, perfCCTRecordAddrEn, clock, reset)
+  uop.debug_seqNum.foreach { seqNum =>
+    val perfCCTReplayEn = pipeIn.valid && !kill && endPipe && lqWriteCause.asUInt.orR
+    val perfCCTReplayCause = ParallelPriorityMux(Seq(
+      lqWriteCause(C_TM) -> PerfCCT.ReplayReason.TLBMiss.id.U,
+      lqWriteCause(C_DM) -> PerfCCT.ReplayReason.CacheMiss.id.U,
+      lqWriteCause(C_RAR) -> PerfCCT.ReplayReason.RARReplay.id.U,
+      lqWriteCause(C_RAW) -> PerfCCT.ReplayReason.RAWReplay.id.U,
+      lqWriteCause(C_BC) -> PerfCCT.ReplayReason.BankConflict.id.U,
+      lqWriteCause(C_SMF) -> PerfCCT.ReplayReason.STDForwardFail.id.U, // TODO
+      lqWriteCause(C_FF) -> PerfCCT.ReplayReason.STDForwardFail.id.U,
+      lqWriteCause(C_DR) -> PerfCCT.ReplayReason.DcacheStall.id.U,
+      true.B -> PerfCCT.ReplayReason.OtherReplay.id.U
+    ))
+    val perfCCTRecordAddrEn = io.ldout.toRob.fire && !kill
+    val timer = GTimer()
+    PerfCCT.updateInstMeta(
+      seqNum, PerfCCT.InstDetail.ReplayStr.id.U, perfCCTReplayCause, perfCCTReplayEn, clock, reset
+    )
+    PerfCCT.updateInstMeta(seqNum, PerfCCT.InstDetail.LastReplay.id.U, timer, perfCCTReplayEn, clock, reset)
+    PerfCCT.updateInstMeta(seqNum, PerfCCT.InstDetail.VAddress.id.U, vaddr, perfCCTRecordAddrEn, clock, reset)
+    PerfCCT.updateInstMeta(seqNum, PerfCCT.InstDetail.PAddress.id.U, paddr, perfCCTRecordAddrEn, clock, reset)
+  }
 }
 
 class LoadUnitS4(param: ExeUnitParams)(

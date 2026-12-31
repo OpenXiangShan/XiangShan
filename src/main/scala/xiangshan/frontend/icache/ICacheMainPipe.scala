@@ -648,32 +648,34 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     val itlbPbmt:  UInt          = UInt(Pbmt.width.W)
   }
 
-  private val perf_waitRefill = RegInit(0.U(XLEN.W))
-  when(s1_valid && !s1_fetchFinish) {
-    perf_waitRefill := perf_waitRefill + 1.U
-  }.elsewhen(s1_fetchFinish || s1_flush) {
-    perf_waitRefill := 0.U
-  }
+  utility.VerificationLayers.db {
+    val perf_waitRefill = RegInit(0.U(XLEN.W))
+    when(s1_valid && !s1_fetchFinish) {
+      perf_waitRefill := perf_waitRefill + 1.U
+    }.elsewhen(s1_fetchFinish || s1_flush) {
+      perf_waitRefill := 0.U
+    }
 
-  (0 until MaxFetchReqNum).foreach { i =>
-    val accessTrace = Wire(new AccessTrace)
-    accessTrace.vAddr      := s1_vAddr(i).toUInt
-    accessTrace.pAddr      := getPAddrFromPTag(s1_vAddr(i), s1_pTag).toUInt
-    accessTrace.wayMask    := s1_wayMask(i)
-    accessTrace.crossLine  := s1_isCrossLine(i)
-    accessTrace.waitRefill := perf_waitRefill
-    accessTrace.exception  := s1_exceptionOut(i)
-    accessTrace.pmpMmio    := s1_pmpMmio
-    accessTrace.itlbPbmt   := s1_wayLookupEntry(i).itlbPbmt
-    accessTrace.rawHits    := s1_sramHits(i)
+    (0 until MaxFetchReqNum).foreach { i =>
+      val accessTrace = Wire(new AccessTrace)
+      accessTrace.vAddr      := s1_vAddr(i).toUInt
+      accessTrace.pAddr      := getPAddrFromPTag(s1_vAddr(i), s1_pTag).toUInt
+      accessTrace.wayMask    := s1_wayMask(i)
+      accessTrace.crossLine  := s1_isCrossLine(i)
+      accessTrace.waitRefill := perf_waitRefill
+      accessTrace.exception  := s1_exceptionOut(i)
+      accessTrace.pmpMmio    := s1_pmpMmio
+      accessTrace.itlbPbmt   := s1_wayLookupEntry(i).itlbPbmt
+      accessTrace.rawHits    := s1_sramHits(i)
 
-    val accessTable = ChiselDB.createTable(s"ICacheAccessTable$i", new AccessTrace, EnableTrace)
-    accessTable.log(
-      data = accessTrace,
-      en = s1_fire && s1_req(i).valid,
-      clock = clock,
-      reset = reset
-    )
+      val accessTable = ChiselDB.createTable(s"ICacheAccessTable$i", new AccessTrace, EnableTrace)
+      accessTable.log(
+        data = accessTrace,
+        en = s1_fire && s1_req(i).valid,
+        clock = clock,
+        reset = reset
+      )
+    }
   }
 
   /* *** difftest refill check *** */

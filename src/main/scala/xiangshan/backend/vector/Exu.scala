@@ -503,7 +503,7 @@ object Exu {
       toRob.v0Wen         .foreach(_ := false.B)
       toRob.debug                    := this.debug.map(_.debug).getOrElse(0.U.asTypeOf(toRob.debug))
       toRob.perfDebugInfo .foreach(_ := this.debug.get.perfDebugInfo)
-      toRob.debug_seqNum  .foreach(_ := this.debug.get.seqNum)
+      toRob.debug_seqNum  .foreach(_ := this.debug.get.seqNum.get)
 
       toRob
     }
@@ -520,7 +520,7 @@ object Exu {
       this.debug.foreach { case x =>
         x.debug         := source.debug
         x.perfDebugInfo := source.perfDebugInfo.get
-        x.seqNum        := source.debug_seqNum.get
+        x.seqNum.zip(source.debug_seqNum).foreach { case (dst, src) => dst := src }
       }
     }
 

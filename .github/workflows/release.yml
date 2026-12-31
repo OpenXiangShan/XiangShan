@@ -257,7 +257,7 @@ jobs:
         run: |
           make verilog WITH_CONSTANTIN=0 WITH_CHISELDB=0 CONFIG='XSNoCTopConfig --enable-difftest' ISSUE="$ISSUE" XSTOP_PREFIX=bosc_ YAML_CONFIG="$YAML_CONFIG"
           find "$GITHUB_WORKSPACE/build" -type f -name '*.fir' -delete
-          cd "$GITHUB_WORKSPACE/build/rtl" && find . -name '*.*v' > filelist.f
+          cd "$GITHUB_WORKSPACE/build/rtl" && find . -path '*/verification' -prune -o -name '*.*v' -print > filelist.f
       - name: Archive Verilog artifacts
         uses: actions/upload-artifact@v7
         with:

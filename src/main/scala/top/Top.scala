@@ -660,29 +660,40 @@ object TopMain extends App {
   ChiselDB.init(enableChiselDB && !envInFPGA)
 
   val topPrefix = config(SoCParamsKey).XSTopPrefix
-  if (config(SoCParamsKey).UseXSNoCDiffTop) {
-    if (enableDifftest) Gateway.setConfig("H") // use XMR to avoid extra topIO
-    val soc = DisableMonitors(p => LazyModule(new XSNoCDiffTop()(p)))(config)
-    Generator.execute(firrtlOpts, DifftestModule.top(soc.module, topPrefix), firtoolOpts)
-  } else if (config(SoCParamsKey).UseXSTileDiffTop) {
-    val soc = DisableMonitors(p => LazyModule(new XSTileDiffTop()(p)))(config)
-    Generator.execute(firrtlOpts, DifftestModule.top(soc.module, topPrefix), firtoolOpts)
-  } else {
-    if (enableDifftest) {
-      // TODO: Temporarily force XSTop to use internal DPI-C; will later split Top and Difftest like DiffTop
-      Gateway.setConfig("U")
-    }
+  val useLayers = config(DebugOptionsKey).EnableXMR && config(DebugOptionsKey).EnableLayers
+  VerificationLayers.withEnabled(useLayers) {
+    if (config(SoCParamsKey).UseXSNoCDiffTop) {
+      if (enableDifftest) Gateway.setConfig("H") // use XMR to avoid extra topIO
+      val soc = DisableMonitors(p => LazyModule(new XSNoCDiffTop()(p)))(config)
+      Generator.execute(
+        firrtlOpts,
+        DifftestModule.top(soc.module, topPrefix, Option.when(useLayers)(VerificationLayers.DiffTest)),
+        firtoolOpts,
+      )
+    } else if (config(SoCParamsKey).UseXSTileDiffTop) {
+      val soc = DisableMonitors(p => LazyModule(new XSTileDiffTop()(p)))(config)
+      Generator.execute(
+        firrtlOpts,
+        DifftestModule.top(soc.module, topPrefix, Option.when(useLayers)(VerificationLayers.DiffTest)),
+        firtoolOpts,
+      )
+    } else {
+      if (enableDifftest) {
+        // TODO: Temporarily force XSTop to use internal DPI-C; will later split Top and Difftest like DiffTop
+        Gateway.setConfig("U")
+      }
 
-    val soc = if (config(SoCParamsKey).UseXSNoCTop)
-      DisableMonitors(p => LazyModule(new XSNoCTop()(p)))(config)
-    else
-      DisableMonitors(p => LazyModule(new XSTop()(p)))(config)
+      val soc = if (config(SoCParamsKey).UseXSNoCTop)
+        DisableMonitors(p => LazyModule(new XSNoCTop()(p)))(config)
+      else
+        DisableMonitors(p => LazyModule(new XSTop()(p)))(config)
 
-    Generator.execute(firrtlOpts, soc.module, firtoolOpts)
+      Generator.execute(firrtlOpts, soc.module, firtoolOpts)
 
-    // generate difftest bundles (w/o DifftestTopIO)
-    if (enableDifftest) {
-      DifftestModule.collect("XIANGSHAN_KMHV3")
+      // generate difftest bundles (w/o DifftestTopIO)
+      if (enableDifftest) {
+        DifftestModule.collect("XIANGSHAN_KMHV3")
+      }
     }
   }
 

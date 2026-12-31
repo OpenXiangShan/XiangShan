@@ -27,7 +27,7 @@ import xiangshan.backend.datapath.DataConfig._
 import xiangshan.backend.datapath.{FpRFReadArbiter, RFRdArbParams}
 import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.FuType
-import xiangshan.backend.regfile.FpRegFile
+import xiangshan.backend.regfile.{FpRegFile, Regfile}
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.float.FltRegionModule._
 import xiangshan.backend.vector.fu.VecFuConfig
@@ -84,12 +84,10 @@ class FltRegionImp(
   val fpWen   = Wire(Vec(numFpWritePort, Bool()))
   val fpWaddr = Wire(Vec(numFpWritePort, UInt(FpPhyRegIdxWidth.W)))
   val fpWdata = Wire(Vec(numFpWritePort, UInt(XLEN.W)))
-  val fpDiffReadData: Option[Vec[UInt]] = Option.when(basicDebugEn)(Wire(Vec(numFp, UInt(XLEN.W))))
-
 
   FpRegFile("FpRegFile", FpPhyRegs, fpRaddr, fpRdata, fpWen, fpWaddr, fpWdata,
     bankNum = 1,
-    debugAllRData = fpDiffReadData,
+    debugAllKey = Option.when(env.AlwaysBasicDiff || env.EnableDifftest)(FltRegionModule.FpRfDiffKey),
   )
 
   // These ids are global regfile writeback port indices from the active backend
@@ -389,7 +387,7 @@ class FltRegionImp(
   out.toTopDownMod.uopTopDown.uopsIssuedCnt := PopCount(issuedLastCycle)
   out.toTopDownMod.uopTopDown.noStoreIssued := true.B
 
-  if (backendParams.debugEn) {
+  if (backendParams.topdownDebugEn) {
     val topdownIQInfoVec = issueQueues.flatMap(_.out.topdownIQInfoVec.get)
     val configuredEntryNum = param.issueParams.map(_.numEntries).sum
     val physicalEntryNum = param.issueParams.map(_.numEntry).sum
@@ -453,10 +451,10 @@ class FltRegionImp(
     out.fpWbNext(i) := issuePipes(i).map(_.out.fpWbNext).filter(_.nonEmpty).map(_.get)
   }
 
-  if (env.AlwaysBasicDiff || env.EnableDifftest) {
+  if (env.AlwaysBasicDiff || env.EnableDifftest) utility.VerificationLayers.diff {
     val difftest = DifftestModule(new DiffPhyFpRegState(numFp), delay = 2)
     difftest.coreid := in.fromTop.hartId
-    difftest.value := fpDiffReadData.get
+    difftest.value := Regfile.tapDebugAll(FltRegionModule.FpRfDiffKey)
   }
 
   private def issueQueueWbSources(
@@ -522,6 +520,8 @@ class FltRegionImp(
 }
 
 object FltRegionModule {
+  object FpRfDiffKey extends utility.VerificationLayers.ProbeKey[Vec[UInt]]
+
   class In(implicit p: Parameters, param: RegionParam) extends XSBundle {
     val intRegion = backendParams.getIntRegionParam
     val vecRegion = backendParams.getVecRegionParam
@@ -605,7 +605,7 @@ object FltRegionModule {
     val toTopDownMod = new Bundle {
       val uopTopDown = new UopTopDown
     }
-    val topdownIQInfoVec = Option.when(backendParams.debugEn)(Vec(param.issueParams.map(_.numEntries).sum, ValidIO(new TopdownIQExtendedInfo)))
+    val topdownIQInfoVec = Option.when(backendParams.topdownDebugEn)(Vec(param.issueParams.map(_.numEntries).sum, ValidIO(new TopdownIQExtendedInfo)))
     val gpWbNext: MixedVec[MixedVec[Exu.ToRf]] = param.genExuToRfBundle(backendParams.intPregParams)
     val fpWbNext: MixedVec[MixedVec[Exu.ToRf]] = param.genExuToRfBundle(backendParams.fpPregParams)
 

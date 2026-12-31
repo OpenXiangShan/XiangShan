@@ -21,6 +21,7 @@ import org.chipsalliance.cde.config.Parameters
 import utility.ChiselDB
 import utility.Constantin
 import utility.DelayN
+import utility.VerificationLayers
 import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
@@ -748,15 +749,17 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.redirect.meta               := redirect.bits.meta.commonHRMeta
 
   // Power-on reset
-  private val powerOnResetState = RegInit(true.B)
-  when(s0_fire) {
-    // When BPU pipeline first time fire, we consider power-on reset is done
-    powerOnResetState := false.B
+  VerificationLayers.log {
+    val powerOnResetState = RegInit(true.B)
+    when(s0_fire) {
+      // When BPU pipeline first time fire, we consider power-on reset is done
+      powerOnResetState := false.B
+    }
+    XSError(
+      !powerOnResetState && s0_stall && s0_startPc.head =/= s0_startPcReg.head,
+      "s0_stall but s0_startPc is different from s0_startPcReg"
+    )
   }
-  XSError(
-    !powerOnResetState && s0_stall && s0_startPc.head =/= s0_startPcReg.head,
-    "s0_stall but s0_startPc is different from s0_startPcReg"
-  )
 
   /* *** check abtb output *** */
   abtb.io.result.debug_startPc.foreach { debug_startPc =>
@@ -853,29 +856,31 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     val train = new BpuTrain
   }
 
-  private val predictionTable = ChiselDB.createTable("BpuPredictionTrace", new PredictionTrace, EnableBpTrace)
-  private val trainTable      = ChiselDB.createTable("BpuTrainTrace", new TrainTrace, EnableBpTrace)
+  VerificationLayers.db {
+    val predictionTable = ChiselDB.createTable("BpuPredictionTrace", new PredictionTrace, EnableBpTrace)
+    val trainTable      = ChiselDB.createTable("BpuTrainTrace", new TrainTrace, EnableBpTrace)
 
-  private val predictionTrace = Wire(new PredictionTrace)
-  predictionTrace.meta     := io.toFtq.meta.bits
-  predictionTrace.perfMeta := s3_perfMeta
+    val predictionTrace = Wire(new PredictionTrace)
+    predictionTrace.meta     := io.toFtq.meta.bits
+    predictionTrace.perfMeta := s3_perfMeta
 
-  private val trainTrace = Wire(new TrainTrace)
-  trainTrace.train := train
+    val trainTrace = Wire(new TrainTrace)
+    trainTrace.train := train
 
-  predictionTable.log(
-    data = predictionTrace,
-    en = io.toFtq.meta.fire,
-    clock = clock,
-    reset = reset
-  )
+    predictionTable.log(
+      data = predictionTrace,
+      en = io.toFtq.meta.fire,
+      clock = clock,
+      reset = reset
+    )
 
-  trainTable.log(
-    data = trainTrace,
-    en = io.fromFtq.train.fire,
-    clock = clock,
-    reset = reset
-  )
+    trainTable.log(
+      data = trainTrace,
+      en = io.fromFtq.train.fire,
+      clock = clock,
+      reset = reset
+    )
+  }
 
   /* *** perf pred *** */
 
@@ -948,7 +953,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     BpuPredictionSource.Stage3.getValidSeq(s3_perfMeta.bpSource.s3Source)
   )
 
-  if (!env.FPGAPlatform) {
+  if (!env.FPGAPlatform) VerificationLayers.perf {
     val source               = s3_perfMeta.bpSource
     val s1Prediction         = s3_perfMeta.s1Prediction
     val s2Prediction         = s3_perfMeta.s2Prediction

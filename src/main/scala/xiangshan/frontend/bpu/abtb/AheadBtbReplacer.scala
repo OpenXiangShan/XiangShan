@@ -19,6 +19,7 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import utility.ReplacementPolicy
+import utility.VerificationLayers
 import xiangshan.frontend.bpu.replacer.PlruStateGen
 import xiangshan.frontend.bpu.replacer.ReplacerState
 
@@ -60,7 +61,7 @@ class AheadBtbReplacer(implicit p: Parameters) extends AheadBtbModule {
 
   private val genReplaceWay = writeReplacerGen.getVictim(replacerState)
 
-  if (EnableCommitGHistDiff) {
+  if (EnableCommitGHistDiff && !env.FPGAPlatform) VerificationLayers.assertion {
     // use ReplacementPolicy class caclulate next state replace way
     val replacer = ReplacementPolicy.fromString(Some("setplru"), NumWays, NumSets)
 
@@ -83,7 +84,6 @@ class AheadBtbReplacer(implicit p: Parameters) extends AheadBtbModule {
     }
     val replacerWay  = replacer.way(io.replaceSetIdx)
     val replacerDiff = genReplaceWay === replacerWay
-    dontTouch(genReplaceWay)
     dontTouch(replacerWay)
     dontTouch(replacerDiff)
     when(io.writeValid) {

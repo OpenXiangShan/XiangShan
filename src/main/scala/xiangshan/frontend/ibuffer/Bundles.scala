@@ -62,7 +62,7 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
 
   val tracertlInfo: Option[TracertlInstrBundle] = TracertlInfo()
 
-  val debug_seqNum: InstSeqNum = InstSeqNum()
+  val debug_seqNum: Option[InstSeqNum] = Option.when(env.EnablePerfCCT)(InstSeqNum())
 
   def fromFetch(fetch: FetchToIBuffer, i: Int): IBufEntry = {
     inst             := fetch.instrs(i)
@@ -74,7 +74,7 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
     instrEndOffset   := fetch.instrEndOffset(i).offset
     triggered        := fetch.triggered(i)
     isLastInFtqEntry := fetch.isLastInFtqEntry(i)
-    debug_seqNum     := fetch.debug_seqNum(i)
+    debug_seqNum.foreach(_ := fetch.debug_seqNum.get(i))
     tracertlInfo.foreach(_ := fetch.tracertlInfo.get(i))
     this
   }
@@ -97,8 +97,8 @@ class IBufEntry(implicit p: Parameters) extends IBufferBundle {
     result.isLastInFtqEntry   := isLastInFtqEntry
     result.vtype              := DontCare // assign outside
     result.specvtype          := DontCare // assign outside
-    result.debug_seqNum       := debug_seqNum
-    result.instrEndOffset     := instrEndOffset
+    result.debug_seqNum.foreach(_ := debug_seqNum.get)
+    result.instrEndOffset := instrEndOffset
     result.tracertlInfo.foreach(_ := tracertlInfo.get)
     result
   }
@@ -141,7 +141,7 @@ class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
 
   val tracertlInfo: Option[TracertlInstrBundle] = TracertlInfo()
 
-  val debug_seqNum: InstSeqNum = InstSeqNum()
+  val debug_seqNum: Option[InstSeqNum] = Option.when(env.EnablePerfCCT)(InstSeqNum())
 
   def toCtrlFlow: CtrlFlow = {
     val cf = Wire(new CtrlFlow)
@@ -170,7 +170,7 @@ class IBufOutEntry(implicit p: Parameters) extends IBufferBundle {
     cf.isLastInFtqEntry                              := isLastInFtqEntry
     cf.vtype                                         := vtype
     cf.specvtype                                     := specvtype
-    cf.debug_seqNum                                  := debug_seqNum
+    cf.debug_seqNum.foreach(_ := debug_seqNum.get)
     cf.tracertlInfo.foreach(_ := tracertlInfo.get)
     cf
   }

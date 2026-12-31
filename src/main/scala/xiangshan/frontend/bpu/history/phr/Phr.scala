@@ -18,6 +18,7 @@ package xiangshan.frontend.bpu.history.phr
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
+import utility.VerificationLayers
 import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSWarn
@@ -99,8 +100,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
   private val s2_fire  = io.train.stageCtrl.s2_fire
   private val s3_fire  = io.train.stageCtrl.s3_fire
 
-  private val histFoldedPhr = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))) // for diff
-  private val s0_foldedPhr  = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
+  private val s0_foldedPhr = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)))
   private val s0_foldedPhrReg =
     RegEnable(s0_foldedPhr, 0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo)), !s0_stall)
   private val s1_foldedPhrReg =
@@ -342,11 +342,6 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     )
   )
 
-  AllFoldedHistoryInfo.foreach { info =>
-    histFoldedPhr.getHistWithInfo(info).foldedHist :=
-      computeFoldedHist(phrValue, info.FoldedLength)(info.HistoryLength)
-  }
-
   /*
    * bpu training folded phr compute
    */
@@ -381,7 +376,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
 
   // TODO: Currently unavailable，waiting for ftq commit info
   // commit time phr checker
-  if (EnableCommitGHistDiff) {
+  if (EnableCommitGHistDiff && !env.FPGAPlatform) VerificationLayers.debug {
     val commitValid   = RegNext(io.commit.valid)
     val commit        = RegEnable(io.commit.bits, io.commit.valid)
     val commitHist    = RegInit(0.U.asTypeOf(Vec(PhrHistoryLength, Bool())))
@@ -422,6 +417,17 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
     val predictFHist_diff_commitTrueFHist = commitValid && commitFDiffPredictFVec.reduce(_ || _)
     val predictHist_diff_commitHist =
       commitValid && predictHist(MaxHistLens - 1, 0) =/= commitTrueHist(MaxHistLens - 1, 0)
+
+    XSPerfAccumulate(f"predictFHist_diff_commitTrueFHist", predictFHist_diff_commitTrueFHist)
+    XSPerfAccumulate(f"predictHist_diff_commitHist", predictHist_diff_commitHist)
+  }
+
+  if (EnableCommitGHistDiff && !env.FPGAPlatform) VerificationLayers.assertion {
+    val histFoldedPhr = WireInit(0.U.asTypeOf(new PhrAllFoldedHistories(AllFoldedHistoryInfo))) // for diff
+    AllFoldedHistoryInfo.foreach { info =>
+      histFoldedPhr.getHistWithInfo(info).foldedHist :=
+        computeFoldedHist(phrValue, info.FoldedLength)(info.HistoryLength)
+    }
     val histFolded_diff_s0Folded = histFoldedPhr.asUInt =/= s0_foldedPhrReg.asUInt
     when(s0_fire) {
       assert(
@@ -429,9 +435,7 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
         f"The history of on-site folding is inconsistent with the updated results of folding history"
       )
     }
-
-    XSPerfAccumulate(f"predictFHist_diff_commitTrueFHist", predictFHist_diff_commitTrueFHist)
-    XSPerfAccumulate(f"predictHist_diff_commitHist", predictHist_diff_commitHist)
+    dontTouch(histFoldedPhr)
   }
 
   if (io.commit.bits.meta.phr.predFoldedHist.isDefined) {
@@ -446,5 +450,4 @@ class Phr(implicit p: Parameters) extends PhrModule with HasPhrParameters with H
 
   // TODO: remove dontTouch
   dontTouch(phrValue)
-  dontTouch(histFoldedPhr)
 }

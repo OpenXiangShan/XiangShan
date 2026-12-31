@@ -37,7 +37,6 @@ class NewCSRHarness(implicit p: Parameters) extends Module {
   dut.io.fromVecExcpMod.busy := false.B
   dut.io.perf := 0.U.asTypeOf(dut.io.perf)
   dut.io.fetchMalTval := 0.U
-  dut.io.fromRename.diffVl.foreach(_ := 0.U)
   // No-trap defaults for this harness only. Production wrapper keeps real satp-flush sources.
   dut.io.oldSatpMode := 0.U.asTypeOf(dut.io.oldSatpMode)
   dut.io.oldVsatpMode := 0.U.asTypeOf(dut.io.oldVsatpMode)

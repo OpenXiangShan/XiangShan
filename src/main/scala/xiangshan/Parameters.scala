@@ -627,6 +627,7 @@ case class DebugOptions
   EnablePerfDebug: Boolean = true,
   PerfLevel: String = "VERBOSE",
   EnableXMR: Boolean = true,
+  EnableLayers: Boolean = true,
   SimMemSize: Long = 8190L * 1024 * 1024 * 1024, // same as PMA, (0x80000000L, 0x80000000000L)
   UseDRAMSim: Boolean = false,
   UseMCSim: Boolean = false,
@@ -637,7 +638,9 @@ case class DebugOptions
   EnableRollingDB: Boolean = false,
   EnableSimFrontend: Boolean = false,
   TraceRTLMode: Boolean = false
-)
+) {
+  def EnablePerfCCT: Boolean = EnableChiselDB && !FPGAPlatform && (EnableDifftest || FullBasicDiff)
+}
 
 case object DFTOptionsKey extends Field[DFTOptions]
 

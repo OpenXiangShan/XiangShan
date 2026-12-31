@@ -114,7 +114,7 @@ class CtrlFlow(implicit p: Parameters) extends XSBundle {
   val vtype = VType()
   val specvtype = VType()
   val tracertlInfo = TracertlInfo()
-  val debug_seqNum = InstSeqNum()
+  val debug_seqNum = Option.when(env.EnablePerfCCT)(InstSeqNum())
 }
 
 
