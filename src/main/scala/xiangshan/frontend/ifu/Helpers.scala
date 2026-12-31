@@ -18,6 +18,7 @@ package xiangshan.frontend.ifu
 import chisel3._
 import chisel3.util._
 import utility.SignExt
+import xiangshan.backend.fu.NewCSR.TrigMatch
 import xiangshan.frontend.GuardedPc
 import xiangshan.frontend.GuardedPcInit
 import xiangshan.frontend.PrunedAddr
@@ -81,15 +82,8 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
       Cat(high, low(PcCutPoint - 1, 0))
     ))
 
-  def getInstrPcLowerBits(instr: Instruction, fetchBlock: Vec[FetchBlock]): UInt =
-    Mux(
-      instr.blockSel,
-      Cat(0.U(1.W), fetchBlock(1).startVAddr(PcCutPoint - 1, 0)),
-      Cat(0.U(1.W), fetchBlock(0).startVAddr(PcCutPoint - 1, 0))
-    ) + (instr.startOffset << 1)
-
   def getInstrPc(instr: Instruction, fetchBlock: Vec[FetchBlock]): GuardedPc = {
-    val pcLower = getInstrPcLowerBits(instr, fetchBlock)
+    val pcLower = instr.lowerPc
     Mux(
       instr.isCrossBlockInstr,
       GuardedPcInit(fetchBlock(1).startVAddr.toUInt - 2.U),
@@ -124,8 +118,12 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
   ): UInt =
     Mux(
       !instr.blockSel,
-      Mux(instr.isCrossBlockInstr, Cat(secondStartRviData, firstData(instr.index)(15, 0)), firstData(instr.index)),
-      secondData(instr.index)
+      Mux(
+        instr.isCrossBlockInstr,
+        Cat(secondStartRviData, firstData(instr.cacheIndex)(15, 0)),
+        firstData(instr.cacheIndex)
+      ),
+      secondData(instr.cacheIndex)
     )
 
   def genBaseInstrData(
@@ -206,5 +204,55 @@ trait IfuHelper extends HasIfuParameters with PreDecodeHelper {
     val s3 = VecInit(Seq.fill(3)(zero) ++ in ++ Seq.fill(1)(zero))
 
     Mux1H(UIntToOH(shamt), Seq(s0, s1, s2, s3))
+  }
+
+  // The PC comparison splits the address at the cache line boundary (low bits come from
+  // `Instruction.index`, the high bits are compared once per fetch block).
+  def frontendTriggerHighCmp(fetchBlock: FetchBlock, tdata: UInt): FrontendTriggerHighCmp = {
+    val upper      = fetchBlock.pcUpperBits(VAddrBits - PcCutPoint - 1, 0)
+    val upperPlus1 = fetchBlock.pcUpperBitsPlus1(VAddrBits - PcCutPoint - 1, 0)
+    val upperTdata = tdata(VAddrBits - 1, PcCutPoint)
+    val result     = Wire(new FrontendTriggerHighCmp)
+    result.upperEq      := upper === upperTdata
+    result.upperPlus1Eq := upperPlus1 === upperTdata
+    result.upperGt      := upper > upperTdata
+    result.upperPlus1Gt := upperPlus1 > upperTdata
+    result.upperLt      := upper < upperTdata
+    result.upperPlus1Lt := upperPlus1 < upperTdata
+    result
+  }
+
+  def frontendTriggerCmpConsecutive(
+      instrVec:   Vec[Instruction],
+      tdata:      UInt,
+      firstHigh:  FrontendTriggerHighCmp,
+      secondHigh: FrontendTriggerHighCmp,
+      matchType:  UInt,
+      enable:     Bool
+  ): Vec[Bool] = {
+    val lowTdata = tdata(PcCutPoint - 1, 0)
+    VecInit(instrVec.map { instr =>
+      val high    = Mux(instr.blockSel, secondHigh, firstHigh)
+      val lowerPc = instr.lowerPc
+      val carry   = lowerPc(PcCutPoint)
+      val lowPc   = lowerPc(PcCutPoint - 1, 0)
+      val lowPcEq = lowPc === lowTdata
+      val lowPcGe = lowPc >= lowTdata
+      val lowPcLt = lowPc < lowTdata
+
+      val overallEq = !carry && high.upperEq && lowPcEq || carry && high.upperPlus1Eq && lowPcEq
+      val overallGe = !carry && (high.upperGt || high.upperEq && lowPcGe) ||
+        carry && (high.upperPlus1Gt || high.upperPlus1Eq && lowPcGe)
+      val overallLt = !carry && (high.upperLt || high.upperEq && lowPcLt) ||
+        carry && (high.upperPlus1Lt || high.upperPlus1Eq && lowPcLt)
+
+      MuxLookup(matchType, false.B)(
+        Seq(
+          TrigMatch.EQ.asUInt -> overallEq,
+          TrigMatch.GE.asUInt -> overallGe,
+          TrigMatch.LT.asUInt -> overallLt
+        )
+      ) && enable
+    })
   }
 }

@@ -19,7 +19,7 @@ import chisel3.util._
 import xiangshan.frontend.HasFrontendParameters
 
 case class IfuParameters(
-    PcCutPoint: Option[Int] = None // default cut at lower VAddrBits/4
+    PcCutPoint: Option[Int] = None // default cut at the L1 ICache line boundary
 ) {}
 
 trait HasIfuParameters extends HasFrontendParameters {
@@ -27,8 +27,14 @@ trait HasIfuParameters extends HasFrontendParameters {
 
   def ICacheLineBytes: Int = frontendParameters.icacheParameters.blockBytes
   // equal lower_result overflow bit
-  def PcCutPoint:    Int = ifuParameters.PcCutPoint.getOrElse((VAddrBits / 4) - 1)
+  def PcCutPoint:    Int = ifuParameters.PcCutPoint.getOrElse(log2Ceil(ICacheLineBytes))
   def IfuAlignWidth: Int = frontendParameters.ibufferParameters.NumWriteBank
 
-  require(PcCutPoint > 0 && PcCutPoint < VAddrBits, s"PcCutPoint($PcCutPoint) must be in range (0, $VAddrBits)")
+  require(
+    PcCutPoint >= log2Ceil(FetchBlockSize) && ICacheLineBytes >= FetchBlockSize && PcCutPoint <= log2Ceil(
+      ICacheLineBytes
+    ),
+    s"PcCutPoint($PcCutPoint) must be in [${log2Ceil(FetchBlockSize)}, ${log2Ceil(ICacheLineBytes)}] " +
+      s"and ICacheLineBytes($ICacheLineBytes) must be >= FetchBlockSize($FetchBlockSize)"
+  )
 }
