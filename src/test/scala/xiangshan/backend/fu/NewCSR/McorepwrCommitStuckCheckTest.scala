@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util.Decoupled
 import chiseltest._
 import chiseltest.simulator.VerilatorFlags
+import freechips.rocketchip.rocket.CSRs
 import org.chipsalliance.cde.config.Parameters
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -31,6 +32,9 @@ class NewCSRHarness(implicit p: Parameters) extends Module {
   dut.fromAIA := 0.U.asTypeOf(dut.fromAIA)
   dut.io.trapInst.valid := false.B
   dut.io.trapInst.bits := 0.U
+  dut.io.oldPrivSate := CSRBundles.PrivState.ModeM
+  dut.io.oldSatpMode := 0.U
+  dut.io.oldVsatpMode := 0.U
   dut.io.fromMem := 0.U.asTypeOf(dut.io.fromMem)
   dut.io.fromRob := 0.U.asTypeOf(dut.io.fromRob)
   dut.io.fromVecExcpMod.busy := false.B
@@ -128,6 +132,28 @@ class McorepwrCommitStuckCheckTest extends AnyFlatSpec with ChiselScalatestTeste
       dut.io.out.bits.rData.expect("h2".U)
       dut.io.out.ready.poke(true.B)
       dut.clock.step()
+    }
+  }
+
+  it should "keep interrupt pending reads and read-modify-writes visible to DiffTest" in {
+    test(new NewCSRHarness()(config)) { dut =>
+      driveNoTrapDefaults(dut)
+      dut.clock.step(2)
+      for (addr <- Seq(CSRs.mip, CSRs.sip, CSRs.vsip, CSRs.hip); write <- Seq(false, true)) {
+        dut.io.in.valid.poke(true.B)
+        dut.io.in.bits.addr.poke(addr.U)
+        dut.io.in.bits.ren.poke(true.B)
+        dut.io.in.bits.wen.poke(write.B)
+        dut.io.in.bits.op.poke(CSROpType.getCSROp(CSROpType.set))
+        dut.io.in.ready.expect(true.B)
+        dut.clock.step()
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.valid.expect(true.B)
+        dut.io.out.bits.EX_II.expect(false.B)
+        dut.io.out.bits.EX_VI.expect(false.B)
+        dut.io.out.bits.isPerfCnt.expect(false.B)
+        dut.clock.step()
+      }
     }
   }
 }
