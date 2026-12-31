@@ -157,6 +157,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   )
 
   private val redirect = Mux(backendRedirect.valid, backendRedirect, ifuRedirect)
+  prefetchQueue.io.flush := redirect.valid
 
   // Instruction page fault, guest page fault, and access fault are checked by backend and sent with redirect requests.
   private val backendException = RegInit(ExceptionType.None)
