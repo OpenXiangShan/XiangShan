@@ -147,8 +147,10 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   io.flush_sbuffer.valid := false.B
   io.flush_sbuffer.isCmo := false.B
 
+  val qos = Reg(new xiangshan.QosTag)
   when (state === s_invalid) {
     when (io.in.fire) {
+      qos := io.csrCtrl.qos
       uop := io.in.bits.toDynInst()
       rs1 := TraceRTLChoose(io.in.bits.src(0), SignExt(io.in.bits.toDynInst().tracertlInfo.get.memoryAddrVA, XLEN))
       state := s_tlb_and_flush_sbuffer_req
@@ -554,6 +556,8 @@ class AtomicsUnit(val param: ExeUnitParams)(implicit p: Parameters) extends XSMo
   ) && state === s_cache_req
   val pipe_req = io.dcache.req.bits
   pipe_req := DontCare
+  pipe_req.qos := qos
+  pipe_req.replace := false.B
   val amoOpcode = LSUOpType.getAmoOp(uop.fuOpType)
   val size = LSUOpType.size(uop.fuOpType)
   pipe_req.cmd := LookupTree(amoOpcode, List(

@@ -310,7 +310,8 @@ class MLevelPermitModule extends Module {
    * Sm/Ssstateen end
    */
 
-  io.out.mLevelPermit_EX_II := rwIllegal || fpVec_EX_II || rwStimecmp_EX_II ||
+  private val accessSrmcfg_EX_II = addr === CSRs.srmcfg.U && !privState.isModeM && !mstateen0.SRMCFG.asBool
+  io.out.mLevelPermit_EX_II := accessSrmcfg_EX_II || rwIllegal || fpVec_EX_II || rwStimecmp_EX_II ||
     accessHPM_EX_II || rwSatp_EX_II || rwStopei_EX_II || rwScountinhibit_EX_II || xstateControlAccess_EX_II
   io.out.hasLegalWriteFcsr := wen && csrIsFp && !fsEffectiveOff
   io.out.hasLegalWriteVcsr := wen && csrIsWritableVec && !vsEffectiveOff
@@ -513,8 +514,9 @@ class VirtualLevelPermitModule(implicit val p: Parameters) extends Module with H
     accessTopie_EX_VI || accessContext_EX_VI || accessCustom_EX_VI
 
   io.out.virtualLevelPermit_EX_II := rwVStopei_EX_II
-  io.out.virtualLevelPermit_EX_VI := rwSatp_EX_VI || rwStopei_EX_VI || rwSip_Sie_EX_VI || rwStimecmp_EX_VI ||
-    accessHPM_EX_VI || xstateControlAccess_EX_VI || readScountovf_EX_VI || rwScountinhibit_EX_VI
+  private val accessSrmcfg_EX_VI = addr === CSRs.srmcfg.U && privState.isVirtual
+  io.out.virtualLevelPermit_EX_VI := accessSrmcfg_EX_VI || rwSatp_EX_VI || rwStopei_EX_VI || rwSip_Sie_EX_VI ||
+    rwStimecmp_EX_VI || accessHPM_EX_VI || xstateControlAccess_EX_VI || readScountovf_EX_VI || rwScountinhibit_EX_VI
 }
 
 class csrAccessIO extends Bundle {

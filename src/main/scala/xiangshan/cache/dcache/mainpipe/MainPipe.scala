@@ -31,6 +31,7 @@ import device.reri.{ErrorSource, RERIErrorInfo, SeverityLevel}
 import xiangshan.mem.{L1PrefetchReq, skidBuffer}
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
   val miss = Bool() // only amo miss will refill in main pipe
   val miss_id = UInt(log2Up(cfg.nMissEntries).W)
   val miss_param = UInt(TLPermissions.bdWidth.W)
@@ -101,6 +102,7 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.probe_need_data := false.B
     req.source := STORE_SOURCE.U
     req.cmd := store.cmd
+    req.qos := store.qos
     req.addr := store.addr
     req.vaddr := store.vaddr
     req.store_data := store.data
@@ -158,6 +160,7 @@ class MainPipeInfoToMQ(implicit p:Parameters) extends DCacheBundle {
 
 class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents with HasL1PrefetchSourceParameter {
   val io = IO(new Bundle() {
+    val prefetchTag = Input(new xiangshan.QosTag)
     // probe queue
     val probe_req = Flipped(DecoupledIO(new MainPipeReq))
     val probe_resp = Valid(new ProbeResp)
@@ -295,6 +298,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   // convert prefetch req to main pipe req
   val prefetch_req = Wire(DecoupledIO(new MainPipeReq))
   prefetch_req.bits := (new MainPipeReq).convertPrefetchReq(io.prefetch_req.bits)
+  prefetch_req.bits.qos := io.prefetchTag
   prefetch_req.valid := io.prefetch_req.valid
   io.prefetch_req.ready := prefetch_req.ready
 
@@ -1033,6 +1037,7 @@ class MainPipe(implicit p: Parameters) extends DCacheModule with HasPerfEvents w
   io.miss_req.valid := s2_valid && s2_can_go_to_mq
   val miss_req = io.miss_req.bits
   miss_req := DontCare
+  miss_req.qos := s2_req.qos
   miss_req.source := s2_req.source
   miss_req.pf_source := s2_req.pf_source
   miss_req.isNtl := s2_req.isStore && s2_req.isNtl

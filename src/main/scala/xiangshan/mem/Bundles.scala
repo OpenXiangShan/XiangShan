@@ -92,6 +92,7 @@ object Bundles {
     val handledByMSHR = Bool()
     val replacementUpdated = Bool()
     val missDbUpdated = Bool()
+    val qos = new xiangshan.QosTag
     val schedIndex = UInt(log2Up(LoadQueueReplaySize).W)
     val updateAddrValid = Bool()
     // load inst replay informations

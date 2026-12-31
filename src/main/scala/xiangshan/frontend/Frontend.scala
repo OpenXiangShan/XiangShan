@@ -241,6 +241,7 @@ class FrontendInlinedImp(outer: FrontendInlined) extends FrontendInlinedImpBase(
   ifu.io.fromICache <> icache.io.toIfu
 
   // ICache-Backend
+  icache.io.qos := csrCtrl.qos
   icache.io.csrPfEnable := RegNext(csrCtrl.pfCtrl.l1I_pf_enable)
   icache.io.fencei      := RegNext(io.fencei)
 

@@ -30,7 +30,7 @@ import chisel3.util._
 import xscache.coupledL2.{IsKeywordKey, MemBackTypeMM, MemPageTypeNC, PCKey, VaddrKey}
 import difftest._
 import freechips.rocketchip.tilelink._
-import xscache.common.{AliasKey, DirtyKey, PrefetchKey}
+import xscache.common.{AliasKey, DirtyKey, PrefetchKey, SsqosidKey}
 import org.chipsalliance.cde.config.Parameters
 import utility._
 import xiangshan._
@@ -42,6 +42,7 @@ import freechips.rocketchip.util.UIntToAugmentedUInt
 import freechips.rocketchip.util.SeqToAugmentedSeq
 
 class MissReqWoStoreData(implicit p: Parameters) extends DCacheBundle {
+  val qos = new xiangshan.QosTag
   val source = UInt(sourceTypeWidth.W)
   val pf_source = UInt(L1PfSourceBits.W)
   val cmd = UInt(M_SZ.W)
@@ -225,6 +226,7 @@ class MissReqPipeRegBundle(edge: TLEdgeOut)(implicit p: Parameters) extends DCac
     )._2
     acquire := Mux(req.full_overwrite, acquirePerm, acquireBlock)
     // resolve cache alias by L2
+    acquire.user.lift(SsqosidKey).foreach(_ := req.qos.ssqosid)
     acquire.user.lift(AliasKey).foreach(_ := req.vaddrAlias)
     // pass vaddr to l2
     acquire.user.lift(VaddrKey).foreach(_ := req.vaddr(VAddrBits - 1, blockOffBits))
@@ -448,7 +450,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   })
 
   val req = Reg(new MissReqWoStoreData)
-  val req_primary_fire = Reg(new MissReqWoStoreData) // for perf use
+  val req_primary_fire = Reg(new MissReqWoStoreData)
   val req_store_mask = Reg(UInt(cfg.blockBytes.W))
   val req_valid = RegInit(false.B)
   val evict_BtoT_way = RegInit(false.B)
@@ -624,6 +626,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     when (miss_req_pipe_reg_bits.isFromStore) {
       req := miss_req_pipe_reg_bits
       evict_BtoT_way := false.B
+      req.qos := req_primary_fire.qos
       req.addr := get_block_addr(miss_req_pipe_reg_bits.addr)
       req_store_mask := req_store_mask | miss_req_pipe_reg_bits.store_mask
       hasStore := true.B
@@ -814,6 +817,7 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   )._2
   io.mem_acquire.bits := Mux(full_overwrite, acquirePerm, acquireBlock)
   // resolve cache alias by L2
+  io.mem_acquire.bits.user.lift(SsqosidKey).foreach(_ := req_primary_fire.qos.ssqosid)
   io.mem_acquire.bits.user.lift(AliasKey).foreach(_ := req.vaddrAlias)
   // pass vaddr to l2
   io.mem_acquire.bits.user.lift(VaddrKey).foreach( _ := req.vaddr(VAddrBits-1, blockOffBits))
@@ -859,6 +863,8 @@ class MissEntry(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   io.main_pipe_req.valid := !s_mainpipe_req && (w_l2hint || w_grantlast)
   io.main_pipe_req.bits := DontCare
   io.main_pipe_req.bits.miss := true.B
+  io.main_pipe_req.bits.replace := false.B
+  io.main_pipe_req.bits.qos := req_primary_fire.qos
   io.main_pipe_req.bits.miss_id := io.id
   io.main_pipe_req.bits.probe := false.B
   io.main_pipe_req.bits.local_evict := false.B
@@ -1379,6 +1385,7 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
     io.spec_fabric.candidate(w).valid := request.valid && choice_valid && !address_busy
     io.spec_fabric.candidate(w).bits.vaddr := request.bits.vaddr
     io.spec_fabric.candidate(w).bits.paddr := get_block_addr(request.bits.paddr)
+    io.spec_fabric.candidate(w).bits.qos := request.bits.qos
     io.spec_fabric.candidate(w).bits.pc := request.bits.pc
     io.spec_fabric.candidate(w).bits.grow := request.bits.grow
     io.spec_fabric.candidate(w).bits.id := choice_id
@@ -1631,7 +1638,9 @@ class MissQueue(edge: TLEdgeOut, reqNum: Int)(implicit p: Parameters) extends DC
   }
 
   // amo's main pipe req out
-  arbiter(entries.map(_.io.main_pipe_req), io.main_pipe_req, Some("main_pipe_req"))
+  val refillArb = Module(new RRArbiter(new MainPipeReq, entries.size))
+  refillArb.io.in.zip(entries).foreach { case (port, entry) => port <> entry.io.main_pipe_req }
+  io.main_pipe_req <> refillArb.io.out
 
   io.probe.block := Cat(probe_block_vec).orR
   io.replace.block := Cat(

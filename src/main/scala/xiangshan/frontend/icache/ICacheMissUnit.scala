@@ -51,6 +51,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     // Tilelink
     val memAcquire: DecoupledIO[TLBundleA] = DecoupledIO(new TLBundleA(edge.bundle))
     val memGrant:   DecoupledIO[TLBundleD] = Flipped(DecoupledIO(new TLBundleD(edge.bundle)))
+    val qos = Input(new xiangshan.QosTag)
   }
 
   val io: ICacheMissUnitIO = IO(new ICacheMissUnitIO(edge))
@@ -103,6 +104,7 @@ class ICacheMissUnit(edge: TLEdgeOut)(implicit p: Parameters) extends ICacheModu
     mshr.io.lookUps(1).req.valid := io.prefetchReq.valid
     mshr.io.lookUps(1).req.bits  := io.prefetchReq.bits
     mshr.io.victimWay            := io.victim.resp.way
+    mshr.io.qos                  := io.qos
     if (mshr.isFetch) {
       mshr.io.flush := false.B
       mshr.io.req <> fetchDemux.io.out(i)

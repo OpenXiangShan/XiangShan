@@ -635,7 +635,14 @@ class StoreSetLoadUnitCheckDBEntry(implicit p: Parameters) extends XSBundle {
   val storeSqIdxValid = Bool()
 }
 
+class QosTag extends Bundle {
+  val rcid = UInt(4.W)
+  val mcid = UInt(6.W)
+  def ssqosid: UInt = Cat(mcid, rcid)
+}
+
 class CustomCSRCtrlIO(implicit p: Parameters) extends XSBundle {
+  val qos = Output(new QosTag)
   // Prefetcher
   val pfCtrl = Output(new PrefetchCtrl)
   // Load violation predictor

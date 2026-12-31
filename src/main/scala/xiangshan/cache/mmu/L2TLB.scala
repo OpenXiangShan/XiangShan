@@ -31,6 +31,7 @@ import xiangshan.backend.fu.{PMP, PMPChecker, PMPReqBundle, PMPRespBundle}
 import xiangshan.backend.fu.util.HasCSRConst
 import difftest._
 import xiangshan.tracertl.{TraceFakeDynPageTable, TraceFakeSatpPpn}
+import xscache.common.SsqosidField
 
 class L2TLB()(implicit p: Parameters) extends LazyModule with HasPtwConst {
   override def shouldBeInlined: Boolean = false
@@ -40,7 +41,7 @@ class L2TLB()(implicit p: Parameters) extends LazyModule with HasPtwConst {
       "ptw",
       sourceId = IdRange(0, MemReqWidth)
     )),
-    requestFields = Seq(ReqSourceField())
+    requestFields = Seq(ReqSourceField(), SsqosidField())
   )))
 
   lazy val module = new L2TLBImp(this)
@@ -572,6 +573,7 @@ class L2TLBImp(outer: L2TLB)(implicit p: Parameters) extends PtwModule(outer) wi
   )._2
   mem.a.bits := memRead
   mem.a.valid := mem_arb.io.out.valid && !flush && !wfiReq
+  mem.a.bits.user.lift(xscache.common.SsqosidKey).foreach(_ := io.qos.ssqosid)
   mem.a.bits.user.lift(ReqSourceKey).foreach(_ := MemReqSource.PTW.id.U)
   mem.d.ready := true.B
   // mem -> data buffer

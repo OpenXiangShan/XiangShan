@@ -426,6 +426,7 @@ class DCacheExtraMeta(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(load, mmio, lr/sc, atomics)
 class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 {
+  val qos = new xiangshan.QosTag
   /**
     * TODO:
     * remove data, mask, id, either cmd or instrtype
@@ -451,6 +452,7 @@ class DCacheWordReq(implicit p: Parameters) extends DCacheBundle
 // memory request in word granularity(store)
 class DCacheLineReq(implicit p: Parameters) extends DCacheBundle
 {
+  val qos = new xiangshan.QosTag
   val cmd    = UInt(M_SZ.W)
   val vaddr  = UInt(VAddrBits.W)
   val addr   = UInt(PAddrBits.W)
@@ -478,6 +480,7 @@ class DCacheWordReqWithVaddrAndPfFlag(implicit p: Parameters) extends DCacheWord
 
   def toDCacheWordReqWithVaddr() = {
     val res = Wire(new DCacheWordReqWithVaddr)
+    res.qos := qos
     res.vaddr := vaddr
     res.wline := wline
     res.cmd := cmd
@@ -860,7 +863,12 @@ class DCacheTopDownIO(implicit p: Parameters) extends DCacheBundle {
   val robHeadOtherReplay = Input(Bool())
 }
 
+class DCacheQosIO(implicit p: Parameters) extends DCacheBundle {
+  val prefetchTag = Input(new xiangshan.QosTag)
+}
+
 class DCacheIO(implicit p: Parameters) extends DCacheBundle {
+  val qos = new DCacheQosIO
   val hartId = Input(UInt(hartIdLen.W))
   val l2_pf_store_only = Input(Bool())
   val lsu = new DCacheToLsuIO
@@ -949,6 +957,7 @@ class DCacheSpecMissQueryIOBundle(implicit p: Parameters) extends DCacheBundle {
 }
 
 class DCacheSpecMissReq(implicit p: Parameters) extends MissTrackLine {
+  val qos = new xiangshan.QosTag
   val pc = UInt(VAddrBits.W)
   val grow = UInt(TLPermissions.aWidth.W)
 }
@@ -1002,6 +1011,7 @@ class DCache()(implicit p: Parameters) extends LazyModule with HasDCacheParamete
   val reqFields: Seq[BundleFieldBase] = Seq(
     PrefetchField(),
     ReqSourceField(),
+    xscache.common.SsqosidField(),
     VaddrField(VAddrBits - blockOffBits),
     MemBackTypeMMField(),
     MemPageTypeNCField()
@@ -1126,6 +1136,7 @@ class DCacheImp(outer: DCache) extends LazyModuleImp(outer) with HasDCacheParame
   val ldu = Seq.tabulate(LoadPipelineWidth)({ i => Module(new LoadPipe(i))})
   val stu = Seq.tabulate(StorePipelineWidth)({ i => Module(new StorePipe(i))})
   val mainPipe     = Module(new MainPipe)
+  mainPipe.io.prefetchTag := io.qos.prefetchTag
   // val refillPipe   = Module(new RefillPipe)
   val missQueue    = Module(new MissQueue(edge, MissReqPortCount))
   val probeQueue   = Module(new ProbeQueue(edge))

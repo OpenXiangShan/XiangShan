@@ -53,6 +53,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
     // RERI error reporting
     val error: Valid[RERIErrorInfo] = Output(Valid(new RERIErrorInfo))
     // backend/CSR
+    val qos = Input(new xiangshan.QosTag)
     val csrPfEnable: Bool = Input(Bool())
     // flush
     val fencei: Bool = Input(Bool())
@@ -153,6 +154,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
   prefetcher.io.fromFtq <> io.fromFtq.toPrefetch
 
   missUnit.io.hartId := io.hartId
+  missUnit.io.qos := io.qos
   missUnit.io.fencei := io.fencei
   missUnit.io.flush  := io.fromFtq.redirectFlush
   missUnit.io.wfi <> io.wfi

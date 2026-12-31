@@ -30,7 +30,7 @@ import freechips.rocketchip.tilelink.TLMasterParameters
 import freechips.rocketchip.tilelink.TLMasterPortParameters
 import org.chipsalliance.cde.config.Parameters
 import utility.ReqSourceField
-import xscache.common.AliasField
+import xscache.common.{AliasField, SsqosidField}
 import xscache.coupledL2.MemBackTypeMMField
 
 class ICache()(implicit p: Parameters) extends LazyModule with HasICacheParameters {
@@ -45,7 +45,8 @@ class ICache()(implicit p: Parameters) extends LazyModule with HasICacheParamete
       // distinguish between i/d cache
       ReqSourceField(),
       // tell L2 back type is main memory
-      MemBackTypeMMField()
+      MemBackTypeMMField(),
+      SsqosidField(),
     ) ++
       // resolve aliasing, refer to comments on AliasTagBits in trait HasICacheParameters
       AliasTagBits.map(AliasField).toSeq

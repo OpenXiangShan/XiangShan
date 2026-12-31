@@ -26,7 +26,7 @@ import utils._
 import utility._
 import utility.sram.SramBroadcastBundle
 import xscache.chi.{CHIDataCheckKey, CHILogger, CHIPoisonKey}
-import xscache.openLLC.{OpenLLC, OpenLLCParamKey, OpenNCB}
+import xscache.openLLC.{OpenLLC, OpenLLCBandwidthController, OpenLLCCapacityController, OpenLLCParamKey, OpenNCB}
 import xscache.openLLC.TargetBinder._
 import xs.utils.debug.{HardwareAssertionKey, HwaParams}
 import xs.utils.perf.{DebugOptions => ZJDebugOptions, DebugOptionsKey => ZJDebugOptionsKey}
@@ -97,6 +97,49 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 
   val nocMisc = Some(LazyModule(new MemMisc()))
   val misc: MemMisc = nocMisc.get
+
+  private val zhujiangNocConfig = Option.when(isZhuJiang) {
+    val params = soc.ZhuJiangParams.copy(
+      enableCapacity = misc.llcCapacityRange.isDefined,
+      enableBandwidth = misc.llcBandwidthRange.isDefined
+    )
+    ZhuJiangNoCTopology(NumCores, params, L3OuterBusWidth)
+  }
+  private val zhujiangMemNodes = zhujiangNocConfig.toSeq.flatMap(_.island.filter(_.nodeType == xijiang.NodeType.S))
+  private val openLLCParams = p.alterPartial {
+    case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
+      enableBandwidth = misc.llcBandwidthRange.isDefined,
+      hartIds = tiles.map(_.HartId),
+      FPGAPlatform = debugOpts.FPGAPlatform
+    )
+  }
+  val llcCapacity = misc.llcCapacityRange.map { address =>
+    val params = zhujiangNocConfig.fold(openLLCParams) { config =>
+      val directory = config.djParams
+      val homes = config.island.filter(_.nodeType == xijiang.NodeType.HF).map(_.bankId).distinct.size
+      require(directory.llcSets % directory.nrDirBank == 0)
+      p.alterPartial {
+        case OpenLLCParamKey => p(OpenLLCParamKey).copy(
+          ways = directory.llcWays,
+          sets = directory.llcSets / directory.nrDirBank,
+          banks = homes * directory.nrDirBank
+        )
+      }
+    }
+    val controller = LazyModule(new OpenLLCCapacityController(address)(params))
+    controller.node := TLBuffer() := misc.device_xbar.get
+    controller
+  }
+  val llcBandwidth = misc.llcBandwidthRange.map { address =>
+    val params = zhujiangNocConfig.fold(openLLCParams) { config =>
+      p.alterPartial {
+        case OpenLLCParamKey => p(OpenLLCParamKey).copy(banks = zhujiangMemNodes.size, beatBytes = config.beBits)
+      }
+    }
+    val controller = LazyModule(new OpenLLCBandwidthController(address)(params))
+    controller.node := TLBuffer() := misc.device_xbar.get
+    controller
+  }
 
   override lazy val tlManagers = List(
     misc.l3_xbar.map(_.asInstanceOf[TLNexusNode]),
@@ -240,27 +283,21 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
   }
 
-  private val zhujiangNocConfig = Option.when(isZhuJiang)(ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth))
   private val zhujiangCfgNodes = zhujiangNocConfig
     .map(_.island.filter(_.nodeType == xijiang.NodeType.HI))
     .getOrElse(Seq.empty)
-  private val zhujiangMemNodes = zhujiangNocConfig
-    .map(_.island.filter(_.nodeType == xijiang.NodeType.S))
-    .getOrElse(Seq.empty)
-  private val zhujiangMemOutstanding = zhujiangMemNodes.headOption
-    .map(_.outstanding)
-    .getOrElse(8)
+  val zhujiangMemMasters = zhujiangMemNodes.zipWithIndex.map { case (node, index) =>
+    AXI4MasterNode(Seq(AXI4MasterPortParameters(
+      masters = Seq(AXI4MasterParameters(
+        name = s"zhujiang-mem-$index",
+        id = IdRange(0, node.outstanding),
+        aligned = true,
+        maxFlight = Some(1)
+      ))
+    )))
+  }
 
-  val zhujiangMemMaster = Option.when(isZhuJiang)(AXI4MasterNode(Seq(AXI4MasterPortParameters(
-    masters = Seq(AXI4MasterParameters(
-      name = "zhujiang-mem",
-      id = IdRange(0, zhujiangMemOutstanding),
-      aligned = true,
-      maxFlight = Some(1)
-    ))
-  ))))
-
-  zhujiangMemMaster.foreach { master =>
+  zhujiangMemMasters.foreach { master =>
     misc.soc_xbar.get := master
   }
 
@@ -334,12 +371,13 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     val jtag_reset_sync = withClockAndReset(io.systemjtag.jtag.TCK, io.systemjtag.reset) { ResetGen() }
     val chi_openllc_opt = Option.when(isOpenLLC && !useExternalLLC) {
       withClockAndReset(io.clock, io.reset) {
-        Module(new OpenLLC()(p.alter((site, here, up) => {
-          case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
-            hartIds = tiles.map(_.HartId),
-            FPGAPlatform = debugOpts.FPGAPlatform
-          )
-        })))
+        val llc = Module(new OpenLLC()(openLLCParams))
+        llcCapacity.foreach(_.module.capacity <> llc.io.capacity.get)
+        llcBandwidth.foreach { controller =>
+          controller.module.events := llc.io.bandwidth.get
+          controller.module.control <> llc.io.readLimit.get
+        }
+        llc
       }
     }
     chi_extllc_opt.foreach { externalLLC =>
@@ -348,7 +386,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
     memory.viewAs[AXI4Bundle] <> misc.memory.elements.head._2
     val zhujiangParams = p.alterPartial {
-      case ZJParametersKey => ZhuJiangNoCTopology(NumCores, soc.ZhuJiangParams, L3OuterBusWidth)
+      case ZJParametersKey => zhujiangNocConfig.get
       case ZJPerfBackendKey => XiangShanUtilityPerfBackend
       case HardwareAssertionKey => HwaParams(enable = false)
       case ZJLogUtilsOptionsKey => ZJLogUtilsOptions(
@@ -378,7 +416,21 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
     val zhujiang_opt = Option.when(isZhuJiang)(
       withClockAndReset(io.clock, io.reset) {
-        Module(new Zhujiang()(zhujiangParams))
+        val zj = Module(new Zhujiang()(zhujiangParams))
+        llcCapacity.foreach { controller =>
+          val port = zj.capacity.get
+          val capacity = controller.module.capacity
+          require(capacity.occupancy.head.getWidth == port.occupancy.head.getWidth)
+          port.wayMasks := capacity.wayMasks
+          capacity.occupancy := port.occupancy
+          capacity.events := port.events
+        }
+        llcBandwidth.foreach { controller =>
+          val (control, events) = zhujiang.ZhuJiangBandwidth(zj.bandwidth.get)(zhujiangParams)
+          controller.module.control <> control
+          controller.module.events := events
+        }
+        zj
       }
     )
 
@@ -557,9 +609,10 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
         zj.io.ci := 0.U
         zj.io.dft := DontCare
         zj.io.ramctl := DontCare
-        val (zjMemAxi, _) = zhujiangMemMaster.get.out.head
-        connectZJToAXI4(zj.ddrIO.head, zjMemAxi)
-        zj.ddrIO.drop(1).foreach { axi => axi := DontCare }
+        require(zj.ddrIO.size == zhujiangMemMasters.size)
+        zj.ddrIO.zip(zhujiangMemMasters).foreach { case (ddr, master) =>
+          connectZJToAXI4(ddr, master.out.head._1)
+        }
         zj.cfgIO.zip(zhujiangCfgMasters).foreach { case (cfg, master) =>
           val (cfgAxi, _) = master.out.head
           connectZJToAXI4(cfg, cfgAxi)
