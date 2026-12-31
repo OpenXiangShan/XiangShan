@@ -210,7 +210,8 @@ object EntryBundles extends HasCircularQueuePtrHelper {
     val hasIQWakeupGet        = hasIQWakeup.getOrElse(0.U.asTypeOf(new CommonIQWakeupBundle))
     common.flushed            := status.robIdx.needFlush(commonIn.flush)
     val finalSuccess           = (if (params.isLdAddrIQ)
-                                    status.issueTimer === params.issueTimerMaxValue.U && og1Payload.lqIdx.get === commonIn.issueResp.lqIdx.get && commonIn.issueResp.finalSuccess
+                                    commonIn.issueResp.finalSuccess && (status.issueTimer === 1.U ||
+                                      status.issueTimer === params.issueTimerMaxValue.U && og1Payload.lqIdx.get === commonIn.issueResp.lqIdx.get)
                                   else
                                     commonIn.issueResp.finalSuccess)
     common.deqSuccess         := status.issued && finalSuccess && !common.srcLoadCancelVec.asUInt.orR

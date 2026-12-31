@@ -442,7 +442,21 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     })
     needAppendIQValidNumVec(iqDeqIdx) := (if (enableDispatchIQBalanceOpt) selIQNum else 0.U)
   }}
-  val issueQueueCountReg = VecInit(io.IQValidNumVec.zip(needAppendIQValidNumVec).map(x => RegNext(x._1 + x._2)))
+  // Steer ALU work away from a branch backlog when loads are also backed up.
+  val loadPressure = allExuParams.zip(io.IQValidNumVec).collect {
+    case (exu, count) if exu.hasLoadExu => count >= 8.U
+  }.foldLeft(false.B)(_ || _)
+  val issueQueueCountReg = VecInit(allExuParams.zipWithIndex.map { case (exu, i) =>
+    val pending = io.IQValidNumVec(i) + needAppendIQValidNumVec(i)
+    val queue = allIssueParams.find(_.exuBlockParams.contains(exu)).get
+    if (exu.hasAluFu && queue.exuBlockParams.exists(_.hasBrhFu)) {
+      val branch = queue.exuBlockParams.find(_.hasBrhFu).get
+      val busy = loadPressure && io.IQValidNumVec(allExuParams.indexOf(branch)) >= 8.U
+      RegNext(pending | (busy.asUInt << 3))
+    } else {
+      RegNext(pending)
+    }
+  })
   val issueQueueCountAddEnq = VecInit(issueQueueCountReg.zip(needAppendIQValidNumVec).map(x => x._1 + x._2))
   val minIQSelAll = Wire(Vec(needMultiExu.size, Vec(renameWidth, Vec(issueQueueNum, Bool()))))
   needMultiExu.zipWithIndex.map{ case ((fus, exuidx), needMultiExuidx) => {

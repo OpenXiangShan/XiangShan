@@ -697,7 +697,9 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       // refs
       val sinkData = toExu(i)(j).bits
       // assign
-      toExu(i)(j).valid := s1_toExuValid(i)(j) && !og1FailedVec2(i)(j)
+      // Load arbitration uses valid to prioritize older loads over younger replays.
+      toExu(i)(j).valid := (if (sinkData.exuParams.hasLoadFu) s1_toExuValid(i)(j)
+                            else s1_toExuValid(i)(j) && !og1FailedVec2(i)(j))
       s1_toExuReady(i)(j) := toExu(i)(j).ready
       sinkData := s1_toExuData(i)(j)
       // s1Reg --[Ctrl]--> exu(s1) ---------- end

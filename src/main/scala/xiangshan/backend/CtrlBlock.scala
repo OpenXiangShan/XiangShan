@@ -586,8 +586,8 @@ class CtrlBlockImp(
     decodeFromFrontend(i).ready := decodeFromFrontend(0).valid && !decodeBufValid(0) && decodeFromFrontend(i).valid && !decode.in.redirect.valid
     decodeIn.bits := Mux(decodeBufValid(i), decodeBufBits(i), decodeConnectFromFrontend(i))
   }
-  /** no valid instr in decode buffer && no valid instr from frontend --> can accept new instr from frontend */
-  io.frontend.toIBuf.decodeCanAccept := !decodeBufValid(0) || !decodeFromFrontend(0).valid
+  // The IBuffer handles its empty output slots locally to keep ready independent of valid.
+  io.frontend.toIBuf.decodeCanAccept := !decodeBufValid(0)
 
   Seq(
     rename.io.intReadPorts -> decode.out.intRat,

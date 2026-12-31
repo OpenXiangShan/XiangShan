@@ -505,21 +505,21 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
     io.fromFpExuBlockOut.get.flatten.map(_.ready := true.B)
     for (i <- 0 until exuBlock.io.in.length) {
       for (j <- 0 until exuBlock.io.in(i).length) {
-        val shouldLdCancel = LoadShouldCancel(bypassNetwork.io.toExus.int(i)(j).bits.ctrl.loadDependency, io.ldCancel)
-        val rightOut = Wire(chiselTypeOf(exuBlock.io.in(i)(j)))
-        // no block for uops to exu, when idiv busy, use og1 resp
-        rightOut.ready := true.B
-        NewPipelineConnect(
-          bypassNetwork.io.toExus.int(i)(j), rightOut, rightOut.fire,
-          Mux(
-            bypassNetwork.io.toExus.int(i)(j).valid,
-            bypassNetwork.io.toExus.int(i)(j).bits.robIdx.needFlush(flushCopyRegVec.last) || shouldLdCancel,
-            false.B
-          ),
-          Option(s"pipeTo${rightOut.bits.params.name}")
-        )
-        exuBlock.io.in(i)(j).valid := rightOut.valid
-        exuBlock.io.in(i)(j).bits := rightOut.bits
+        val in = bypassNetwork.io.toExus.int(i)(j)
+        val out = exuBlock.io.in(i)(j)
+        val shouldLdCancel = LoadShouldCancel(in.bits.ctrl.loadDependency, io.ldCancel)
+        val kill = in.bits.robIdx.needFlush(flushCopyRegVec.last) || shouldLdCancel
+        if (out.bits.params.hasBrhFu && !out.bits.params.writeIntRf) {
+          // Branch-only units have no result to forward back into the operand network.
+          out.valid := in.valid && !kill
+          out.bits := in.bits
+        } else {
+          val rightOut = Wire(chiselTypeOf(out))
+          rightOut.ready := true.B
+          NewPipelineConnect(in, rightOut, rightOut.fire, in.valid && kill, Option(s"pipeTo${out.bits.params.name}"))
+          out.valid := rightOut.valid
+          out.bits := rightOut.bits
+        }
         val ldCancelResp = !exuBlock.io.in(i)(j).bits.params.needUncertainWakeup.B || !shouldLdCancel
         bypassNetwork.io.toExus.int(i)(j).ready := exuBlock.io.in(i)(j).ready && ldCancelResp
       }
@@ -532,33 +532,37 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
       for (j <- toMem(i).indices) {
         val toMemExuInput = bypassNetwork.io.toExus.int(firstMemExu + i)(j)
         val shouldLdCancel = LoadShouldCancel(toMemExuInput.bits.ctrl.loadDependency, io.ldCancel)
-        toMemExuInput.ready := true.B
-        val toMemValidAfterCancel = toMemExuInput.valid && !(toMemExuInput.bits.robIdx.needFlush(flushCopyRegVec.last) || shouldLdCancel)
-        toMem(i)(j).valid := RegNext(toMemValidAfterCancel)
-        toMem(i)(j).bits := RegNext(toMemExuInput.bits)
-        if (toMem(i)(j).bits.params.hasLoadFu){
-          val toMemValidReg = RegInit(Bool(), false.B)
-          toMemExuInput.ready := toMem(i)(j).ready || !toMemValidReg
-          toMemValidReg := toMemValidAfterCancel && (!toMemValidReg || toMem(i)(j).fire) ||
-                           toMemValidReg && !toMem(i)(j).fire && !toMem(i)(j).bits.robIdx.needFlush(flushCopyRegVec.last)
-          toMem(i)(j).valid := toMemValidReg
-          toMem(i)(j).bits := RegEnable(toMemExuInput.bits, toMemValidAfterCancel && (!toMem(i)(j).valid || toMem(i)(j).fire))
-        }
         val thisIQ = issueQueues.filter(x => x.param.allExuParams.contains(toMem(i)(j).bits.params)).head
+        val valid = toMemExuInput.valid && !toMemExuInput.bits.robIdx.needFlush(flushCopyRegVec.last) && !shouldLdCancel
+        if (toMem(i)(j).bits.params.hasLoadFu) {
+          // Bypass the holding register while it is empty. Queue a new load on a stall or a simultaneous drain.
+          val held = RegInit(false.B)
+          val take = valid && toMemExuInput.ready && (held || !toMem(i)(j).ready)
+          val payload = RegEnable(toMemExuInput.bits, take)
+          toMemExuInput.ready := !held || toMem(i)(j).ready
+          toMem(i)(j).valid := held || valid
+          toMem(i)(j).bits := Mux(held, payload, toMemExuInput.bits)
+          held := take || (held && !toMem(i)(j).ready && !payload.robIdx.needFlush(flushCopyRegVec.last))
+
+          // Direct requests complete at OG1. Buffered requests retain the tagged response.
+          thisIQ.io.og1Resp(j).finalSuccess := !held && toMem(i)(j).fire
+          val resp = thisIQ.io.snResp.get(j)
+          resp.failed := false.B
+          resp.finalSuccess := held && toMem(i)(j).ready
+          resp.fuType := payload.ctrl.fuType
+          resp.isFmac := false.B
+          resp.lqIdx.foreach(_ := payload.lqIdx.get)
+        } else {
+          toMemExuInput.ready := true.B
+          toMem(i)(j).valid := RegNext(valid)
+          toMem(i)(j).bits := RegNext(toMemExuInput.bits)
+        }
         if (thisIQ.io.s0Resp.nonEmpty) {
           thisIQ.io.s0Resp.get(j).failed := toMem(i)(j).valid && !toMem(i)(j).ready
           thisIQ.io.s0Resp.get(j).finalSuccess := toMem(i)(j).fire && !(thisIQ.param.isStAddrIQ || thisIQ.param.isStdIQ).B
           thisIQ.io.s0Resp.get(j).fuType := toMem(i)(j).bits.ctrl.fuType
           thisIQ.io.s0Resp.get(j).lqIdx.foreach(_ := 0.U.asTypeOf(new LqPtr))
           thisIQ.io.s0Resp.get(j).isFmac := false.B
-        }
-        // for intRegion's loadUnit
-        if (thisIQ.io.snResp.nonEmpty) {
-          thisIQ.io.snResp.get(j).failed := false.B
-          thisIQ.io.snResp.get(j).finalSuccess := toMem(i)(j).fire && !(thisIQ.param.isStAddrIQ || thisIQ.param.isStdIQ).B
-          thisIQ.io.snResp.get(j).fuType := toMem(i)(j).bits.ctrl.fuType
-          thisIQ.io.snResp.get(j).lqIdx.foreach(_ := toMem(i)(j).bits.lqIdx.get)
-          thisIQ.io.snResp.get(j).isFmac := false.B
         }
       }
     }
@@ -796,9 +800,8 @@ class Region(val params: SchdBlockParams)(implicit p: Parameters) extends XSModu
       out
     }).toSeq
     val oldestOneHot = Redirect.selectOldestRedirect(exuRedirects)
-    val oldestExuRedirect = Mux1H(oldestOneHot, exuRedirects)
-    io.wbDataPathToCtrlBlock.delayedOldestExuRedirect.get.valid := RegNext(oldestExuRedirect.valid)
-    io.wbDataPathToCtrlBlock.delayedOldestExuRedirect.get.bits  := RegEnable(oldestExuRedirect.bits, oldestExuRedirect.valid)
+    // The redirect generator registers the winner after arbitration with load replay.
+    io.wbDataPathToCtrlBlock.delayedOldestExuRedirect.get := Mux1H(oldestOneHot, exuRedirects)
   }
   io.IQValidNumVec := issueQueues.filter(x => x.param.StdCnt == 0 && x.param.VStdCnt == 0).map(_.io.validCntDeqVec).flatten
   io.og0Cancel := dataPath.io.og0Cancel

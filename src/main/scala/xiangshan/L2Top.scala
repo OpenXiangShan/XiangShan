@@ -90,7 +90,11 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
   val sep_tl_port_opt = Option.when(SeperateBus != top.SeperatedBusType.NONE)(TLTempNode())
 
   val misc_l2_pmu = BusPerfMonitor(name = "Misc_L2", enable = !debugOpts.FPGAPlatform) // l1D & l1I & PTW
-  val xbar_l2_buffer = TLBuffer()
+  // The private L1 and PTW buffers already decouple these channels.
+  val xbar_l2_buffer = TLBuffer(
+    a = BufferParams.none, b = BufferParams.default, c = BufferParams.default,
+    d = BufferParams.default, e = BufferParams.default
+  )
 
   val enbale_tllog = !debugOpts.FPGAPlatform && debugOpts.AlwaysBasicDB
   val l1d_logger = Seq.tabulate(numMemChannelsFromDcache)(i =>
