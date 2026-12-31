@@ -83,6 +83,20 @@ class ExtExecIO(implicit p: Parameters) extends XSBundle {
   }
 }
 
+/** Decode rdata from addr combinationally. On wen, addr and wdata refer to the previous cycle's request. */
+class ExtCsrAccessIO(implicit p: Parameters) extends XSBundle {
+  val addr  = Input(UInt(12.W))
+  val ren   = Input(Bool())
+  val wen   = Input(Bool())
+  val wdata = Input(UInt(XLEN.W))
+  val rdata = Output(UInt(XLEN.W))
+}
+
+object ExtCsrAccessIO {
+  def corePort(implicit p: Parameters): Option[ExtCsrAccessIO] =
+    Option.when(CoreExtPluginsKey.extCsrAddrs.nonEmpty)(Flipped(new ExtCsrAccessIO))
+}
+
 /** ROB commit observation bundle for core-level extension units */
 class ExtRobCommitIO(implicit p: Parameters) extends XSBundle {
   val isCommit    = Bool()
@@ -98,8 +112,10 @@ class ExtRobCommitIO(implicit p: Parameters) extends XSBundle {
 class CoreExtIO(
   hasExec:    Boolean,
   hasTlbPort: Boolean = false,
+  hasCsr:     Boolean = false,
 )(implicit p: Parameters) extends XSBundle {
   val exec      = Option.when(hasExec)(Flipped(new ExtExecIO))
+  val csr       = Option.when(hasCsr)(new ExtCsrAccessIO)
   val robCommit = Input(new ExtRobCommitIO)
   val redirect  = Input(ValidIO(new Redirect))
   val sfence    = Input(Bool())
@@ -110,6 +126,7 @@ class CoreExtIO(
 
   def tieOffPluginOutputs(): Unit = {
     exec.foreach(_.tieOffResponder())
+    csr.foreach(_.rdata := 0.U)
     flushSb := false.B
     tlbPort.foreach { t =>
       t.req.foreach { req =>
@@ -130,6 +147,9 @@ trait CoreExtPlugin {
   /** Whether to enable an additional L2TLB/PTW client port for this plugin */
   def enableL2TlbPort: Boolean = false
 
+  /** CSR addresses implemented by this plugin. */
+  def extCsrAddrs: Seq[Int] = Nil
+
   /** Register custom instructions for SimpleDecodeChannel. */
   def isaExtensions(implicit p: Parameters): Seq[CustomExt] = Nil
 
@@ -146,7 +166,13 @@ trait CoreExtPlugin {
   def onTileImpElaborated(tile: XSTile#XSTileImp)(implicit p: Parameters): Unit = {}
 }
 
-case object CoreExtPluginsKey extends Field[Seq[CoreExtPlugin]](Nil)
+case object CoreExtPluginsKey extends Field[Seq[CoreExtPlugin]](Nil) {
+  def extCsrAddrs(implicit p: Parameters): Seq[Int] = {
+    val providers = p(this).filter(_.extCsrAddrs.nonEmpty)
+    require(providers.size <= 1, "Only one CoreExtPlugin may provide extension CSRs")
+    providers.flatMap(_.extCsrAddrs)
+  }
+}
 
 /** Composable CDE Config mixin that registers a CoreExtPlugin and enables core resources when required. */
 class WithCoreExtPlugin(plugin: CoreExtPlugin) extends Config((_, _, up) => {
@@ -215,10 +241,12 @@ object ExtCoreHelper {
         val extIO = Wire(new CoreExtIO(
           hasExec    = hasExec,
           hasTlbPort = hasTlbPort,
+          hasCsr     = plugin.extCsrAddrs.nonEmpty,
         ))
         extIO.tieOffPluginOutputs()
 
         extIO.exec.foreach(e => core.backend.io.extExec.get <> e)
+        extIO.csr.foreach(c => core.backend.io.extCsr.get <> c)
         extIO.robCommit  := core.backend.io.extRobCommit.get
         extIO.redirect   := core.backend.io.mem.redirect
         extIO.sfence     := (if (hasTlbPort) core.memBlock.io.extSfence.get else extSfence)

@@ -16,6 +16,7 @@ import xiangshan.backend.fu.fpu.Bundles.Frm
 import xiangshan.backend.fu.vector.Bundles.{Vl, Vstart, Vxrm, Vxsat}
 import xiangshan.backend.fu.wrapper.CSRToDecode
 import xiangshan._
+import xiangshan.ext.{CoreExtPluginsKey, ExtCsrAccessIO}
 import xiangshan.backend.fu.PerfCounterIO
 import xiangshan.backend.fu.util.CSRConst
 import xiangshan.backend.trace._
@@ -168,6 +169,7 @@ class NewCSR(implicit val p: Parameters) extends Module
       val busy = Bool()
     })
 
+    val extCsr = ExtCsrAccessIO.corePort
     val perf = Input(new PerfCounterIO)
 
     /** Output should be a DecoupledIO, since now CSR writing to integer register file might be blocked (by arbiter) */
@@ -340,7 +342,13 @@ class NewCSR(implicit val p: Parameters) extends Module
   dontTouch(gitCommitSHA)
   dontTouch(gitDirty)
 
-  private val wenLegal = permitMod.io.out.hasLegalWen
+  private val extCsrAddrs = CoreExtPluginsKey.extCsrAddrs
+  require(extCsrAddrs.distinct.size == extCsrAddrs.size, "Duplicate extension CSR addresses")
+  extCsrAddrs.foreach { id =>
+    require(id >= 0 && id < 4096, s"Extension CSR address $id must fit in 12 bits")
+  }
+  private val extCsrHit = extCsrAddrs.map(addr === _.U).foldLeft(false.B)(_ || _)
+  private val wenLegal = permitMod.io.out.hasLegalWen && !extCsrHit
 
   val legalSret  = permitMod.io.out.hasLegalSret
   val legalMret  = permitMod.io.out.hasLegalMret
@@ -477,6 +485,20 @@ class NewCSR(implicit val p: Parameters) extends Module
   pmaEntryMod.io.in.wen   := wenLegalReg
   pmaEntryMod.io.in.addr  := addr
   pmaEntryMod.io.in.wdata := wdata
+
+  extCsrAddrs.foreach { id =>
+    require(!csrRwMap.contains(id), f"Extension CSR 0x$id%03x overlaps a native CSR")
+  }
+  private val extRead = io.extCsr.map { csr =>
+    val access = io.in.fire && extCsrHit && !redirectFlush &&
+      !permitMod.io.out.EX_II && !permitMod.io.out.EX_VI
+    val write = access && wen
+    csr.ren := access && ren
+    csr.wen := RegNext(write, false.B) && !redirectFlush
+    csr.addr := Mux(csr.wen, RegEnable(addr, write), addr)
+    csr.wdata := wdata
+    extCsrHit -> csr.rdata
+  }
 
   // Todo: all wen and wdata of CSRModule assigned in this for loop
   for ((id, (wBundle, _)) <- csrRwMap) {
@@ -1071,7 +1093,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     } else {
       (raddr === id.U) -> rdata
     }
-  })
+  } ++ extRead)
 
   private val rwMask = 0xc00
   private val csrOutMapFilter = csrOutMap.filter { case (id, _) => (id & rwMask) != rwMask }
@@ -1084,9 +1106,10 @@ class NewCSR(implicit val p: Parameters) extends Module
     } else {
       (raddr === id.U) -> regOut
     }
-  })
+  } ++ extRead)
 
-  private val noCSRIllegal = (ren || wen) && Cat(csrRwMap.keys.toSeq.sorted.map(csrAddr => !(addr === csrAddr.U))).andR
+  private val noCSRIllegal = (ren || wen) && !extCsrHit &&
+    Cat(csrRwMap.keys.toSeq.sorted.map(csrAddr => !(addr === csrAddr.U))).andR
 
   private val noCSRIllegalReg = RegEnable(noCSRIllegal, ren || wen)
 

@@ -176,6 +176,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
     sink := source
   }
 
+  csrOut.extCsr.zip(csrMod.io.extCsr).foreach { case (outer, inner) => outer <> inner }
   csrMod.io.fromVecExcpMod.busy := io.csrin.get.fromVecExcpMod.busy
 
   csrMod.io.perf  := csrIn.perf

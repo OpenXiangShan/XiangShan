@@ -31,6 +31,7 @@ import system.HasSoCParameter
 import utility._
 import utility.sram.SramBroadcastBundle
 import xiangshan._
+import xiangshan.ext.{CoreExtPluginsKey, ExtCsrAccessIO}
 import xiangshan.backend.Bundles._
 import xiangshan.backend.ctrlblock.{DebugLSIO, LsTopdownInfo}
 import xiangshan.backend.datapath.DataConfig.{FpData, IntData, VecData}
@@ -574,6 +575,7 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   csrio.perf.retiredInstr := rob2csr.perfinfo.retiredInstr
   private val fenceio = intRegion.io.fenceio.get
   io.fenceio <> fenceio
+  io.extCsr.zip(csrio.extCsr).foreach { case (out, in) => out <> in }
   io.extExec.zip(intRegion.io.extExec).foreach { case (out, in) => out <> in }
   io.extRobCommit.zip(ctrlBlock.io.extRobCommit).foreach { case (out, in) => out := in }
 
@@ -878,8 +880,11 @@ class BackendIO(implicit p: Parameters, params: BackendParams) extends XSBundle 
   val topDownInfo = new TopDownInfo
   val dft = Option.when(hasDFT)(Input(new SramBroadcastBundle))
   val dft_reset = Option.when(hasMbist)(Input(new DFTResetSignals()))
+  val extCsr = Option.when(CoreExtPluginsKey.extCsrAddrs.nonEmpty)(
+    Flipped(new ExtCsrAccessIO)
+  )
   val extExec = Option.when(params.intSchdParams.exists(_.hasExtProxy))(new xiangshan.ext.ExtExecIO)
-  val extRobCommit = Option.when(p(xiangshan.ext.CoreExtPluginsKey).nonEmpty)(
+  val extRobCommit = Option.when(p(CoreExtPluginsKey).nonEmpty)(
     Output(new xiangshan.ext.ExtRobCommitIO)
   )
 }
