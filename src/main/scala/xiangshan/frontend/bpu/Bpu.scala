@@ -953,7 +953,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     BpuPredictionSource.Stage3.getValidSeq(s3_perfMeta.bpSource.s3Source)
   )
 
-  if (!env.FPGAPlatform) {
+  if (!env.FPGAPlatform) VerificationLayers.perf {
     val source               = s3_perfMeta.bpSource
     val s1Prediction         = s3_perfMeta.s1Prediction
     val s2Prediction         = s3_perfMeta.s2Prediction
