@@ -133,7 +133,7 @@ class PrefetcherWrapper(implicit p: Parameters) extends PrefetchModule {
   val hermesL1Enable = Constantin.createRecord(
     s"hermesL1Enable$hartId", initValue = 0
   )
-  hermesL1.io.enable := l1D_pf_enable && hermesL1Enable.orR
+  hermesL1.io.enable := l1D_pf_enable && hermesL1Enable.orR && p(xscache.coupledL2.HermesDdrDefault).B
   hermesL1.io.snPrefetchBlocked := io.l2_fdbk_pf_ctrl.snPrefetchBlocked
   hermesL1.io.snPrefetchRetry := io.l2_fdbk_pf_ctrl.snPrefetchRetry &&
     !io.l2_fdbk_pf_ctrl.snPrefetchRetryStream

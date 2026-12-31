@@ -1049,8 +1049,8 @@ class L1Prefetcher(implicit p: Parameters) extends BasePrefecher with HasStreamP
   val stream_bit_vec_array = Module(new StreamBitVectorArray)
   val pf_queue_filter = Module(new MutiLevelPrefetchFilter)
   val streamDdrEnable = Constantin.createRecord(
-    s"streamDdrPrefetchEnable${p(XSCoreParamsKey).HartId}", initValue = !p(xscache.coupledL2.HermesDdrDefault)
-  )
+    s"streamDdrPrefetchEnable${p(XSCoreParamsKey).HartId}", initValue = false
+  ) && p(xscache.coupledL2.HermesDdrDefault).B
 
   // for now, if the stream is disabled, train and prefetch process will continue, without sending out and reqs
   // Stream 0, Stride 1

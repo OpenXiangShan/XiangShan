@@ -26,7 +26,7 @@ on:
         description: L3 cache implementation (OpenLLC or ZhuJiang)
         required: false
         type: string
-        default: OpenLLC
+        default: ZhuJiang
       benchmark_type:
         description: Benchmark profile selected by perf-trigger
         required: false
@@ -266,11 +266,16 @@ jobs:
             fi
             python3 "$GSIM_BUILD_EMU_SCRIPT" "${BUILD_ARGS[@]}"
           else
+            MEMORY_ARGS=(--dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3)
+            if [[ "${{ inputs.xs_config }}" == DefaultConfig && "$LLC" == ZhuJiang && "${{ inputs.emulator }}" == grhsim ]]; then
+              MEMORY_ARGS=(--with-yuquan)
+              test -r YuQuan/simulation/Makefile.difftest.mk
+            fi
             if [ ! -e "$SPEC_DIR/emu-${{ inputs.emulator }}" ]; then
               python3 "$GITHUB_WORKSPACE/scripts/xiangshan.py" --build \
                 --config "${{ inputs.xs_config }}" \
                 --num-cores "$NUM_CORES" --llc "$LLC" \
-                --dramsim3 /nfs/home/share/ci-workloads/DRAMsim3 --with-dramsim3 \
+                "${MEMORY_ARGS[@]}" \
                 --threads ${{ inputs.emulator == 'verilator' && 8 || 1 }} \
                 --pgo "$GITHUB_WORKSPACE/ready-to-run/coremark-2-iteration.bin" \
                 --llvm-profdata llvm-profdata --trace-fst \

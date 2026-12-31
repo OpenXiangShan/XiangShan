@@ -108,6 +108,11 @@ class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterf
     "MCSim and YuQuan DDR memory backends are mutually exclusive"
   )
 
+  val hermesDefault = p(xscache.coupledL2.HermesDdrDefault)
+  require(!hermesDefault || debugOpts.UseYuQuan, "Hermes DDR hints require YuQuan")
+  println(s"[DDR config] LLC=${p(SoCParamsKey).LLC} YuQuan=${debugOpts.UseYuQuan} " +
+    s"DRAMsim3=${debugOpts.UseDRAMSim} HermesL2Default=$hermesDefault StreamDdrDefault=false")
+
   val l_soc = LazyModule(new XSTop())
   val soc = Module(l_soc.module)
   // Don't allow the top-level signals to be optimized out,
