@@ -372,6 +372,12 @@ comp:
 	mill -i 'xiangshan[$(CHISEL_VERSION)].compile'
 	mill -i 'xiangshan[$(CHISEL_VERSION)].test.compile'
 
+# Difftest FileControl writes to NOOP_HOME/build/generated-src, independently
+# of --target-dir. Keep out-of-tree synthesis from replacing the emulator ABI.
+ifneq ($(abspath $(BUILD_DIR)),$(abspath ./build))
+$(TOP_V): export NOOP_HOME := $(abspath $(BUILD_DIR))
+endif
+
 $(TOP_V): $(SCALA_FILE)
 	mkdir -p $(@D)
 	$(TIME_CMD) mill -i $(MILL_BUILD_ARGS) 'xiangshan[$(CHISEL_VERSION)].runMain' $(FPGATOP) \
@@ -423,6 +429,9 @@ init:
 	git submodule update --init $(GIT_FORCE_FLAG)
 	cd rocket-chip && git submodule update --init $(GIT_FORCE_FLAG) cde hardfloat
 	cd XSCache && git submodule update --init $(GIT_FORCE_FLAG) OpenNCB ZhuJiang
+	cd XSAICache && git submodule update --init $(GIT_FORCE_FLAG) OpenNCB ZhuJiang
+	cd XSAISubSys && git submodule update --init $(GIT_FORCE_FLAG) dependencies/CUTE
+	bash scripts/xsai/apply-patches.sh
 
 # Initialize necessary submodules (force)
 #   This ensure that all submodules files are checked out to the correct commit. Good for CI.

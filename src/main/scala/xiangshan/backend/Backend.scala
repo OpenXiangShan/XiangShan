@@ -880,9 +880,7 @@ class BackendIO(implicit p: Parameters, params: BackendParams) extends XSBundle 
   val topDownInfo = new TopDownInfo
   val dft = Option.when(hasDFT)(Input(new SramBroadcastBundle))
   val dft_reset = Option.when(hasMbist)(Input(new DFTResetSignals()))
-  val extCsr = Option.when(CoreExtPluginsKey.extCsrAddrs.nonEmpty)(
-    Flipped(new ExtCsrAccessIO)
-  )
+  val extCsr = ExtCsrAccessIO.corePort
   val extExec = Option.when(params.intSchdParams.exists(_.hasExtProxy))(new xiangshan.ext.ExtExecIO)
   val extRobCommit = Option.when(p(CoreExtPluginsKey).nonEmpty)(
     Output(new xiangshan.ext.ExtRobCommitIO)

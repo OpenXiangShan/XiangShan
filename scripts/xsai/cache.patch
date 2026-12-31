@@ -1,0 +1,132 @@
+diff --git a/src/main/scala/coupledL2/Common.scala b/src/main/scala/coupledL2/Common.scala
+index f97b350..2d0d7aa 100644
+--- a/src/main/scala/coupledL2/Common.scala
++++ b/src/main/scala/coupledL2/Common.scala
+@@ -435,6 +435,10 @@ class PrefetchRecv extends Bundle {
+   val pf_en = Bool()
+ }
+ 
++class L2PrefetchRecv extends PrefetchRecv {
++  val needT = Bool()
++}
++
+ // custom l2 - l1 prefetch control interface
+ class L2ToL1PfCtrl extends Bundle {
+   val streamDegree = UInt(2.W)
+diff --git a/src/main/scala/coupledL2/CoupledL2.scala b/src/main/scala/coupledL2/CoupledL2.scala
+index 37c7868..cf234c8 100644
+--- a/src/main/scala/coupledL2/CoupledL2.scala
++++ b/src/main/scala/coupledL2/CoupledL2.scala
+@@ -341,16 +341,16 @@ abstract class CoupledL2Module(implicit val p: Parameters) extends Module
+   with HasCoupledL2Parameters
+   with HasCHIMsgParameters
+ 
+-class CoupledL2(implicit p: Parameters) extends LazyModule with HasCoupledL2Parameters {
++class CoupledL2(enableL3Prefetch: Boolean = true)(implicit p: Parameters) extends LazyModule with HasCoupledL2Parameters {
+ 
+   val xfer = TransferSizes(blockBytes, blockBytes)
+   val atom = TransferSizes(1, cacheParams.channelBytes.d.get)
+   val access = TransferSizes(1, blockBytes)
+ 
+-  val pf_recv_node: Option[BundleBridgeSink[PrefetchRecv]] =
+-    if(hasReceiver) Some(BundleBridgeSink(Some(() => new PrefetchRecv))) else None
++  val pf_recv_node: Option[BundleBridgeSink[L2PrefetchRecv]] =
++    if(hasReceiver) Some(BundleBridgeSink(Some(() => new L2PrefetchRecv))) else None
+   val l3_pf_recv_node: Option[BundleBridgeSink[PrefetchRecv]] =
+-    if(hasReceiver) Some(BundleBridgeSink(Some(() => new PrefetchRecv))) else None
++    if(hasReceiver && enableL3Prefetch) Some(BundleBridgeSink(Some(() => new PrefetchRecv))) else None
+ 
+   val addressRange = Seq(AddressSet(0x00000000L, 0xffffffffffffL)) // TODO: parameterize this
+   val managerParameters = TLSlavePortParameters.v1(
+@@ -565,9 +565,11 @@ class CoupledL2(implicit p: Parameters) extends LazyModule with HasCoupledL2Para
+     }
+     pf_recv_node match {
+       case Some(x) =>
+-        prefetcher.get.io.recv_addr.valid := x.in.head._1.addr_valid
+-        prefetcher.get.io.recv_addr.bits.addr := x.in.head._1.addr
+-        prefetcher.get.io.recv_addr.bits.pfSource := x.in.head._1.pf_source
++        val request = x.in.head._1
++        prefetcher.get.io.recv_addr.valid := request.addr_valid
++        prefetcher.get.io.recv_addr.bits.addr := request.addr
++        prefetcher.get.io.recv_addr.bits.pfSource := request.pf_source
++        prefetcher.get.io.recv_addr.bits.needT := request.needT
+       case None =>
+         prefetcher.foreach{
+           p =>
+diff --git a/src/main/scala/coupledL2/prefetch/MatrixPrefetcher.scala b/src/main/scala/coupledL2/prefetch/MatrixPrefetcher.scala
+index 7f0d34c..b1849ac 100644
+--- a/src/main/scala/coupledL2/prefetch/MatrixPrefetcher.scala
++++ b/src/main/scala/coupledL2/prefetch/MatrixPrefetcher.scala
+@@ -66,6 +66,7 @@ class MatrixPrefetchControl extends Bundle {
+   val retire = Valid(UInt(MatrixPrefetchTagCodec.width.W))
+   val cStoreStart = Valid(UInt(MatrixPrefetchTagCodec.width.W))
+   val cStoreEnd = Valid(UInt(MatrixPrefetchTagCodec.width.W))
++  val compute = Valid(UInt(MatrixPrefetchTagCodec.width.W))
+ }
+ 
+ private[prefetch] object FullPriorityOneHot {
+diff --git a/src/main/scala/coupledL2/prefetch/PrefetchReceiver.scala b/src/main/scala/coupledL2/prefetch/PrefetchReceiver.scala
+index b8ddaca..6a3bcc0 100644
+--- a/src/main/scala/coupledL2/prefetch/PrefetchReceiver.scala
++++ b/src/main/scala/coupledL2/prefetch/PrefetchReceiver.scala
+@@ -33,13 +33,18 @@ case class PrefetchReceiverParams(n: Int = 32) extends PrefetchParameters {
+   override val inflightEntries: Int = n
+ }
+ 
++class PrefetchReceiverReq extends Bundle {
++  val addr = UInt(64.W)
++  val pfSource = UInt(MemReqSource.reqSourceBits.W)
++  val needT = Bool()
++
++  def isSbuffer: Bool = needT && pfSource === MemReqSource.NoWhere.id.U
++}
++
+ class PrefetchReceiver()(implicit p: Parameters) extends PrefetchModule {
+   val io = IO(new Bundle {
+     val enable = Input(Bool())
+-    val recv_addr = Flipped(ValidIO(new Bundle() {
+-      val addr = UInt(64.W)
+-      val pfSource = UInt(MemReqSource.reqSourceBits.W)
+-    }))
++    val recv_addr = Flipped(ValidIO(new PrefetchReceiverReq))
+     val req = DecoupledIO(new PrefetchReq)
+    })
+ 
+@@ -47,11 +52,11 @@ class PrefetchReceiver()(implicit p: Parameters) extends PrefetchModule {
+   private val cstEnable = Constantin.createRecord("pfRcv_enable"+cacheParams.hartId.toString, initValue = 1)
+   val enable = io.enable && cstEnable.orR
+ 
+-  io.req.valid := enable && io.recv_addr.valid
++  io.req.valid := io.recv_addr.valid && (enable || io.recv_addr.bits.isSbuffer)
+   io.req.bits.tag := parseFullAddress(io.recv_addr.bits.addr)._1
+   io.req.bits.set := parseFullAddress(io.recv_addr.bits.addr)._2
+   io.req.bits.vaddr.foreach(_ := 0.U)
+-  io.req.bits.needT := false.B
++  io.req.bits.needT := io.recv_addr.bits.needT
+   io.req.bits.source := 0.U // TODO: ensure source 0 is dcache
+   io.req.bits.pfSource := io.recv_addr.bits.pfSource
+   io.req.bits.cdpPfDepth.foreach(_ := 0.U)
+diff --git a/src/main/scala/coupledL2/prefetch/Prefetcher.scala b/src/main/scala/coupledL2/prefetch/Prefetcher.scala
+index 25c279f..b386808 100644
+--- a/src/main/scala/coupledL2/prefetch/Prefetcher.scala
++++ b/src/main/scala/coupledL2/prefetch/Prefetcher.scala
+@@ -215,10 +215,7 @@ class PrefetchTopIO(implicit p: Parameters) extends PrefetchBundle {
+   val stash_txreq = DecoupledIO(new CHIREQ)
+   val stash_rxrsp = Flipped(DecoupledIO(new CHIRSP))
+   val resp = Vec(banks, Flipped(DecoupledIO(new PrefetchResp)))
+-  val recv_addr = Flipped(ValidIO(new Bundle() {
+-    val addr = UInt(64.W)
+-    val pfSource = UInt(MemReqSource.reqSourceBits.W)
+-  }))
++  val recv_addr = Flipped(ValidIO(new PrefetchReceiverReq))
+   val matrixPrefetch = Option.when(hasMatrixPrefetcher)(Input(new MatrixPrefetchControl))
+   val l3_recv = Input(new PrefetchRecv)
+ }
+@@ -448,6 +445,7 @@ class Prefetcher(implicit p: Parameters) extends PrefetchModule {
+     pfRcv.get.io.enable := pfRcv_en
+     pfRcv.get.io.recv_addr := ValidIODelay(io.recv_addr, 2)
+     assert(!pfRcv.get.io.req.valid ||
++      pfRcv.get.io.recv_addr.bits.isSbuffer ||
+       pfRcv.get.io.req.bits.pfSource === MemReqSource.Prefetch2L2SMS.id.U ||
+       pfRcv.get.io.req.bits.pfSource === MemReqSource.Prefetch2L2Stream.id.U ||
+       pfRcv.get.io.req.bits.pfSource === MemReqSource.Prefetch2L2Stride.id.U ||

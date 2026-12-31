@@ -125,7 +125,7 @@ trait YunSuan extends ChiselModule {
 object yunsuan extends Cross[YunSuan](ivys.chiselKeys)
 
 trait XSCache extends ChiselModule {
-  override def millSourcePath: Path = pwd / "XSCache"
+  override def millSourcePath: Path = pwd / "XSAICache"
 
   def moduleDeps = Seq(
     `rocket-chip`(crossValue),
@@ -144,7 +144,7 @@ trait XSCache extends ChiselModule {
 object XSCache extends Cross[XSCache](ivys.chiselKeys)
 
 trait OpenNCB extends ChiselModule {
-  override def millSourcePath: Path = pwd / "XSCache" / "OpenNCB"
+  override def millSourcePath: Path = pwd / "XSAICache" / "OpenNCB"
 
   def moduleDeps = Seq(`rocket-chip`(crossValue))
 }
@@ -152,7 +152,7 @@ trait OpenNCB extends ChiselModule {
 object openNCB extends Cross[OpenNCB](ivys.chiselKeys)
 
 trait ZhujiangCompat extends ChiselModule {
-  override def millSourcePath: Path = pwd / "XSCache" / "ZhuJiang"
+  override def millSourcePath: Path = pwd / "XSAICache" / "ZhuJiang"
 
   def moduleDeps = Seq(`rocket-chip`(crossValue), utility(crossValue), difftest(crossValue))
 
@@ -199,6 +199,49 @@ trait YuQuan extends ChiselModule {
 }
 
 object YuQuan extends Cross[YuQuan](ivys.chiselKeys)
+
+trait CuteFpe extends ChiselModule {
+  override def millSourcePath: Path = pwd / "XSAISubSys" / "dependencies" / "CUTE" / "cute-fpe" / "fpe"
+
+  override def sources: T[Seq[PathRef]] = Task.Sources {
+    val sourceRoot = millSourcePath / "src" / "main" / "scala" / "top"
+    Seq(
+      "CuteFpeConfig.scala",
+      "CuteFpeParameters.scala",
+      "CmpTree.scala",
+      "FReducePE.scala",
+      "FReduceTypes.scala",
+      "FVecDecoder.scala",
+      "MACPipes.scala",
+      "PipeBundles.scala"
+    ).map(name => PathRef(sourceRoot / name))
+  }
+
+  def moduleDeps = Seq(`rocket-chip`(crossValue).cde)
+}
+
+object cuteFpe extends Cross[CuteFpe](ivys.chiselKeys)
+
+trait XsaiSubSys extends ChiselModule {
+  override def millSourcePath: Path = pwd / "XSAISubSys" / "dependencies" / "CUTE"
+
+  override def sources: T[Seq[PathRef]] = Task.Sources {
+    val sourceRoot = millSourcePath / "src" / "main" / "scala"
+    os.walk(sourceRoot)
+      .filter(p => os.isFile(p) && p.ext == "scala")
+      .map(PathRef(_)) ++ Seq(PathRef(pwd / "XSAISubSys" / "src" / "main" / "scala"))
+  }
+
+  def moduleDeps = Seq(
+    cuteFpe(crossValue),
+    `rocket-chip`(crossValue),
+    utility(crossValue),
+    difftest(crossValue),
+    XSCache(crossValue)
+  )
+}
+
+object XSAISubSys extends Cross[XsaiSubSys](ivys.chiselKeys)
 
 object macros extends ScalaModule {
   def scalaVersion: T[String] = ivys.scala
@@ -265,7 +308,8 @@ trait XiangShan extends ChiselModule {
     utility(crossValue),
     ChiselAIA(crossValue),
     ChiselIOPMP(crossValue),
-    macros
+    macros,
+    XSAISubSys(crossValue)
   )
 
   val resourcesPath: String = pwd.toString() + "/src/main/resources"

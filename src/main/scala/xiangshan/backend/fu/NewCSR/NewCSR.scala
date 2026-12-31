@@ -489,9 +489,22 @@ class NewCSR(implicit val p: Parameters) extends Module
   extCsrAddrs.foreach { id =>
     require(!csrRwMap.contains(id), f"Extension CSR 0x$id%03x overlaps a native CSR")
   }
+  private val fields = io.extCsr.flatMap(_.fields)
+  fields.foreach { f =>
+    f.virtMode := V.asUInt.asBool
+    f.specs.foreach { field =>
+      val write = csrRwMap(field.addr)._1
+      f(field).wen := write.wen && (!field.summary).B
+      f(field).wdata := write.wdata(field.hi, field.lo)
+    }
+  }
+  private def mergeFields(id: Int, native: UInt): UInt = fields.fold(native)(_.merge(id, native))
+
+  private val extAllowed = extCsrHit && !permitMod.io.out.EX_II && !permitMod.io.out.EX_VI
+  private val extIllegal = extAllowed && (ren || wen) && fields.map(_.illegal).getOrElse(false.B)
+  private val extVirtual = extAllowed && (ren || wen) && !extIllegal && fields.map(_.virtual).getOrElse(false.B)
   private val extRead = io.extCsr.map { csr =>
-    val access = io.in.fire && extCsrHit && !redirectFlush &&
-      !permitMod.io.out.EX_II && !permitMod.io.out.EX_VI
+    val access = io.in.fire && extAllowed && !redirectFlush && !extIllegal && !extVirtual
     val write = access && wen
     csr.ren := access && ren
     csr.wen := RegNext(write, false.B) && !redirectFlush
@@ -1074,7 +1087,7 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   val flushPipe = resetSatp ||
     triggerFrontendChange || triggerBpGateChange || icountConfigChange || floatStatusOnOff || vectorStatusOnOff ||
-    vstartChange || frmChange || writeContext
+    vstartChange || frmChange || writeContext || fields.map(_.flushPipe).getOrElse(false.B)
 
   /**
    * Look up id in vsMapS and sMapVS.
@@ -1085,7 +1098,8 @@ class NewCSR(implicit val p: Parameters) extends Module
    * Else, use id as read address
    * Use read address to look up rdata in csrRwMap
    */
-  private val rdata = Mux1H(csrRwMap.map { case (id, (_, rdata)) =>
+  private val rdata = Mux1H(csrRwMap.map { case (id, (_, native)) =>
+    val rdata = mergeFields(id, native)
     if (vsMapS.contains(id)) {
       ((isModeVS && addr === vsMapS(id).U) || !isModeVS && addr === id.U) -> rdata
     } else if (sMapVS.contains(id)) {
@@ -1098,7 +1112,8 @@ class NewCSR(implicit val p: Parameters) extends Module
   private val rwMask = 0xc00
   private val csrOutMapFilter = csrOutMap.filter { case (id, _) => (id & rwMask) != rwMask }
 
-  private val regOut = Mux1H(csrOutMapFilter.map { case (id, regOut) =>
+  private val regOut = Mux1H(csrOutMapFilter.map { case (id, native) =>
+    val regOut = mergeFields(id, native)
     if (vsMapS.contains(id)) {
       ((isModeVS && addr === vsMapS(id).U) || !isModeVS && addr === id.U) -> regOut
     } else if (sMapVS.contains(id)) {
@@ -1182,11 +1197,11 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   io.out.valid := (waitIMSICValid || state === s_finish) && !redirectFlush
   io.out.bits.EX_II := DataHoldBypass(Mux1H(Seq(
-    normalCSRValid -> (permitMod.io.out.EX_II || noCSRIllegal),
+    normalCSRValid -> (permitMod.io.out.EX_II || noCSRIllegal || extIllegal),
     waitIMSICValid -> imsic_EX_II,
   )), false.B, normalCSRValid || waitIMSICValid)
   io.out.bits.EX_VI := DataHoldBypass(Mux1H(Seq(
-    normalCSRValid -> permitMod.io.out.EX_VI,
+    normalCSRValid -> (permitMod.io.out.EX_VI || extVirtual),
     waitIMSICValid -> imsic_EX_VI,
   )), false.B, normalCSRValid || waitIMSICValid)
   io.out.bits.flushPipe := flushPipe
@@ -1491,7 +1506,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     Seq(privState.isModeM, privState.isModeHS, privState.isModeVS),
     Seq(mtval.rdata,       stval.rdata,        vstval.rdata)
   )
-  io.status.traceCSR.mstatus  := mstatus.regOut.asUInt
+  io.status.traceCSR.mstatus  := mergeFields(CSRs.mstatus, mstatus.regOut.asUInt)
 
   /**
    * perf_begin
@@ -1848,8 +1863,8 @@ class NewCSR(implicit val p: Parameters) extends Module
     val diffCSRState = DifftestModule(new DiffCSRState)
     diffCSRState.coreid         := hartId
     diffCSRState.privilegeMode  := privState.PRVM.asUInt
-    diffCSRState.mstatus        := mstatus.rdata.asUInt
-    diffCSRState.sstatus        := mstatus.sstatus.asUInt
+    diffCSRState.mstatus        := mergeFields(CSRs.mstatus, mstatus.rdata.asUInt)
+    diffCSRState.sstatus        := mergeFields(CSRs.sstatus, mstatus.sstatus.asUInt)
     diffCSRState.mepc           := mepc.rdata.asUInt
     diffCSRState.sepc           := sepc.rdata.asUInt
     diffCSRState.mtval          := mtval.rdata.asUInt
@@ -1906,7 +1921,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     diffHCSRState.htval       := htval.rdata.asUInt
     diffHCSRState.htinst      := htinst.rdata.asUInt
     diffHCSRState.hgatp       := hgatp.rdata.asUInt
-    diffHCSRState.vsstatus    := vsstatus.rdata.asUInt
+    diffHCSRState.vsstatus    := mergeFields(CSRs.vsstatus, vsstatus.rdata.asUInt)
     diffHCSRState.vstvec      := vstvec.rdata.asUInt
     diffHCSRState.vsepc       := vsepc.rdata.asUInt
     diffHCSRState.vscause     := vscause.rdata.asUInt

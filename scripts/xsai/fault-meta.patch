@@ -1,0 +1,263 @@
+diff --git a/README.md b/README.md
+index 3a7059e..2a94fc5 100644
+--- a/README.md
++++ b/README.md
+@@ -57,6 +57,30 @@ Assert `translation.flush` before context or permission changes affect a hit.
+ Flush clears the ExtTLB and retries a live translation. `exec.abort` drops
+ the instruction. A command waiting for queue space retains its PA.
+ 
++### Fault metadata and cancellation
++
++Set `faultMetaBits` on `DuParams` (or `toDuParams`) and use the same width on
++the host's `MmuIO`. The default of zero omits the field and its storage.
++`toDuParams` also accepts `extTlbEntries`. Bypass disables the ExtTLB regardless
++of the entry count.
++
++For a positive width, drive `translation.resp.bits.faultMeta` together with
++the fault flags. The DU captures this opaque payload on an accepted fault
++and presents it on `exec.resp.bits.faultMeta` in the following cycle unless
++aborted. Non-fault execution responses carry zero. The payload never enters
++the ExtTLB, command queue or accelerator trace.
++
++| Event after request acceptance | Host obligation | DU behavior |
++| --- | --- | --- |
++| Normal completion | Hold the registered response stable until accepted | Consume once |
++| Host cancellation | Return a response with `cancelled` set | Retry a live request |
++| Flush | Drain the walk or isolate late returns and reply with cancellation | Invalidate entries and retry a live request after draining |
++| Abort | Still return exactly one response | Drop the instruction and drain before issuing again |
++
++A response accepted in the same cycle as flush or abort completes the
++handshake but cannot deliver a fault or refill an entry. Do not send a
++second response for that request.
++
+ ## Build dependencies and source layout
+ 
+ | Mill trait | Scala sources | Responsibilities |
+diff --git a/src/main/scala/du/DecoupledUnit.scala b/src/main/scala/du/DecoupledUnit.scala
+index 8d71016..dad6d15 100644
+--- a/src/main/scala/du/DecoupledUnit.scala
++++ b/src/main/scala/du/DecoupledUnit.scala
+@@ -36,27 +36,28 @@ import xsai.mmu._
+ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module {
+   private val q    = duParams.protocol
+   private val XLEN = 64
++  private val faultMetaBits = duParams.faultMetaBits
+ 
+   val io = IO(new Bundle {
+     val exec = new Bundle {
+       val req   = Flipped(Decoupled(new ExecReq(q)))
+-      val resp  = Valid(new ExecResp)
++      val resp  = Valid(new HostExecResp(faultMetaBits))
+       val abort = Input(Bool())
+     }
+     val extCsr      = new ExtCsrIO
+     val retire      = Input(new Retirement(q))
+     val storesEmpty = Input(Bool())
+     val flushSb     = Output(Bool())
+-    val translation = new MmuIO(q.paBits)
++    val translation = new MmuIO(q.paBits, faultMetaBits)
+     val hartId      = Input(UInt(8.W))
+ 
+     // Top-level accelerator attachment port
+     val accel       = new DuExtensionIO(gen, q)
+   })
+ 
+-  private val translation = Module(new AddressTranslationController(q.paBits, duParams.bypassMmu))
++  private val translation = Module(new AddressTranslationController(q.paBits, duParams.bypassMmu, faultMetaBits))
+   private val extTlbEntries = if (duParams.bypassMmu) 0 else duParams.extTlbEntries
+-  private val bridge = Module(new MmuUnit(q.paBits, extTlbEntries))
++  private val bridge = Module(new MmuUnit(q.paBits, extTlbEntries, faultMetaBits))
+   bridge.io.port <> translation.io.mmu
+   bridge.io.host <> io.translation
+   bridge.io.abort := io.exec.abort
+@@ -85,6 +86,7 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+   private val reqReg     = Reg(new ExecReq(q))
+   private val paReg      = Reg(UInt(q.paBits.W))
+   private val faultReg   = Reg(chiselTypeOf(translation.io.port.resp.fault))
++  private val faultMetaReg = translation.io.port.resp.faultMeta.map(m => Reg(chiselTypeOf(m)))
+   private val isStoreReg = Reg(Bool())
+ 
+   private val currentReq = Mux(state === s_idle, io.exec.req.bits, reqReg)
+@@ -102,7 +104,7 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+   io.exec.req.ready := state === s_idle && !io.exec.abort
+ 
+   private val respValid      = WireInit(false.B)
+-  private val respBits       = WireInit(0.U.asTypeOf(new ExecResp))
++  private val respBits       = WireInit(0.U.asTypeOf(chiselTypeOf(io.exec.resp.bits)))
+   private val directSetValid = WireInit(false.B)
+   private val directSetBits  = WireInit(3.U(2.W))
+ 
+@@ -117,6 +119,13 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+   translation.io.port.req.bits.vaddr := plan.vaddr
+   translation.io.port.req.bits.store := plan.isStore
+ 
++  private def saveFault(): Unit = {
++    faultReg := translation.io.port.resp.fault
++    faultMetaReg.foreach(_ := translation.io.port.resp.faultMeta.get)
++    isStoreReg := plan.isStore
++    state := s_fault
++  }
++
+   private def enqueueFromIdle(basePA: UInt): Unit = {
+     commandQueue.io.enq.valid := true.B
+     when(commandQueue.io.enq.ready) {
+@@ -154,9 +163,7 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+             when(translation.io.port.resp.hit) {
+               when(translation.io.port.resp.fault.asUInt.orR) {
+                 reqReg     := io.exec.req.bits
+-                faultReg   := translation.io.port.resp.fault
+-                isStoreReg := plan.isStore
+-                state      := s_fault
++                saveFault()
+               }.otherwise {
+                 enqueueFromIdle(translation.io.port.resp.paddr)
+               }
+@@ -209,9 +216,7 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+       }.otherwise {
+         when(translation.io.port.resp.hit) {
+           when(translation.io.port.resp.fault.asUInt.orR) {
+-            faultReg   := translation.io.port.resp.fault
+-            isStoreReg := plan.isStore
+-            state      := s_fault
++            saveFault()
+           }.otherwise {
+             commandQueue.io.enq.valid := true.B
+             when(commandQueue.io.enq.ready) {
+@@ -233,6 +238,7 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+         respBits.pageFault      := faultReg.pf
+         respBits.guestPageFault := faultReg.gpf
+         respBits.isStore        := isStoreReg
++        respBits.faultMeta.foreach(_ := faultMetaReg.get)
+       }
+       state := s_idle
+     }
+@@ -302,10 +308,10 @@ class DecoupledUnit[T <: Data](gen: => T, val duParams: DuParams) extends Module
+ /** Holds one base address translation request until completion or abort.
+   * Bypasses the MMU when configured for physical addressing.
+   */
+-class AddressTranslationController(paBits: Int, bypassMmu: Boolean) extends Module {
++class AddressTranslationController(paBits: Int, bypassMmu: Boolean, faultMetaBits: Int = 0) extends Module {
+   val io = IO(new Bundle {
+-    val port   = Flipped(new TranslationIO(paBits))
+-    val mmu    = new TranslationIO(paBits)
++    val port   = Flipped(new TranslationIO(paBits, faultMetaBits))
++    val mmu    = new TranslationIO(paBits, faultMetaBits)
+     val flush  = Input(Bool())
+     val abort  = Input(Bool())
+   })
+diff --git a/src/main/scala/du/DuProtocol.scala b/src/main/scala/du/DuProtocol.scala
+index d27fb62..5111d5c 100644
+--- a/src/main/scala/du/DuProtocol.scala
++++ b/src/main/scala/du/DuProtocol.scala
+@@ -47,8 +47,10 @@ case class DuParams(
+   numSyncRegs:     Int,
+   bypassMmu:       Boolean = false,
+   extTlbEntries:   Int     = 0,
++  faultMetaBits:   Int     = 0,
+ ) {
+   require(extTlbEntries >= 0)
++  require(faultMetaBits >= 0)
+   require(commandDepth >= protocol.commitWidth)
+   require(numSyncRegs >= 1 && numSyncRegs <= 32)
+ }
+@@ -71,12 +73,13 @@ class Retirement(q: DuProtocolParams) extends Bundle {
+     VecInit(commit.map(c => c.valid && c.bits === tag && !flushed(tag)))
+ }
+ 
+-class TranslationIO(paBits: Int) extends Bundle {
++class TranslationIO(paBits: Int, faultMetaBits: Int = 0) extends Bundle {
+   val req = Valid(new MmuRequest)
+   val resp = Input(new Bundle {
+     val hit   = Bool()
+     val paddr = UInt(paBits.W)
+     val fault = new MmuFault
++    val faultMeta = Option.when(faultMetaBits > 0)(UInt(faultMetaBits.W))
+   })
+ }
+ 
+@@ -100,6 +103,11 @@ class ExecResp extends Bundle {
+   val isStore        = Bool()
+ }
+ 
++/** Only the host consumes fault metadata. The accelerator trace keeps ExecResp. */
++class HostExecResp(faultMetaBits: Int) extends ExecResp {
++  val faultMeta = Option.when(faultMetaBits > 0)(UInt(faultMetaBits.W))
++}
++
+ /** External CSR mirroring and extension context-status interface (e.g. mstatus.MS/XS). */
+ class ExtCsrIO extends Bundle {
+   val addr          = Input(UInt(12.W))
+diff --git a/src/main/scala/mmu/MmuUnit.scala b/src/main/scala/mmu/MmuUnit.scala
+index 19dec88..469aef2 100644
+--- a/src/main/scala/mmu/MmuUnit.scala
++++ b/src/main/scala/mmu/MmuUnit.scala
+@@ -31,30 +31,31 @@ class MmuFault extends Bundle {
+   val gpf = Bool()
+ }
+ 
+-class MmuResponse(paBits: Int) extends Bundle {
++class MmuResponse(paBits: Int, faultMetaBits: Int = 0) extends Bundle {
+   val paddr     = UInt(paBits.W)
+   val fault     = new MmuFault
++  val faultMeta = Option.when(faultMetaBits > 0)(UInt(faultMetaBits.W))
+   val cancelled = Bool()
+   // The host authorizes reuse across the whole 4 KiB page for this access type.
+   val allowExtTlbRefill = Bool()
+ }
+ 
+-class MmuIO(paBits: Int) extends Bundle {
++class MmuIO(paBits: Int, faultMetaBits: Int = 0) extends Bundle {
+   val req = Decoupled(new MmuRequest)
+-  val resp = Flipped(Decoupled(new MmuResponse(paBits)))
++  val resp = Flipped(Decoupled(new MmuResponse(paBits, faultMetaBits)))
+   val flush = Input(Bool())
+ }
+ 
+ /** The controller holds req through completion. A killed request may disappear
+   * or be replaced while its external response is still outstanding.
+   */
+-class MmuUnit(paBits: Int, extTlbEntries: Int = 0) extends Module {
++class MmuUnit(paBits: Int, extTlbEntries: Int = 0, faultMetaBits: Int = 0) extends Module {
+   val io = IO(new Bundle {
+-    val port = Flipped(new TranslationIO(paBits))
+-    val host = new MmuIO(paBits)
++    val port = Flipped(new TranslationIO(paBits, faultMetaBits))
++    val host = new MmuIO(paBits, faultMetaBits)
+     val abort = Input(Bool())
+   })
+-  require(extTlbEntries >= 0 && paBits > 0)
++  require(extTlbEntries >= 0 && paBits > 0 && faultMetaBits >= 0)
+   val busy = RegInit(false.B)
+   val discard = RegInit(false.B)
+   val stop = io.abort || io.host.flush
+@@ -75,6 +76,9 @@ class MmuUnit(paBits: Int, extTlbEntries: Int = 0) extends Module {
+   io.port.resp.hit := complete
+   io.port.resp.paddr := resp.bits.paddr
+   io.port.resp.fault := resp.bits.fault
++  io.port.resp.faultMeta.foreach { meta =>
++    meta := Mux(complete && resp.bits.fault.asUInt.orR, resp.bits.faultMeta.get, 0.U)
++  }
+ 
+   // The controller retains the original VA and access type until complete.
+   if (extTlbEntries > 0) {
+diff --git a/src/main/scala/top/CuteMatrixSubsystem.scala b/src/main/scala/top/CuteMatrixSubsystem.scala
+index 54ece22..e3ef7fd 100644
+--- a/src/main/scala/top/CuteMatrixSubsystem.scala
++++ b/src/main/scala/top/CuteMatrixSubsystem.scala
+@@ -39,12 +39,16 @@ case class CuteMatrixSubsystemParams(
+     paBits: Int = 48,
+     allowSameCycleCommit: Boolean = false,
+     bypassMmu: Boolean = false,
++    extTlbEntries: Int = 0,
++    faultMetaBits: Int = 0,
+   ): DuParams = DuParams(
+     protocol = DuProtocolParams(commitWidth, tagBits, paBits,
+       trackPc = enableDifftest || allowSameCycleCommit, allowSameCycleCommit = allowSameCycleCommit),
+     commandDepth = commandDepth,
+     numSyncRegs = profile.MsyncRegs,
+     bypassMmu = bypassMmu,
++    extTlbEntries = extTlbEntries,
++    faultMetaBits = faultMetaBits,
+   )
+ 
+   def toCuteParams(

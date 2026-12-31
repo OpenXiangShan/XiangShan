@@ -90,11 +90,14 @@ class ExtCsrAccessIO(implicit p: Parameters) extends XSBundle {
   val wen   = Input(Bool())
   val wdata = Input(UInt(XLEN.W))
   val rdata = Output(UInt(XLEN.W))
+  val fields = Option.when(CoreExtPluginsKey.extCsrFields.nonEmpty)(
+    new ExtCsrFieldsIO(CoreExtPluginsKey.extCsrFields)
+  )
 }
 
 object ExtCsrAccessIO {
   def corePort(implicit p: Parameters): Option[ExtCsrAccessIO] =
-    Option.when(CoreExtPluginsKey.extCsrAddrs.nonEmpty)(Flipped(new ExtCsrAccessIO))
+    Option.when(CoreExtPluginsKey.hasCsr)(Flipped(new ExtCsrAccessIO))
 }
 
 /** ROB commit observation bundle for core-level extension units */
@@ -126,7 +129,15 @@ class CoreExtIO(
 
   def tieOffPluginOutputs(): Unit = {
     exec.foreach(_.tieOffResponder())
-    csr.foreach(_.rdata := 0.U)
+    csr.foreach { c =>
+      c.rdata := 0.U
+      c.fields.foreach { f =>
+        f.ports.foreach(_.value := 0.U)
+        f.illegal := false.B
+        f.virtual := false.B
+        f.flushPipe := false.B
+      }
+    }
     flushSb := false.B
     tlbPort.foreach { t =>
       t.req.foreach { req =>
@@ -149,6 +160,8 @@ trait CoreExtPlugin {
 
   /** CSR addresses implemented by this plugin. */
   def extCsrAddrs: Seq[Int] = Nil
+  def extCsrFields: Seq[ExtCsrField] = Nil
+  final def hasCsr: Boolean = extCsrAddrs.nonEmpty || extCsrFields.nonEmpty
 
   /** Register custom instructions for SimpleDecodeChannel. */
   def isaExtensions(implicit p: Parameters): Seq[CustomExt] = Nil
@@ -167,11 +180,14 @@ trait CoreExtPlugin {
 }
 
 case object CoreExtPluginsKey extends Field[Seq[CoreExtPlugin]](Nil) {
-  def extCsrAddrs(implicit p: Parameters): Seq[Int] = {
-    val providers = p(this).filter(_.extCsrAddrs.nonEmpty)
+  private def providers(implicit p: Parameters): Seq[CoreExtPlugin] = {
+    val providers = p(this).filter(_.hasCsr)
     require(providers.size <= 1, "Only one CoreExtPlugin may provide extension CSRs")
-    providers.flatMap(_.extCsrAddrs)
+    providers
   }
+  def hasCsr(implicit p: Parameters): Boolean = providers.nonEmpty
+  def extCsrAddrs(implicit p: Parameters): Seq[Int] = providers.flatMap(_.extCsrAddrs)
+  def extCsrFields(implicit p: Parameters): Seq[ExtCsrField] = providers.flatMap(_.extCsrFields)
 }
 
 /** Composable CDE Config mixin that registers a CoreExtPlugin and enables core resources when required. */
@@ -241,7 +257,7 @@ object ExtCoreHelper {
         val extIO = Wire(new CoreExtIO(
           hasExec    = hasExec,
           hasTlbPort = hasTlbPort,
-          hasCsr     = plugin.extCsrAddrs.nonEmpty,
+          hasCsr     = plugin.hasCsr,
         ))
         extIO.tieOffPluginOutputs()
 

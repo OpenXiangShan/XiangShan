@@ -25,7 +25,7 @@ import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.interrupts._
 import freechips.rocketchip.tile.MaxHartIdBits
 import freechips.rocketchip.tilelink._
-import xscache.coupledL2.{EnableL2DecoupledDownstreamCHI, L2ParamKey, L2ToL1PfCtrl, PrefetchCtrlFromCore}
+import xscache.coupledL2.{EnableL2DecoupledDownstreamCHI, EnableMatrix, L2ParamKey, L2ToL1PfCtrl, MatrixDataBundle, PrefetchCtrlFromCore}
 import xscache.chi.{CHIDataCheckKey, CHIIssue, CHIAddrWidthKey, CHIPoisonKey, DecoupledPortIO, NonSecureKey, PortIO}
 import xscache.coupledL2.CoupledL2
 import xscache.coupledL2.prefetch.PrefetchReceiverParams
@@ -112,6 +112,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
         None
       }
     val config = new Config((_, _, _) => {
+      case EnableMatrix => p(EnableMatrix)
       case L2ParamKey => l2Params.copy(
         hartId = p(XSCoreParamsKey).HartId,
         FPGAPlatform = debugOpts.FPGAPlatform,
@@ -244,6 +245,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
       val dft_reset = Option.when(hasMbist)(Input(new DFTResetSignals()))
       val dft_out = Option.when(hasDFT)(Output(new SramBroadcastBundle))
       val dft_reset_out = Option.when(hasMbist)(Output(new DFTResetSignals()))
+      val matrixDataOut = Option.when(enableL2 && p(EnableMatrix))(Vec(coreParams.L2NBanks, DecoupledIO(new MatrixDataBundle())))
       // val reset_core = IO(Output(Reset()))
     })
     io.dft_out.zip(io.dft).foreach({ case(a, b) => a := b })
@@ -374,6 +376,7 @@ class L2TopInlined()(implicit p: Parameters) extends LazyModule
             io.decoupledCHI.get <> l2.io.decoupledCHI.get
           }
           l2.io.cpu_wfi.foreach { _ := io.cpu_wfi.fromCore }
+          io.matrixDataOut.zip(l2.io.matrixDataOut).foreach { case (o, i) => o <> i }
       }
 
       reriErrors.l2.valid := l2.io.error.valid
