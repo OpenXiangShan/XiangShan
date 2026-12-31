@@ -718,6 +718,9 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   dtlb.map(_.flushPipe.map(a => a := false.B)) // non-block doesn't need
   dtlb.map(_.redirect := redirect)
   dtlb.map(_.robPendingPtr := io.ooo_to_mem.lsqio.pendingPtr)
+  dtlb_ld.head.req_noNeedGpa.foreach { req_noNeedGpa =>
+    req_noNeedGpa.foreach(_ := false.B)
+  }
   if (refillBothTlb) {
     require(ldtlbParams.outReplace == sttlbParams.outReplace)
     require(ldtlbParams.outReplace == hytlbParams.outReplace)
@@ -947,6 +950,14 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   // loadUnits(i).io.refill           <> delayedDcacheRefill
     // dtlb
     loadUnits(i).io.tlb <> dtlb_reqs.take(LduCnt)(i)
+    dtlb_ld.head.req_noNeedGpa.foreach { req_noNeedGpa =>
+      if (i == 0) {
+        // VSegment replays every TLB miss before evaluating triggers.
+        req_noNeedGpa(i) := Mux(vSegmentFlag, false.B, loadUnits(i).io.tlbReqNoNeedGpa)
+      } else {
+        req_noNeedGpa(i) := loadUnits(i).io.tlbReqNoNeedGpa
+      }
+    }
     if(i == 0 ){ // port 0 assign to vsegmentUnit
       val vsegmentDtlbReqValid = vSegmentUnit.io.dtlb.req.valid // segment tlb resquest need to delay 1 cycle
       dtlb_reqs.take(LduCnt)(i).req.valid := loadUnits(i).io.tlb.req.valid || RegNext(vsegmentDtlbReqValid)

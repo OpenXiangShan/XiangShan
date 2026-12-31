@@ -723,6 +723,7 @@ class TlbIO(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Parame
   val pmpMode = Vec(Width, Output(UInt(2.W)))
   val tlbreplay = Vec(Width, Output(Bool()))
   val tlbreplayWaitRob = Vec(Width, Output(Bool()))
+  val req_noNeedGpa = if (q == ldtlbParams) Some(Vec(Width, Input(Bool()))) else None
   val robPendingPtr = Input(new RobPtr)
 }
 

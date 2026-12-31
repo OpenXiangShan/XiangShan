@@ -116,9 +116,15 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
   val maybe_need_gpa_not_allow_refill = WireInit(false.B)
   val need_clear_need_gpa = RegInit(false.B)
   val need_clear_need_gpa_vec = WireInit(VecInit.fill(Width)(false.B))
+  val need_clear_need_gpa_from_trigger = WireInit(false.B)
   val need_gpa_state_clear_vec = WireInit(VecInit.fill(Width)(false.B))
   val need_gpa_state_clear = need_gpa_state_clear_vec.asUInt.orR
-  need_clear_need_gpa := need_clear_need_gpa_vec.asUInt.orR
+  need_clear_need_gpa := need_clear_need_gpa_vec.asUInt.orR || need_clear_need_gpa_from_trigger
+
+  val req_no_need_gpa = io.req_noNeedGpa match {
+    case Some(req) => req
+    case None => VecInit(Seq.fill(Width)(false.B))
+  }
 
   val need_gpa_robidx = Reg(new RobPtr)
   val need_gpa_robidx_valid = RegInit(false.B)
@@ -130,6 +136,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
   val resp_s1_isLeaf = RegInit(false.B)
   val resp_s1_isFakePte = RegInit(false.B)
   val hasGpf = Wire(Vec(Width, Bool()))
+  val need_gpa_alloc = WireInit(VecInit.fill(Width)(false.B))
   val need_replay = WireInit(VecInit.fill(Width) {false.B})
   io.tlbreplayWaitRob := need_replay
 
@@ -285,6 +292,15 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
 
   // read TLB, get hit/miss, paddr, perm bits
   val readResult = (0 until Width).map(TLBRead(_))
+  // TLBRead assigns the shared need_gpa state in port order, so the highest
+  // allocating port is the owner. Defer the trigger clear through the existing
+  // register above to keep the load-trigger path out of refill and PTW valid.
+  need_clear_need_gpa_from_trigger := (0 until Width).map { i =>
+    val higher_port_alloc = (i + 1 until Width)
+      .map(j => need_gpa_alloc(j))
+      .foldLeft(false.B)((acc, alloc) => acc || alloc)
+    need_gpa_alloc(i) && !higher_port_alloc && req_no_need_gpa(i)
+  }.foldLeft(false.B)((acc, clear) => acc || clear)
   val hitVec = readResult.map(_._1)
   val missVec = readResult.map(_._2)
   val pmp_addr = readResult.map(_._3)
@@ -349,6 +365,7 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
         !io.requestor(i).req_kill && !fromHwPrefetch && !currentRedirect && !lastCycleRedirect
     ) {
       when(canGetGpa(i)) {
+        need_gpa_alloc(i) := true.B
         maybe_need_gpa_not_allow_refill := true.B
         need_gpa_wire := true.B
         need_gpa := true.B
