@@ -271,8 +271,6 @@ trait HasXSTileImp[+L <: HasXSTile] { this: BaseXSSocImp with HasAsyncClockImp =
 trait HasXSTileCHIImp[+L <: HasXSTile] extends HasXSTileImp[L] {
   this: BaseXSSocImp with HasAsyncClockImp =>
 
-  require(socParams.isOpenLLC, "XSNoCTop currently supports only LLC=OpenLLC")
-
   val io_chi = IO(new PortIO)
 
 
