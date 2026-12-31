@@ -60,7 +60,7 @@ class PTWRepeaterNB(Width: Int = 1, passReady: Boolean = false, FenceDelay: Int)
   // tlb -> repeater -> ptw
   val req = RegEnable(req_in.bits, req_in.fire)
   val sent = BoolStopWatch(req_in.fire, ptw.req(0).fire || flush)
-  req_in.ready := !sent || { if (passReady) ptw.req(0).ready else false.B }
+  req_in.ready := (!sent || { if (passReady) ptw.req(0).ready else false.B }) && !flush
   ptw.req(0).valid := sent
   ptw.req(0).bits := req
 
@@ -68,7 +68,7 @@ class PTWRepeaterNB(Width: Int = 1, passReady: Boolean = false, FenceDelay: Int)
   val resp = RegEnable(ptw.resp.bits, ptw.resp.fire)
   val recv = BoolStopWatch(ptw.resp.fire, tlb.resp.fire || flush)
   ptw.resp.ready := !recv || { if (passReady) tlb.resp.ready else false.B }
-  tlb.resp.valid := recv
+  tlb.resp.valid := recv && !flush
   tlb.resp.bits := resp
 
   XSPerfAccumulate("req", req_in.fire)
@@ -322,10 +322,10 @@ class PTWFilter(Width: Int, Size: Int, FenceDelay: Int, isITLB: Boolean = false)
 
   val flush = DelayN(io.csr.isMmuFlush(io.sfence), FenceDelay)
   val ptwResp = RegEnable(io.ptw.resp.bits, io.ptw.resp.fire)
-  val ptwRespValid = RegNext(io.ptw.resp.fire, init = false.B)
+  val ptwRespValid = RegNext(io.ptw.resp.fire && !flush, init = false.B)
   for (filter <- filters) {
     filter.tlb.resp.ready := true.B
-    filter.ptw.resp.valid := ptwRespValid
+    filter.ptw.resp.valid := ptwRespValid && !flush
     filter.ptw.resp.bits := ptwResp
     filter.flush := flush
     filter.sfence := io.sfence
