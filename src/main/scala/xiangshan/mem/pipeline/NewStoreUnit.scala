@@ -478,8 +478,10 @@ class StoreUnitS1(param: ExeUnitParams)(
   stageInfo.isForVSnonLeafPTE.get := isForVSnonLeafPTE
   stageInfo.paddr.get := paddr
   stageInfo.gpaddr.get := gpaddr
-  // pointer-masked address from the TLB, reported in tval on a store fault
-  stageInfo.fullva := fullva
+  // pointer-masked address from the TLB, reported in tval on a store fault;
+  // a cbo.* trigger breakpoint instead reports the matching cache-block byte
+  stageInfo.fullva := Mux(bp && !hasException && isCbo,
+    Cat(fullva(XLEN - 1, VAddrBits), storeTrigger.io.toLoadStore.triggerVaddr), fullva)
   stageInfo.needRSReplay.get := needRSReplay
   stageInfo.hasException.get := hasException || bp
   stageInfo.uop.trigger := triggerAction
