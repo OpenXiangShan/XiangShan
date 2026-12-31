@@ -567,7 +567,7 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     // update valid logic
     fromRenameUpdate(i).valid := fromRename(i).valid && allowDispatch(i) && !uopBlockByIQ(i) && thisCanActualOut(i) &&
       !lsqRecoverStall && !fromRename(i).bits.isMove && !fromRename(i).bits.isNtlHint &&
-      !fromRename(i).bits.hasException
+      !fromRename(i).bits.hasException && !fromRename(i).bits.isWaitInst
     fromRename(i).ready := allowDispatch(i) && !uopBlockByIQ(i) && thisCanActualOut(i) && !lsqRecoverStall
     // update src type if eliminate old vd
     fromRenameUpdate(i).bits.srcType(numRegSrcVf - 1) := Mux(
@@ -586,9 +586,8 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     for (i <- 0 until issue.numEnq){
       val oh = Wire(Vec(renameWidth, Bool())).suggestName(s"oh_IQSelUop_$temp")
       oh := uopSelIQMatrix.map(_(iqidx)).map(_ === (i+1).U)
-      val updateUop = PriorityMux(oh, fromRenameUpdate)
-      IQSelUop(temp).valid := updateUop.valid
-      connectSamePort(IQSelUop(temp).bits, updateUop.bits)
+      val updateUopBits = PriorityMux(oh, fromRenameUpdate.map(_.bits))
+      connectSamePort(IQSelUop(temp).bits, updateUopBits)
       // there only assign valid not use PriorityMuxDefalut for better timing
       IQSelUop(temp).valid := PriorityMuxDefault(oh.zip(fromRenameUpdate.map(_.valid)), false.B)
       val allFuThisIQ = issue.exuBlockParams.map(_.fuConfigs).flatten.toSet.toSeq

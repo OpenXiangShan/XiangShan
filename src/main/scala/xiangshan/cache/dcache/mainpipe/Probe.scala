@@ -124,6 +124,7 @@ class ProbeEntry(implicit p: Parameters) extends DCacheModule {
     val id = Input(UInt(log2Up(cfg.nProbeEntries).W))
 
     // the block we are probing
+    val blocksReservation = Output(Bool())
     val block_addr  = Output(Valid(UInt()))
   })
 
@@ -159,6 +160,8 @@ class ProbeEntry(implicit p: Parameters) extends DCacheModule {
     io.lrsc_locked_block.valid && get_block(io.lrsc_locked_block.bits) === get_block(io.req.bits.addr),
     io.lrsc_locked_block.valid && get_block(io.lrsc_locked_block.bits) === get_block(req.addr)
   )
+
+  io.blocksReservation := (io.req.fire || state === s_pipe_req) && lrsc_blocked
 
   when (state === s_pipe_req) {
     // Note that probe req will be blocked in the next cycle if a lr updates lrsc_locked_block addr
@@ -210,6 +213,7 @@ class ProbeQueue(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule w
     val pipe_req  = DecoupledIO(new MainPipeReq)
     val pipe_resp = Flipped(Valid(new ProbeResp))
     val lrsc_locked_block = Input(Valid(UInt()))
+    val blockedReservationProbe = Output(Bool())
     val update_resv_set = Input(Bool())
     val evict_done = Input(Valid(Bool()))
   })
@@ -291,6 +295,7 @@ class ProbeQueue(edge: TLEdgeOut)(implicit p: Parameters) extends DCacheModule w
     io.lrsc_locked_block.valid && get_block(io.lrsc_locked_block.bits) === get_block(pipe_req_arb.io.out.bits.addr),
     io.lrsc_locked_block.valid && get_block(io.lrsc_locked_block.bits) === get_block(selected_req_bits.addr) && selected_req_valid
   )
+  io.blockedReservationProbe := selected_lrsc_blocked || entries.map(_.io.blocksReservation).reduce(_ || _)
   val resvsetProbeBlock = RegNext(io.update_resv_set || selected_lrsc_blocked)
   // When we update update_resv_set, block all probe req in the next cycle
   // It should give Probe reservation set addr compare an independent cycle,
