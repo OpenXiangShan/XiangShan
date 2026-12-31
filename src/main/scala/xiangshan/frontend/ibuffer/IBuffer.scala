@@ -63,6 +63,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
    * Therefore, outputEntries and related counters will not be updated when resumingVType is true.
    * Otherwise, the instructions passed to outputEntries will get wrong speculated vtype.
    */
+  private val decodeCanAccept = io.fromBackend.decodeCanAccept
   private val resumingVType   = io.fromBackend.resumingVType
 
   // Modules
@@ -101,8 +102,6 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   private val outputEntries     = RegInit(VecInit.fill(DecodeWidth)(0.U.asTypeOf(Valid(new IBufOutEntry))))
   private val outputEntriesNext = Wire(outputEntries.cloneType)
 
-  // Empty output slots can be filled even when the decoder is stalled.
-  private val decodeCanAccept = io.fromBackend.decodeCanAccept || !outputEntries.head.valid
   private val outputEntriesValidNum =
     PriorityMuxDefault(outputEntries.map(_.valid).zip(Seq.range(1, DecodeWidth).map(_.U)).reverse, 0.U)
 
@@ -125,7 +124,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   private val ifuAlignedEnqPtrVec = RegInit(VecInit.tabulate(EnqueueWidth)(_.U.asTypeOf(new IBufPtr)))
 
   // No bubble for ibuffer.out, so head.valid is enough
-  io.empty := enqPtr === deqPtr && !outputEntries.head.valid
+  io.empty := enqPtr === deqPtr && !io.out.head.valid
   XSError(
     !io.out.head.valid && io.out.tail.map(_.valid).reduce(_ || _),
     "Bubble in ibuffer.out"
@@ -270,6 +269,13 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
     )
   }
 
+  // => Decode Output
+  // clean register output
+  io.out zip outputEntries foreach { case (io, reg) =>
+    io.valid := reg.valid
+    io.bits  := reg.bits.toCtrlFlow
+  }
+
   // Non-bypass path: deqEntries → outputEntriesFromDeqNext
   // VTypeGen is fed from this path to keep bypass out of the vtype timing path.
   private val outputEntriesFromDeqNext = Wire(outputEntriesNext.cloneType)
@@ -364,18 +370,7 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
     }
   }
 
-  // Forward the first group to decode while the output register is empty.
-  // The decoder accepts the entire group or buffers its unconsumed suffix.
-  private val forward = !outputEntries.head.valid && !resumingVType && !io.flush
-  io.out.indices.foreach { i =>
-    val entry = Mux(forward, outputEntriesNext(i), outputEntries(i))
-    io.out(i).valid := entry.valid
-    io.out(i).bits  := entry.bits.toCtrlFlow
-  }
   outputEntries := outputEntriesNext
-  when(forward && io.out.head.fire) {
-    outputEntries.foreach(_.valid := false.B)
-  }
 
   /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // Enqueue
