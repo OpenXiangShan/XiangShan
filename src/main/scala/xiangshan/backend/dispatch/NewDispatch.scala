@@ -21,11 +21,13 @@ import chisel3._
 import chisel3.util._
 import chisel3.util.experimental.decode._
 import freechips.rocketchip.diplomacy.{LazyModule, LazyModuleImp}
+import freechips.rocketchip.rocket.CSRs
 import utility._
 import xiangshan.ExceptionNO._
 import xiangshan._
 import xiangshan.backend.rob.{RobDispatchTopDownIO, RobEnqIO}
 import xiangshan.backend.Bundles.{DecodedInst, DynInst, ExuVec, IssueQueueIQWakeUpBundle}
+import xiangshan.backend.decode.Imm_Z
 import xiangshan.backend.fu.{FuConfig, FuType}
 import xiangshan.backend.rename.{BusyTable, VlBusyTable}
 import xiangshan.backend.fu.{FuConfig, FuType}
@@ -39,6 +41,27 @@ import xiangshan.backend.regcache.{RCTagTableReadPort, RegCacheTagTable}
 import xiangshan.mem.MemCoreTopDownIO
 import xiangshan.mem.mdp._
 import xiangshan.mem.{HasVLSUParameters, _}
+
+private[backend] object MixedHpmAccess {
+  // A mixed reduction traverses two more registers in ROB and two in
+  // CtrlBlock. Count these cycles from the normal ROB-empty indication.
+  def draining(robEmpty: Bool): Bool = {
+    val extraCycles = 2 + 2
+    val history = RegInit(0.U(extraCycles.W))
+    history := Cat(history(extraCycles - 2, 0), robEmpty)
+    !history.andR
+  }
+
+  def apply(addr: UInt, mixed: Seq[Bool], frontendCounters: Int): Bool = {
+    val affected = mixed.zipWithIndex.map { case (enabled, i) =>
+      val offset = frontendCounters + i
+      enabled && (addr === (CSRs.mhpmcounter3 + offset).U ||
+        addr === (CSRs.hpmcounter3 + offset).U || addr === (CSRs.mhpmevent3 + offset).U)
+    }
+    affected.reduce(_ || _) || (mixed.reduce(_ || _) &&
+      (addr === CSRs.scountovf.U || addr === CSRs.mcountinhibit.U))
+  }
+}
 
 class CoreDispatchTopDownIO extends Bundle {
   val l2MissMatch = Input(Bool())
@@ -101,6 +124,7 @@ class NewDispatch(implicit p: Parameters) extends XSModule with HasPerfEvents wi
     val toRenameAllFire = Output(Bool())
     // enq Rob
     val enqRob = Flipped(new RobEnqIO)
+    val mixedHpm = Input(Vec(numCSRPCntCtrl, Bool()))
     // IssueQueues
     val IQValidNumVec = Vec(exuNum, Input(UInt(maxIQSize.U.getWidth.W)))
     val toIssueQueues = Vec(IQEnqSum, DecoupledIO(new DynInst))
@@ -792,10 +816,15 @@ class NewDispatch(implicit p: Parameters) extends XSModule with HasPerfEvents wi
       fromRename.bits.hasException || uop.singleStep
   })
 
+  private val drainingHpm = MixedHpmAccess.draining(io.enqRob.isEmpty)
   private val blockedByWaitForward = Wire(Vec(RenameWidth, Bool()))
-  blockedByWaitForward(0) := !io.enqRob.isEmpty && isWaitForward(0)
-  for (i <- 1 until RenameWidth) {
-    blockedByWaitForward(i) := blockedByWaitForward(i - 1) || (!io.enqRob.isEmpty || Cat(fromRename.take(i).map(_.valid)).orR) && isWaitForward(i)
+  for (i <- 0 until RenameWidth) {
+    val uop = fromRename(i).bits
+    val addr = Imm_Z().getCSRAddr(uop.imm(Imm_Z().len - 1, 0))
+    val waitHpm = drainingHpm && FuType.isCsr(uop.fuType) && MixedHpmAccess(addr, io.mixedHpm, numCSRPCntFrontend)
+    val olderValid = if (i == 0) false.B else Cat(fromRename.take(i).map(_.valid)).orR
+    val previousBlocked = if (i == 0) false.B else blockedByWaitForward(i - 1)
+    blockedByWaitForward(i) := previousBlocked || (isWaitForward(i) && (!io.enqRob.isEmpty || olderValid || waitHpm))
   }
   if(backendParams.debugEn){
     dontTouch(blockedByWaitForward)

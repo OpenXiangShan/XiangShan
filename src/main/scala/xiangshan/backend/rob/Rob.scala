@@ -1679,17 +1679,21 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   val commitLoadVec = VecInit(commitLoadValid)
   val commitBranchVec = VecInit(commitBranchValid)
   val commitStoreVec = VecInit(io.commits.commitValid.zip(commitIsStore).map { case (v, t) => v && t })
-  val perfEvents = Seq(
+  private val flushEvents = Seq(
     ("rob_interrupt_num      ", io.flushOut.valid && intrEnable),
     ("rob_exception_num      ", io.flushOut.valid && deqHasException),
     ("rob_flush_pipe_num     ", io.flushOut.valid && isFlushPipe),
     ("rob_replay_inst_num    ", io.flushOut.valid && isFlushPipe && deqHasReplayInst),
+  )
+  private val commitEvents = Seq(
     ("rob_commitUop          ", ifCommit(commitCnt)),
     ("rob_commitInstr        ", ifCommitReg(trueCommitCnt)),
     ("rob_commitInstrFused   ", ifCommitReg(fuseCommitCnt)),
     ("rob_commitInstrLoad    ", ifCommitReg(PopCount(RegEnable(commitLoadVec, isCommit)))),
     ("rob_commitInstrBranch  ", ifCommitReg(PopCount(RegEnable(commitBranchVec, isCommit)))),
     ("rob_commitInstrStore   ", ifCommitReg(PopCount(RegEnable(commitStoreVec, isCommit)))),
+  )
+  val perfEvents = flushEvents ++ commitEvents ++ Seq(
     ("rob_walkInstr          ", Mux(io.commits.isWalk, PopCount(io.commits.walkValid), 0.U)),
     ("rob_walkCycle          ", (state === s_walk)),
     ("rob_1_4_valid          ", numValidEntries <= (RobSize / 4).U),
@@ -1701,6 +1705,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     ("TOTAL_FLUSH            ", io.redirect.valid)
   )
   generatePerfEvent()
+
+  // Keep the registered copies for mixed reductions and export a parallel
+  // bypass for commit-only counters read immediately after retirement (#7538).
+  val commitEventOffset = flushEvents.length
+  val fastCommitEvents = IO(Output(Vec(commitEvents.length, new PerfEvent)))
+  fastCommitEvents.zip(commitEvents).foreach { case (out, (_, value)) => out.value := value }
 
   // max commit-stuck cycle
   val deqismmio = Mux(robEntries(deqPtr.value).valid, robEntries(deqPtr.value).mmio, false.B)
