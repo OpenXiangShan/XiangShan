@@ -35,6 +35,8 @@ import xiangshan.frontend.PrunedAddr
 import xiangshan.frontend.TopdownOverrideBundle
 import xiangshan.frontend.TopDownPipeline
 import xiangshan.frontend.bpu.abtb.AheadBtb
+import xiangshan.frontend.bpu.history.CallStackHistory
+import xiangshan.frontend.bpu.history.LocalHistory
 import xiangshan.frontend.bpu.history.commonhr.CommonHR
 import xiangshan.frontend.bpu.history.commonhr.CommonHRMeta
 import xiangshan.frontend.bpu.history.phr.Phr
@@ -741,11 +743,39 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   commonHR.io.s3Update.prediction         := s3_firstBlock
   commonHR.io.s3Update.firstTakenBranchOH := s3_firstTakenBranchOH
   commonHR.io.redirect.valid              := redirect.valid
+  commonHR.io.redirect.cfiPosition        := redirect.bits.cfiPosition
+  commonHR.io.redirect.flushItself        := redirect.bits.flushItself
   commonHR.io.redirect.cfiPc              := redirect.bits.cfiPc.unGuard
   commonHR.io.redirect.target             := redirect.bits.target.unGuard
   commonHR.io.redirect.taken              := redirect.bits.taken
   commonHR.io.redirect.attribute          := redirect.bits.attribute
   commonHR.io.redirect.meta               := redirect.bits.meta.commonHRMeta
+
+  if (bpuParameters.scParameters.LocalEnable) {
+    val local = Module(new LocalHistory)
+    local.io.s0StartPc          := s0_startPc.get.unGuard
+    local.io.s2Fire             := s2_fire
+    local.io.s2Update           := commonHR.io.s2Update
+    local.io.s3Update           := commonHR.io.s3Update
+    local.io.redirect           := commonHR.io.redirect
+    local.io.redirectCheckpoint := redirect.bits.meta.local.get
+    sc.io.localHistory.get      := local.io.s0History
+    s3_redirectMeta.local.get   := local.io.s3Checkpoint
+  }
+
+  if (bpuParameters.scParameters.CshEnable) {
+    val csh = Module(new CallStackHistory)
+    csh.io.stageCtrl        := stageCtrl
+    csh.io.s2Prediction     := s2_prediction
+    csh.io.s3Prediction     := s3_prediction
+    csh.io.s2CondHits       := s2_isCondVec
+    csh.io.s2Positions      := commonHR.io.s2Update.positions
+    csh.io.s3Override       := s3_override
+    csh.io.redirect         := commonHR.io.redirect
+    csh.io.redirectSnapshot := redirect.bits.meta.csh.get
+    sc.io.cshHistory.get    := csh.io.s0History
+    s3_redirectMeta.csh.get := csh.io.s3Snapshot
+  }
 
   // Power-on reset
   private val powerOnResetState = RegInit(true.B)
