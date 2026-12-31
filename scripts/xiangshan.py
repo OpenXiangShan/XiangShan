@@ -19,6 +19,7 @@
 
 import argparse
 import glob
+import mmap
 import json
 import os
 import random
@@ -46,6 +47,15 @@ def load_all_gcpt(gcpt_paths):
     for gcpt_path in gcpt_paths:
         all_gcpt.extend(find_files_with_suffix(gcpt_path, ['.zstd', '.gz']))
     return all_gcpt
+
+def verify_rlp_emu(path, mode):
+    # Scan the linked host, not a command line or an intermediate object.
+    marker = f'[RLP] verified ZhuJiang YuQuan mode={mode}'.encode()
+    with path.open('rb') as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        if image[:4] != b'\x7fELF' or image.find(marker) < 0 or image.find(b'DRAMSIM3 config:') >= 0:
+            raise RuntimeError(f'{path}: wrong backend or missing RLP profile {mode}; refusing to stage EMU')
+    print(f'[RLP] linked EMU profile verified: {mode}')
+
 
 class XSArgs(object):
     script_path = os.path.realpath(__file__)
@@ -76,6 +86,26 @@ class XSArgs(object):
         self.make_threads = args.make_threads
         self.with_constantin = 1 if args.with_constantin else None
         self.with_dramsim3 = 1 if args.with_dramsim3 else None
+        self.with_yuquan = 1 if args.with_yuquan else None
+        self.rlp_expected = None
+        # The upstream perf workflow passes its shared DRAMsim3 even when the
+        # checked-out test branch requests YuQuan. Do not override custom models.
+        shared = args.with_dramsim3 and args.dramsim3 == '/nfs/home/share/ci-workloads/DRAMsim3'
+        perf_default = not args.with_dramsim3 and os.getenv('GITHUB_ACTIONS') == 'true'
+        if (args.build and args.config == 'DefaultConfig' and not args.tracertl
+                and not args.respect_memory_args and (shared or perf_default)):
+            if args.llc not in (None, 'ZhuJiang'):
+                raise ValueError('RLP requires ZhuJiang. Use --respect-memory-args to opt out.')
+            mode = (pathlib.Path(self.noop_home) / 'scripts/rlp/experiment.mode').read_text().strip()
+            if mode not in ('0', '1'):
+                raise ValueError('Invalid RLP experiment.mode')
+            if os.getenv('XS_RLP_QOS', mode) != mode:
+                raise ValueError('XS_RLP_QOS conflicts with branch experiment.mode')
+            print(f'[RLP] CI profile: ZhuJiang + YuQuan, XS_RLP_QOS={mode}; '
+                  f'override shared DRAMsim3={shared}', flush=True)
+            self.with_dramsim3 = None
+            self.with_yuquan = 1
+            self.rlp_expected = mode
         self.is_release = 1 if args.release else None
         self.is_spike = "Spike" if args.spike else None
         self.trace = 1 if args.trace or not args.disable_fork and not args.trace_fst else None
@@ -87,7 +117,7 @@ class XSArgs(object):
         self.emu_optimize = args.emu_optimize
         self.xprop = 1 if args.xprop else None
         self.issue = args.issue
-        self.llc = args.llc
+        self.llc = "ZhuJiang" if self.rlp_expected is not None else args.llc
         self.with_chiseldb = 1 if args.enable_db or args.enable_rolling else 0
         self.with_rollingdb = 1 if args.enable_rolling else None
         # emu arguments
@@ -142,6 +172,7 @@ class XSArgs(object):
         makefile_args = [
             (self.threads,       "EMU_THREADS"),
             (self.with_dramsim3, "WITH_DRAMSIM3"),
+            (self.with_yuquan, "WITH_YUQUAN"),
             (self.with_constantin, "WITH_CONSTANTIN"),
             (self.is_release,    "RELEASE"),
             (self.is_spike,      "REF"),
@@ -163,6 +194,9 @@ class XSArgs(object):
             (self.simfrontend,   "ENABLE_SIMFRONTEND"),
             (self.emu_trace_all, "EMU_TRACE_ALL"),
         ]
+        if self.rlp_expected is not None:
+            makefile_args.extend([(self.rlp_expected, 'XS_RLP_QOS'),
+                                  (self.rlp_expected, 'XS_RLP_EXPECT')])
         args = filter(lambda arg: arg[0] is not None, makefile_args)
         args = [(shlex.quote(str(arg[0])), arg[1]) for arg in args] # shell escape
         return args
@@ -271,6 +305,8 @@ class XiangShan(object):
             return_code = self.__exec_cmd(f'make -C $NOOP_HOME emu GRHSIM=1 CHISEL_TARGET=chirrtl GRHSIM_FIRRTL_LAYERS=Verification.Assert -j{threads} SIM_ARGS="{sim_args}" {make_args}')
         else:
             raise ValueError(f"Unsupported emulator: {self.args.emulator}")
+        if return_code == 0 and self.args.rlp_expected is not None:
+            verify_rlp_emu(pathlib.Path(self.args.noop_home) / 'build/emu', self.args.rlp_expected)
         return return_code
 
     def build_simv(self):
@@ -901,7 +937,10 @@ if __name__ == "__main__":
     parser.add_argument('--release', action='store_true', help='enable release')
     parser.add_argument('--spike', action='store_true', help='enable spike diff')
     parser.add_argument('--with-constantin', action='store_true', help='enable constantin')
-    parser.add_argument('--with-dramsim3', action='store_true', help='enable dramsim3')
+    parser.add_argument('--respect-memory-args', action='store_true', help='disable the RLP CI memory profile')
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument('--with-yuquan', action='store_true', help='enable YuQuan DDR')
+    backend.add_argument('--with-dramsim3', action='store_true', help='enable dramsim3')
     parser.add_argument('--threads', nargs='?', type=int, help='number of emu threads')
     parser.add_argument('--make-threads', nargs='?', type=int, help='number of make threads', default=200)
     parser.add_argument('--trace', action='store_true', help='enable vcd waveform')

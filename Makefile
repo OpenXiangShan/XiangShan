@@ -390,7 +390,18 @@ endif
 endif
 endif
 RLP_BACKEND := $(if $(filter 1,$(WITH_DRAMSIM3)),dram,$(if $(filter 1,$(WITH_YUQUAN)),yuquan,$(if $(filter 1,$(WITH_MCSIM)),mcsim,static)))
-RLP_STAMP := $(RTL_DIR)/.rlp-qos-$(CONFIG)-$(XS_RLP_QOS)-$(LLC)-$(RLP_BACKEND)
+ifneq ($(strip $(XS_RLP_EXPECT)),)
+ifneq ($(CONFIG):$(LLC):$(RLP_BACKEND):$(XS_RLP_QOS),DefaultConfig:ZhuJiang:yuquan:$(XS_RLP_EXPECT))
+$(error RLP experiment requires DefaultConfig, ZhuJiang, YuQuan and XS_RLP_QOS=$(XS_RLP_EXPECT))
+endif
+export XS_RLP_EXPECT
+endif
+ifeq ($(CONFIG):$(LLC):$(RLP_BACKEND),DefaultConfig:ZhuJiang:yuquan)
+ifneq ($(filter 0 1,$(XS_RLP_QOS)),)
+EMU_BACKEND_ARGS += XS_RLP_EXPECT=$(XS_RLP_QOS)
+endif
+endif
+RLP_STAMP := $(RTL_DIR)/.rlp-qos-$(CONFIG)-$(XS_RLP_QOS)-$(LLC)-$(RLP_BACKEND)-$(XS_RLP_EXPECT)
 $(RLP_STAMP):
 	@mkdir -p $(@D)
 	@rm -f $(@D)/.rlp-qos-*
@@ -409,7 +420,7 @@ endif
 
 verilog: $(call docker-deps,$(TOP_V))
 
-$(SIM_TOP_OUT): scripts/rlp/defaults.mk $(SCALA_FILE) $(TEST_FILE) $(RLP_STAMP) $(RLP_SOURCES)
+$(SIM_TOP_OUT): scripts/rlp/defaults.mk scripts/rlp/experiment.mode $(SCALA_FILE) $(TEST_FILE) $(RLP_STAMP) $(RLP_SOURCES)
 	@echo "[memory] CONFIG=$(CONFIG) LLC=$(LLC) backend=$(RLP_BACKEND) XS_RLP_QOS=$(XS_RLP_QOS)"
 	mkdir -p $(@D)
 	@echo -e "\n[mill] Generating $(CHISEL_TARGET) files..." > $(TIMELOG)

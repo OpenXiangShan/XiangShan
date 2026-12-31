@@ -27,27 +27,30 @@ import freechips.rocketchip.amba.axi4.{
 }
 import freechips.rocketchip.diplomacy.{AddressSet, LazyModule, LazyModuleImp, RegionType, TransferSizes}
 import org.chipsalliance.cde.config.Parameters
-import utility.ClockGate
+import utility.{ClockGate, XSPerfAccumulate}
 
-class YuQuanPreloadDoneHelper extends ExtModule {
+class YuQuanPreloadDoneHelper(zhuJiang: Boolean) extends ExtModule {
+  // Bake the elaborated configuration into both simulator implementations.
+  private val qosMode = if (OpenMc.RlpQos.enabled) 1 else if (OpenMc.RlpQos.tagged) 2 else 0
+  private val profile = qosMode + (if (zhuJiang) 4 else 0)
   val clock = IO(Input(Clock()))
   val reset = IO(Input(Bool()))
   val done  = IO(Output(Bool()))
 
   private val cppExtModule =
-    """
+    s"""
       |void YuQuanPreloadDoneHelper(
       |  uint8_t  reset,
       |  uint8_t& done
       |) {
-      |  done = reset ? 0 : yuquan_preload_done_u8();
+      |  done = reset ? 0 : yuquan_checked_preload($profile);
       |}
       |""".stripMargin
   difftest.DifftestModule.createCppExtModule("YuQuanPreloadDoneHelper", cppExtModule, Some("\"dfi/yuquan_dpi.h\""))
 
   private val verilogLines = Seq(
     "`ifndef SYNTHESIS",
-    "import \"DPI-C\" function bit yuquan_preload_done();",
+    "import \"DPI-C\" function byte unsigned yuquan_checked_preload(input byte unsigned profile);",
     "`endif",
     "",
     "module YuQuanPreloadDoneHelper(",
@@ -60,7 +63,7 @@ class YuQuanPreloadDoneHelper extends ExtModule {
     "      done <= 1'b0;",
     "    end else begin",
     "`ifndef SYNTHESIS",
-    "      done <= yuquan_preload_done();",
+    s"      done <= yuquan_checked_preload(8'd$profile) != 0;",
     "`else",
     "      done <= 1'b1;",
     "`endif",
@@ -368,7 +371,57 @@ class AXI4YuQuanDDRImp(outer: AXI4YuQuanDDR) extends LazyModuleImp(outer) {
     else Cat(0.U((width - x.getWidth).W), x)
 
   val mc      = Module(new OpenMc.sim.YuQuanDualChannel)
-  val preload = Module(new YuQuanPreloadDoneHelper)
+  // The MC clock is gated. Sample the two channels only on active MC edges.
+  private val perfChannels = mc.io.channelPerf.toSeq
+  private val perfEdge = mc.io.mcClkEn && mc.io.trainingOver
+  private def memoryPerf(name: String, value: UInt): Unit =
+    XSPerfAccumulate(s"yuquan_mc_$name", Mux(perfEdge, value, 0.U))
+  private def sumPerf(samples: Seq[Bundle]): Unit = {
+    samples.head.elements.keys.foreach { name =>
+      val values = samples.map(_.elements(name).asUInt)
+      val total = if (values.head.getWidth == 1) PopCount(values.map(_.asBool))
+                  else VecInit(values).reduceTree(_ +& _)
+      memoryPerf(name, total)
+    }
+  }
+  sumPerf(perfChannels.flatMap(_.banks.toSeq))
+  sumPerf(perfChannels.map(_.scheduler))
+  memoryPerf("cycles", 1.U)
+  memoryPerf("idleChannelCycles", PopCount(perfChannels.map(_.idle)))
+  memoryPerf("busyChannelCycles", PopCount(perfChannels.map(c => !c.idle && !c.unsafe)))
+  memoryPerf("unsafeChannelCycles", PopCount(perfChannels.map(_.unsafe)))
+  memoryPerf("bothIdleCycles", perfChannels.map(_.idle).reduce(_ && _))
+  // Keep the existing Feature log keys for DFI counts (all physical traffic).
+  mc.io.physical.elements.foreach { case (name, value) =>
+    XSPerfAccumulate(s"yuquan_prefetch_physical${name.capitalize}", value.asUInt)
+  }
+  // Count AXI read transactions, not beats. A disabled tagger has no origin data.
+  private def count(name: String, value: UInt): Unit =
+    utility.XSPerfAccumulate(name, value, utility.XSPerfLevel.CRITICAL)
+  private val arFire = in.ar.fire
+  private val origin = OpenMc.RlpQos.decode(in.ar.bits.qos)
+  private val lastFire = in.r.fire && in.r.bits.last
+  // Keep the live gauge across ROI clean pulses, not the accumulated integral.
+  private val outstanding = RegInit(0.U(32.W))
+  when(arFire =/= lastFire) {
+    outstanding := Mux(arFire, outstanding + 1.U, outstanding - 1.U)
+  }
+  count("ddr_read_total", arFire)
+  count("ddr_read_return_total", lastFire)
+  count("ddr_read_backpressure_cpu_clk", in.ar.valid && !in.ar.ready)
+  count("ddr_read_return_blocked_cpu_clk", in.r.valid && !in.r.ready)
+  count("ddr_read_busy_cpu_clk", outstanding.orR)
+  count("ddr_read_outstanding_cpu_clk", outstanding)
+  Seq("unknown", "l3_pf", "l1_l2_pf", "demand").zipWithIndex.foreach { case (name, i) =>
+    count(s"ddr_read_$name", arFire && origin === i.U)
+  }
+  // MC combinational events are valid only on enabled CPU edges. Sum both channels.
+  private val eventCounts = OpenMc.RlpEvent.counters.indices.map { i =>
+    Mux(perfEdge, mc.events(0)(i) +& mc.events(1)(i), 0.U)
+  }
+  OpenMc.RlpEvent.counters.zip(eventCounts).foreach { case (name, value) => count(name, value) }
+  count("rlp_candidate", eventCounts.take(OpenMc.RlpEvent.names.size).reduce(_ +& _))
+  val preload = Module(new YuQuanPreloadDoneHelper(p(system.SoCParamsKey).LLC == LLCType.ZhuJiang))
   preload.clock := clock
   preload.reset := reset.asBool
 

@@ -93,6 +93,13 @@ class MemXbar(implicit p: Parameters) extends LazyModule
 
 class XiangShanSim(implicit p: Parameters) extends Module with HasDiffTestInterfaces {
   val debugOpts = p(DebugOptionsKey)
+  sys.env.get("XS_RLP_EXPECT").foreach { mode =>
+    require(debugOpts.UseYuQuan && p(SoCParamsKey).LLC == LLCType.ZhuJiang,
+      "RLP experiment requires ZhuJiang + YuQuan")
+    require(mode == sys.env.getOrElse("XS_RLP_QOS", "0") && OpenMc.RlpQos.enabled == (mode == "1"),
+      "RLP experiment mode mismatch")
+    require(debugOpts.EnablePerfDebug, "RLP experiment requires performance counters")
+  }
   require(
     !(debugOpts.UseDRAMSim && debugOpts.UseMCSim),
     "DRAMSim3 and MCSim memory backends are mutually exclusive"
