@@ -504,8 +504,9 @@ class Ifu(implicit p: Parameters) extends IfuModule
   io.toUncache <> uncacheUnit.io.toUncache
   uncacheUnit.io.fromUncache <> io.fromUncache
 
-  private val uncacheData      = uncacheUnit.io.resp.bits.uncacheData
-  private val uncacheException = uncacheUnit.io.resp.bits.exception
+  private val uncacheData           = uncacheUnit.io.resp.bits.uncacheData
+  private val uncacheException      = uncacheUnit.io.resp.bits.exception
+  private val uncacheUpperHalfFault = uncacheUnit.io.resp.bits.upperHalfFault
   // not RVC, no exception, crossing page boundary
   private val uncacheNeedResend = uncacheUnit.io.resp.bits.needResend && uncacheUnit.io.resp.valid
   private val s2_uncacheData =
@@ -712,9 +713,10 @@ class Ifu(implicit p: Parameters) extends IfuModule
     )
 
     io.toIBuffer.bits.exceptionType := s2_icacheMeta(0).exception || uncacheException || uncacheRvcException
-    // execption can happen in next page only when cross page.
+    // Upper-parcel fault occurs either on a cross-page second fetch or on the 2nd 8B beat of an intra-page cross-bus fetch.
     io.toIBuffer.bits.exceptionCrossPage :=
-      s2_prevEndIsHalfRviInfo.valid && (s2_icacheMeta(0).exception.hasException || uncacheException.hasException)
+      (s2_prevEndIsHalfRviInfo.valid && (s2_icacheMeta(0).exception.hasException || uncacheException.hasException)) ||
+        (!s2_icacheMeta(0).exception.hasException && uncacheException.hasException && uncacheUpperHalfFault)
     io.toIBuffer.bits.exceptionMask := UIntToOH(s2_alignShiftNum, IBufferEnqueueWidth)
 
     // In uncache scenarios, only a single instruction is allowed for execution,

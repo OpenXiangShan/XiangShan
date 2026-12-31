@@ -27,8 +27,9 @@ class InstrUncacheReq(implicit p: Parameters) extends InstrUncacheBundle {
 
 class InstrUncacheResp(implicit p: Parameters) extends InstrUncacheBundle {
   // TODO: add a const for InstrLen, maybe in XSParameters, and use it all over the repo, remove magic number 32
-  val data:       UInt = UInt(32.W)
-  val corrupt:    Bool = Bool()
-  val denied:     Bool = Bool()
-  val needResend: Bool = Bool() // not RVC, no exception, crossing page boundary
+  val data:           UInt = UInt(32.W)
+  val corrupt:        Bool = Bool()
+  val denied:         Bool = Bool()
+  val needResend:     Bool = Bool() // not RVC, no exception, crossing page boundary
+  val upperHalfFault: Bool = Bool() // fault occurred on 2nd 8B beat of an intra-page cross-bus-boundary RVI
 }

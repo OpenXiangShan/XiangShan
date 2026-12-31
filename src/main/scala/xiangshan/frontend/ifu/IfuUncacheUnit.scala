@@ -33,9 +33,10 @@ class IfuUncacheUnit(implicit p: Parameters) extends IfuModule with IfuHelper {
       val paddr:  PrunedAddr = PrunedAddr(PAddrBits)
     }
     class IfuUncacheResp(implicit p: Parameters) extends IfuBundle {
-      val uncacheData: UInt          = UInt(32.W)
-      val exception:   ExceptionType = new ExceptionType
-      val needResend:  Bool          = Bool() // not RVC, no exception, crossing page boundary, see InstrUncacheResp
+      val uncacheData:    UInt          = UInt(32.W)
+      val exception:      ExceptionType = new ExceptionType
+      val needResend:     Bool          = Bool() // not RVC, no exception, crossing page boundary, see InstrUncacheResp
+      val upperHalfFault: Bool          = Bool()
     }
     val req           = Flipped(DecoupledIO(new IfuUncacheReq))
     val resp          = Output(ValidIO(new IfuUncacheResp))
@@ -65,21 +66,23 @@ class IfuUncacheUnit(implicit p: Parameters) extends IfuModule with IfuHelper {
   def uncacheReady: Bool = uncacheState === UncacheFsmState.Idle
   def uncacheValid: Bool = uncacheState =/= UncacheFsmState.Idle
 
-  private val uncacheData       = RegInit(0.U(32.W))
-  private val uncacheException  = RegInit(ExceptionType.None)
-  private val uncacheNeedResend = RegInit(false.B)
-  private val uncacheFinish     = RegInit(false.B)
-  private val uncachePAddr      = RegInit(PrunedAddrInit(0.U(PAddrBits.W)))
-  private val isMmio            = RegInit(false.B)
-  private val itlbPbmt          = RegInit(0.U(Pbmt.width.W))
+  private val uncacheData           = RegInit(0.U(32.W))
+  private val uncacheException      = RegInit(ExceptionType.None)
+  private val uncacheNeedResend     = RegInit(false.B)
+  private val uncacheUpperHalfFault = RegInit(false.B)
+  private val uncacheFinish         = RegInit(false.B)
+  private val uncachePAddr          = RegInit(PrunedAddrInit(0.U(PAddrBits.W)))
+  private val isMmio                = RegInit(false.B)
+  private val itlbPbmt              = RegInit(0.U(Pbmt.width.W))
 
   private def uncacheReset(): Unit = {
-    uncacheState      := UncacheFsmState.Idle
-    uncacheData       := 0.U
-    uncacheException  := ExceptionType.None
-    uncacheNeedResend := false.B
-    uncachePAddr      := PrunedAddrInit(0.U(PAddrBits.W))
-    uncacheFinish     := false.B
+    uncacheState          := UncacheFsmState.Idle
+    uncacheData           := 0.U
+    uncacheException      := ExceptionType.None
+    uncacheNeedResend     := false.B
+    uncacheUpperHalfFault := false.B
+    uncachePAddr          := PrunedAddrInit(0.U(PAddrBits.W))
+    uncacheFinish         := false.B
   }
 
   switch(uncacheState) {
@@ -109,10 +112,11 @@ class IfuUncacheUnit(implicit p: Parameters) extends IfuModule with IfuHelper {
     is(UncacheFsmState.WaitResp) {
       when(fromUncache.fire) {
         val exception = ExceptionType.fromTileLink(fromUncache.bits.corrupt, fromUncache.bits.denied)
-        uncacheState      := UncacheFsmState.Idle
-        uncacheException  := exception
-        uncacheNeedResend := fromUncache.bits.needResend
-        uncacheData       := fromUncache.bits.data
+        uncacheState          := UncacheFsmState.Idle
+        uncacheException      := exception
+        uncacheNeedResend     := fromUncache.bits.needResend
+        uncacheUpperHalfFault := fromUncache.bits.upperHalfFault
+        uncacheData           := fromUncache.bits.data
       }
     }
   }
@@ -132,11 +136,12 @@ class IfuUncacheUnit(implicit p: Parameters) extends IfuModule with IfuHelper {
 
   fromUncache.ready := true.B
 
-  io.req.ready             := uncacheReady
-  io.resp.valid            := uncacheFinish
-  io.resp.bits.exception   := uncacheException
-  io.resp.bits.uncacheData := uncacheData
-  io.resp.bits.needResend  := uncacheNeedResend
+  io.req.ready                := uncacheReady
+  io.resp.valid               := uncacheFinish
+  io.resp.bits.exception      := uncacheException
+  io.resp.bits.uncacheData    := uncacheData
+  io.resp.bits.needResend     := uncacheNeedResend
+  io.resp.bits.upperHalfFault := uncacheUpperHalfFault
 
   when(io.flush) {
     uncacheReset()
