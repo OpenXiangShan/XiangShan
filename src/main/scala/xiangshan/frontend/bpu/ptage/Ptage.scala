@@ -168,6 +168,8 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   private val s1_bankIdx   = RegEnable(s0_bankIdx, s0_fire)
   private val s1_useful    = RegEnable(s0_useful, s0_fire)
   private val s1_pairConf  = RegEnable(s0_pairConf, s0_fire)
+  // the BPU moves on while this predictor is disabled, so what s1 holds is stale by the time it is enabled again
+  when(!io.enable)(s1_entangled := false.B)
 
   // an entangled lookup must have been keyed by the start pc of the group that precedes the one it predicts
   private val s0_debugKeyPc = Option.when(!env.FPGAPlatform)(RegEnable(a0_startPc, s0_fire))
@@ -292,7 +294,7 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   // nor used as a second block.
   private val t0_holdable = t0_valid && t0_meta.entangled && t0_representable
 
-  when(io.redirect) {
+  when(io.redirect || !io.enable) {
     pending.valid := false.B
   }.elsewhen(t0_valid) {
     pending.valid            := t0_holdable
@@ -365,8 +367,8 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
   t0_entry.p1.counter := Mux(t0_writeFresh, weakCounter(t0_held.taken), t0_heldMeta.p1.counter.getUpdate(t0_held.taken))
 
   // A group that kept a second block consumed its own successor, so the next training event is the group after it and
-  // no continuation can form. The entry's stored second block is what produced that block and s3 accepted it, so it is
-  // put back and reinforced instead of dropped.
+  // no continuation can form. s3 kept the first block, so the stored pair is put back and reinforced instead of
+  // dropped; only the backend can judge the second block.
   private val t0_heldPairConfirmed = t0_strengthen && t0_held.hasSecondBlock && t0_heldMeta.p2Valid
 
   // the next group is exactly the second block the provider stores
@@ -397,7 +399,9 @@ class Ptage(implicit p: Parameters) extends BasePredictor with HasPtageParameter
     Mux(t0_strengthen && t0_continuesPending && t0_successorMatches, confInc(t0_heldMeta.p2Conf), 0.U)
 
   private val t1_write = RegInit(0.U.asTypeOf(Valid(new PtageTrainWrite)))
-  t1_write.valid := t0_write
+  // The held group is dropped on a redirect. Its write is too, or it could restore a confidence that a misprediction
+  // clears.
+  t1_write.valid := t0_write && !io.redirect
   when(t0_valid && pending.valid) {
     t1_write.bits.table      := t0_writeTable
     t1_write.bits.bank       := t0_heldMeta.bankIdx

@@ -156,6 +156,7 @@ class BpuPredictionSource extends Bundle {
 
   def s1Ubtb:        Bool = s1Source === BpuPredictionSource.Stage1.Ubtb
   def s1Abtb:        Bool = s1Source === BpuPredictionSource.Stage1.Abtb
+  def s1Ptage:       Bool = s1Source === BpuPredictionSource.Stage1.Ptage
   def s1Fallthrough: Bool = s1Source === BpuPredictionSource.Stage1.Fallthrough
   def s1UbtbUras:    Bool = s1Source === BpuPredictionSource.Stage1.UbtbUras
   def s1AbtbUras:    Bool = s1Source === BpuPredictionSource.Stage1.AbtbUras
@@ -168,10 +169,11 @@ class BpuPredictionSource extends Bundle {
   def s3Tage:        Bool = s3Source === BpuPredictionSource.Stage3.Tage
   def s3Mbtb:        Bool = s3Source === BpuPredictionSource.Stage3.Mbtb
   def s3Fallthrough: Bool = s3Source === BpuPredictionSource.Stage3.Fallthrough
+  def s3Ptage:       Bool = s3Source === BpuPredictionSource.Stage3.Ptage
 }
 
 object BpuPredictionSource {
-  object Stage1 extends EnumUInt(7) {
+  object Stage1 extends EnumUInt(8) {
     def Ubtb:        UInt = 0.U(width.W)
     def Abtb:        UInt = 1.U(width.W)
     def UbtbUtage:   UInt = 2.U(width.W) // now utage must work with abtb, so this is unused and reserved
@@ -180,19 +182,24 @@ object BpuPredictionSource {
     // The BTB supplies the branch; micro-RAS supplies its return target.
     def UbtbUras: UInt = 5.U(width.W)
     def AbtbUras: UInt = 6.U(width.W)
+    // pTAGE answers ahead of both btb paths, from an entry that holds the whole group
+    def Ptage: UInt = 7.U(width.W)
   }
-  object Stage2 extends EnumUInt(3) {
+  // A group's second block goes past s2 and s3 unchecked, so pTAGE is its source in every stage.
+  object Stage2 extends EnumUInt(4) {
     def Tage:        UInt = 0.U(width.W)
     def Mbtb:        UInt = 1.U(width.W)
     def Fallthrough: UInt = 2.U(width.W)
+    def Ptage:       UInt = 3.U(width.W)
   }
-  object Stage3 extends EnumUInt(6) {
+  object Stage3 extends EnumUInt(7) {
     def Ras:         UInt = 0.U(width.W)
     def ITTage:      UInt = 1.U(width.W)
     def Sc:          UInt = 2.U(width.W)
     def Tage:        UInt = 3.U(width.W)
     def Mbtb:        UInt = 4.U(width.W)
     def Fallthrough: UInt = 5.U(width.W)
+    def Ptage:       UInt = 6.U(width.W)
   }
 }
 
@@ -200,8 +207,9 @@ object BpuPredictionSource {
 // Csr -> Bpu
 class BpuCtrl extends Bundle {
   // s1 predictor enable
-  val ubtbEnable: Bool = Bool()
-  val abtbEnable: Bool = Bool()
+  val ubtbEnable:  Bool = Bool()
+  val abtbEnable:  Bool = Bool()
+  val ptageEnable: Bool = Bool()
   // val utageEnable: Bool = Bool()
   // s3 predictor enable
   val mbtbEnable:   Bool = Bool()
@@ -302,6 +310,8 @@ class BpuTrain(implicit p: Parameters) extends BpuBundle with HalfAlignHelper {
   val branches: Vec[Valid[BranchInfo]] = Vec(ResolveEntryBranchNumber, Valid(new BranchInfo))
   val meta:     BpuResolveMeta         = new BpuResolveMeta
   val perfMeta: BpuPerfMeta            = new BpuPerfMeta
+  // a group's second block, of whose meta only ptage is meaningful
+  val isSecondBlock: Bool = Bool()
 
   val debug_source: UInt = ResolveSource()
 
@@ -319,10 +329,11 @@ class Train(NumStartPcVecDup: Int = 1)(implicit p: Parameters) extends BpuTrain 
     Duplicate(NumStartPcVecDup, Vec(NumBtbAlignBanks, Pc()))
 
   def fromBpuTrain(that: BpuTrain): Unit = {
-    this.startPcVec := that.startPcVec // NOTE this ':=' is overloaded for fan-out balancing
-    this.branches   := that.branches
-    this.meta       := that.meta
-    this.perfMeta   := that.perfMeta
+    this.startPcVec    := that.startPcVec // NOTE this ':=' is overloaded for fan-out balancing
+    this.branches      := that.branches
+    this.meta          := that.meta
+    this.perfMeta      := that.perfMeta
+    this.isSecondBlock := that.isSecondBlock
 
     this.debug_source := that.debug_source
   }
@@ -365,6 +376,8 @@ class BpuResolveMeta(implicit p: Parameters) extends BpuBundle {
   val ittage:   IttageMeta          = new IttageMeta
   val phr:      PhrMeta             = new PhrMeta
   val commonHR: CommonHRResolveMeta = new CommonHRResolveMeta
+  // the only field a group's second block has of its own
+  val ptage: PtageMeta = new PtageMeta
 
   // val debug_utage: Option[MicroTageMeta] = Option.when(!env.FPGAPlatform)(new MicroTageMeta)
   val utage: MicroTageMeta = new MicroTageMeta
@@ -397,6 +410,7 @@ class S1DirectionCandidate(implicit p: Parameters) extends BpuBundle {
   val attribute:   BranchAttribute = new BranchAttribute
   val taken:       Bool            = Bool()
   val baseTaken:   Bool            = Bool()
+  val usesPtage:   Bool            = Bool()
   val usesUbtb:    Bool            = Bool()
   val usesUtage:   Bool            = Bool()
 }
@@ -407,6 +421,7 @@ object S1DirectionCandidate {
       valid:      Bool,
       taken:      Bool,
       baseTaken:  Bool,
+      usesPtage:  Bool,
       usesUbtb:   Bool,
       usesUtage:  Bool
   )(implicit p: Parameters): S1DirectionCandidate = {
@@ -416,6 +431,7 @@ object S1DirectionCandidate {
     candidate.attribute   := prediction.attribute
     candidate.taken       := taken
     candidate.baseTaken   := baseTaken
+    candidate.usesPtage   := usesPtage
     candidate.usesUbtb    := usesUbtb
     candidate.usesUtage   := usesUtage
     candidate

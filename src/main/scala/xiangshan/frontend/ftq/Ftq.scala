@@ -135,12 +135,14 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend)
 
-  perfQueue.io.prediction.valid       := io.fromBpu.meta.valid
-  perfQueue.io.prediction.bits.ftqPtr := io.fromBpu.s3FtqPtr
-  perfQueue.io.prediction.bits.meta   := io.fromBpu.perfMeta
-  perfQueue.io.resolve                := io.fromBackend.resolve
-  perfQueue.io.backendRedirect        := backendRedirect
-  perfQueue.io.trainReadPtr           := resolveQueue.io.bpuTrain.bits.ftqIdx
+  perfQueue.io.prediction.zipWithIndex.foreach { case (block, i) =>
+    block.valid       := io.fromBpu.meta.valid && i.U < io.fromBpu.s3NumBlocks
+    block.bits.ftqPtr := io.fromBpu.s3FtqPtr + i.U
+    block.bits.meta   := io.fromBpu.perfMeta(i)
+  }
+  perfQueue.io.resolve         := io.fromBackend.resolve
+  perfQueue.io.backendRedirect := backendRedirect
+  perfQueue.io.trainReadPtr    := resolveQueue.io.bpuTrain.bits.ftqIdx
 
   private val specTopAddr = metaQueueRedirect(io.fromIfu.wbRedirect.bits.ftqIdx.value).ras.topRetAddr.toUInt
   private val (ifuRedirectFtqIdxInAdvance, ifuRedirect, ifuResolve) = receiveIfuRedirect(
@@ -208,7 +210,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val bpuS2Redirect = prediction.valid && prediction.bits.s2Override
   private val bpuS3Redirect = prediction.valid && prediction.bits.s3Override
 
-  io.toBpu.bpuPtr := bpuPtr(0)
+  io.toBpu.bpuPtr   := bpuPtr(0)
+  io.toBpu.fetchPtr := fetchPtr(0)
   private val bpuEnqueue = prediction.fire && !redirect.valid
 
   private val predictionPtr = MuxCase(
@@ -268,12 +271,17 @@ class Ftq(implicit p: Parameters) extends FtqModule
     // block, as block i's path history starts after the i taken blocks before it.
     (0 until MaxPredictionNum).foreach { i =>
       when(i.U < io.fromBpu.s3NumBlocks) {
-        metaQueueRedirect((io.fromBpu.s3FtqPtr + i.U).value) := io.fromBpu.meta.bits.redirectMeta(i)
+        val groupPtr = (io.fromBpu.s3FtqPtr + i.U).value
+        metaQueueRedirect(groupPtr) := io.fromBpu.meta.bits.redirectMeta(i)
+        // The group shares one commit meta: pTAGE never pairs a block that moves the return stack, so whichever entry
+        // commits, the action recorded here is applied at most once.
+        metaQueueCommit(groupPtr) := io.fromBpu.meta.bits.commitMeta
+        // Training from a second block needs the pTAGE lookup that produced it, and nothing else.
+        metaQueueResolve(groupPtr).ptage := io.fromBpu.meta.bits.resolveMeta.ptage
       }
     }
     metaQueueResolve(s3BpuPtr)      := io.fromBpu.meta.bits.resolveMeta
     metaQueueResolveValid(s3BpuPtr) := true.B
-    metaQueueCommit(s3BpuPtr)       := io.fromBpu.meta.bits.commitMeta
   }
 
   // The group sitting in s3 always leaves s3 in the next cycle, whether or not it overrides, and an override writes
@@ -351,14 +359,19 @@ class Ftq(implicit p: Parameters) extends FtqModule
     Wire(new FtqFetchReq).fromFtqEntry(entryQueue(fetchPtr(1).value))
   )
 
+  // Backend reads a block's predicted target from the startPc of the entry after it, so a block is only fetched when Bpu
+  // can write that entry without waiting for a commit, i.e. when there is still room for an enqueue after the block.
+  private def canFetch(ptr: FtqPtr): Bool = distanceBetween(ptr, commitPtr(0)) < (FtqSize - MaxPredictionNum).U
+
   // as in 2-prefetch, the second fetch block must have passed the point of no return
   private val rawTwoFetchValid = passedPnr(fetchPtr(1)) &&
+    canFetch(fetchPtr(1)) &&
     (fetchReq(0).size +& fetchReq(1).size) <= FetchBlockInstNum.U && // the unit of fetchReq size is half-word
     fetchReq(0).vPageNumber === fetchReq(1).vPageNumber &&
     !(hasBackendFlag && (backendFlagPtr === fetchPtr(0) || backendFlagPtr === fetchPtr(1)))
 
   io.toICache.toMainPipe.valid := bpuPtr(0) > fetchPtr(0) && !redirect.valid &&
-    distanceBetween(fetchPtr(0), commitPtr(0)) < (FtqSize - 1).U
+    canFetch(fetchPtr(0))
   io.toICache.toMainPipe.bits.req.zipWithIndex.foreach { case (req, i) =>
     req.valid         := (if (i == 0) true.B else rawTwoFetchValid)
     req.startVAddr    := fetchReq(i).startVAddr
@@ -473,14 +486,10 @@ class Ftq(implicit p: Parameters) extends FtqModule
     val needFlush = backendRedirect.valid && resolveQueue.io.bpuTrain.bits.ftqIdx > backendRedirect.bits.ftqIdx ||
       RegNext(backendRedirect.valid) && resolveQueue.io.bpuTrain.bits.ftqIdx > RegNext(backendRedirect.bits.ftqIdx)
 
-    // An entry Bpu never wrote a resolve meta for has nothing to train the predictors with. With a single block per
-    // enqueue every entry starts a lookup of its own, so there is no such entry to filter out.
-    val trainHasMeta =
-      if (MaxPredictionNum == 1) true.B
-      else metaQueueResolveValid(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
-
-    trainCache.valid     := !needFlush && trainHasMeta
-    trainCache.bits.meta := metaQueueResolve(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
+    trainCache.valid := !needFlush
+    // Bpu writes a whole resolve meta only for the block its lookup started from.
+    trainCache.bits.isSecondBlock := !metaQueueResolveValid(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
+    trainCache.bits.meta          := metaQueueResolve(resolveQueue.io.bpuTrain.bits.ftqIdx.value)
     trainCache.bits.startPcVec.foreach { dup =>
       dup.zipWithIndex.foreach { case (startPc, i) =>
         if (i == 0)
@@ -516,9 +525,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
     io.fromBackend.commit.valid
   )
   private val commit = commitPtr <= robCommitPtr
-  perfQueue.io.commit.valid    := commit
-  perfQueue.io.commit.bits     := commitPtr(0)
-  perfQueue.io.commitMetaValid := metaQueueResolveValid(commitPtr(0).value)
+  perfQueue.io.commit.valid := commit
+  perfQueue.io.commit.bits  := commitPtr(0)
   when(commit) {
     commitPtr := commitPtr + 1.U
   }
@@ -564,7 +572,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
             (BlameBpuSource.BlameType.RAS, TopDownCounters.RASMissBubble.id.U),
             (BlameBpuSource.BlameType.TAGE, TopDownCounters.TAGEMissBubble.id.U),
             (BlameBpuSource.BlameType.ITTAGE, TopDownCounters.ITTAGEMissBubble.id.U),
-            (BlameBpuSource.BlameType.SC, TopDownCounters.SCMissBubble.id.U)
+            (BlameBpuSource.BlameType.SC, TopDownCounters.SCMissBubble.id.U),
+            (BlameBpuSource.BlameType.PTAGE, TopDownCounters.PTAGEMissBubble.id.U)
           ).map { case (blameType, counterType) =>
             (perf_backendRedirectBlame === blameType) -> counterType
           }
@@ -662,6 +671,18 @@ class Ftq(implicit p: Parameters) extends FtqModule
   XSPerfAccumulate("resolve_branch_mispredicts", backendRedirect.valid && backendRedirect.bits.isMisPred)
   XSPerfAccumulate("resolve_other_redirects", backendRedirect.valid && !backendRedirect.bits.isMisPred)
 
+  // A group's first block and the later one, told apart. Redirects are the ones from Backend, and enqueues include the
+  // single blocks an s2 or s3 override rewrites.
+  XSPerfAccumulate(
+    "grp_redirect_mispred_on_first",
+    backendRedirect.valid && backendRedirect.bits.isMisPred && !redirectPerfMeta.bpSource.s3Ptage
+  )
+  XSPerfAccumulate(
+    "grp_redirect_mispred_on_later",
+    backendRedirect.valid && backendRedirect.bits.isMisPred && redirectPerfMeta.bpSource.s3Ptage
+  )
+  XSPerfAccumulate("grp_enqueue_size1", entryEnqueue && prediction.bits.numBlocks === 1.U)
+  XSPerfAccumulate("grp_enqueue_size2", entryEnqueue && prediction.bits.numBlocks === 2.U)
   XSPerfRolling("rolling_ifu_redirect", io.fromIfu.wbRedirect.valid, 10000, clock, reset)
 
   XSPerfHistogram(
