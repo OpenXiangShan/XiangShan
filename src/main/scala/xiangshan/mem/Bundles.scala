@@ -38,6 +38,12 @@ object Bundles {
     val lqIdx = new LqPtr
   }
 
+  // S1 load identity used to reserve a slot before the physical address is available.
+  class RarReserveReq(implicit p: Parameters) extends XSBundle {
+    val robIdx = new RobPtr
+    val lqIdx = new LqPtr
+  }
+
   class LrqCreditUpdate(implicit p: Parameters) extends XSBundle {
     val returned = UInt(log2Ceil(LoadPipelineWidth + 1).W)
     // Live owners after redirect cancellation, before this message's normal returns.
@@ -60,6 +66,7 @@ object Bundles {
     val uop = new DynInst
     val paddr = UInt(PAddrBits.W)
     val data = UInt(XLEN.W)
+    val ncRarViolation = Bool()
   }
 
   class LqWriteBundle(implicit p: Parameters) extends XSBundle
@@ -202,6 +209,7 @@ object Bundles {
     val data = UInt(VLEN.W)
     val nderr = Bool()
     val derr = Bool()
+    val ncRarViolation = Bool()
   }
 
   class UncacheBypass(implicit p: Parameters) extends XSBundle {
@@ -314,6 +322,7 @@ object Bundles {
   }
 
   class LoadRARNukeQuery(implicit p: Parameters) extends XSBundle {
+    val s1Reserve = ValidIO(new RarReserveReq)
     val req = DecoupledIO(new LoadNukeQueryReq)
     val resp = Flipped(ValidIO(new LoadNukeQueryResp))
     val revokeLastCycle = Output(Bool()) // revoke the req in the last cycle
