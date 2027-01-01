@@ -344,6 +344,25 @@ class FrontendBridge()(implicit p: Parameters) extends LazyModule {
   }
 }
 
+// Form each nibble's carry prefixes without waiting for the preceding
+// nibble. Keep this boundary so synthesis can share the group outputs.
+private class LoadOffsetPrefix extends RawModule {
+  val a = IO(Input(UInt(4.W)))
+  val b = IO(Input(UInt(4.W)))
+  val half = IO(Output(UInt(4.W)))
+  val pass = IO(Output(UInt(4.W)))
+  val generate = IO(Output(UInt(4.W)))
+
+  half := a ^ b
+  pass := VecInit.tabulate(4)(i => half(i, 0).andR).asUInt
+  val carry = Wire(Vec(4, Bool()))
+  carry(0) := a(0) && b(0)
+  for (i <- 1 until 4) {
+    carry(i) := (a(i) && b(i)) || (half(i) && carry(i - 1))
+  }
+  generate := carry.asUInt
+}
+
 class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   with HasXSParameter {
   override def shouldBeInlined: Boolean = true
@@ -542,21 +561,17 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
       (offset(11, i).andR && base(11, i).orR) || (!offset(11, i).orR && !base(11, i).andR)
     }.reduce(_ || _)
 
-    // Combine bit carries in groups. Each address bit depends on the
-    // prefix below it, without an increment after the high group sum.
-    val propagate = base(11, 0) ^ offset
-    val generate = base(11, 0) & offset
-    def groupCarry(lo: Int, end: Int): Bool = {
-      val fromGroup = (lo until end).map { bit =>
-        if (bit + 1 == end) generate(bit)
-        else generate(bit) && propagate(end - 1, bit + 1).andR
-      }.reduce(_ || _)
-      if (lo == 0) fromGroup
-      else fromGroup || (propagate(end - 1, lo).andR && groupCarry(0, lo))
+    val groups = Seq.tabulate(3) { i =>
+      val part = Module(new LoadOffsetPrefix)
+      part.a := base(4 * i + 3, 4 * i)
+      part.b := offset(4 * i + 3, 4 * i)
+      part
     }
-    val carry = VecInit.tabulate(12)(i => groupCarry(if (i < 6) 0 else 6, i + 1))
-    val pageOffset = propagate ^ Cat(carry.asUInt(10, 0), false.B)
-    val c12 = carry(11)
+    val low = groups(0).generate
+    val mid = groups(1).generate | (groups(1).pass & Fill(4, low(3)))
+    val high = groups(2).generate | (groups(2).pass & Fill(4, mid(3)))
+    val pageOffset = Cat(groups.reverse.map(_.half)) ^ Cat(high(2, 0), mid, low, false.B)
+    val c12 = high(3)
     val pc = in.bits.pc.get
     val pcOffset = pc(5, 1) +& in.bits.ftqOffset.get
     val partialPc = Cat(pc(VAddrBits - 1, 6), pcOffset(4, 0), pcOffset(5))

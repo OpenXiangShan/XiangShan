@@ -70,27 +70,6 @@ class RotateLeftShiftWordModule(implicit p: Parameters) extends XSModule {
   io.rolw := doShiftRotateLeftWord(io.rolwSrc, io.shamt)
 }
 
-class RightShiftModule(implicit p: Parameters) extends XSModule {
-  val io = IO(new Bundle() {
-    val shamt = Input(UInt(6.W))
-    val src = Input(UInt(XLEN.W))
-    val srl, sra = Output(UInt(XLEN.W))
-  })
-  io.srl  := io.src >> io.shamt
-  io.sra  := doShiftRightArith(io.src, io.shamt)
-}
-
-class RightShiftWordModule(implicit p: Parameters) extends XSModule {
-  val io = IO(new Bundle() {
-    val shamt = Input(UInt(5.W))
-    val src = Input(UInt((XLEN/2).W))
-    val srlw, sraw = Output(UInt((XLEN/2).W))
-  })
-
-  io.srlw := io.src >> io.shamt
-  io.sraw := doShiftRightArith(io.src, io.shamt)
-}
-
 class RotateRightShiftModule(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle {
     val shamt = Input(UInt(6.W))
@@ -196,14 +175,6 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   val bset = src1 | bitShift
   val binv = src1 ^ bitShift
 
-  // srl, sra, bext
-  val rightShiftModule = Module(new RightShiftModule)
-  val srl = rightShiftModule.io.srl
-  val sra = rightShiftModule.io.sra
-  rightShiftModule.io.shamt := shamt
-  rightShiftModule.io.src := src1
-  val bext = srl(0)
-
   // rol
   val rotateLeftModule = Module(new RotateLeftShiftModule)
   val rol = rotateLeftModule.io.rol
@@ -244,12 +215,6 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   val sllw = leftShiftWordModule.io.sllw
   leftShiftWordModule.io.sllSrc := src1
   leftShiftWordModule.io.shamt := shamt
-
-  val rightShiftWordModule = Module(new RightShiftWordModule)
-  val srlw = rightShiftWordModule.io.srlw
-  val sraw = rightShiftWordModule.io.sraw
-  rightShiftWordModule.io.shamt := shamt
-  rightShiftWordModule.io.src := src1
 
   // rolw
   val rotateLeftShiftWordModule = Module(new RotateLeftShiftWordModule)
@@ -370,6 +335,19 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   val isRorw = ALUOpType.isRorw(func)
   val isZicond = ALUOpType.isZicond(func)
 
+  // SRL and SRA differ only in the fill bit. Share the shift stages
+  // and use bit zero of the same result for BEXT.
+  private def rightShift(data: UInt, arithmetic: Bool): UInt = {
+    val width = data.getWidth
+    val fill = arithmetic && data(width - 1)
+    (log2Ceil(width) - 1 to 0 by -1).foldLeft(data) { (value, i) =>
+      val amount = 1 << i
+      Mux(shamt(i), Cat(Fill(amount, fill), value(width - 1, amount)), value)
+    }
+  }
+  val shifted = rightShift(src1, isSra)
+  val shiftedWord = rightShift(src1(31, 0), isSraw)
+
   // Select the two alternatives while subtraction is in progress. Only
   // the final borrow bit is needed after the subtractor has settled.
   val swap = func(0) ^ (isMaxMin && (src1(XLEN - 1) ^ src2(XLEN - 1)))
@@ -390,17 +368,15 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
     isBclr    -> bclr,
     isBset    -> bset,
     isBinv    -> binv,
-    isSrl     -> srl,
-    isBext    -> bext,
-    isSra     -> sra,
+    (isSrl || isSra) -> shifted,
+    isBext    -> shifted(0),
     isRol     -> rol,
     isRor     -> ror,
     isMisc    -> miscRes,
     isAddwOp  -> SignExt(addw, XLEN),
     isSubwOp  -> SignExt(subw, XLEN),
     isSllw    -> SignExt(sllw, XLEN),
-    isSrlw    -> SignExt(srlw, XLEN),
-    isSraw    -> SignExt(sraw, XLEN),
+    (isSrlw || isSraw) -> SignExt(shiftedWord, XLEN),
     isRolw    -> SignExt(rolw, XLEN),
     isRorw    -> SignExt(rorw, XLEN),
     isZicond  -> condRes,
