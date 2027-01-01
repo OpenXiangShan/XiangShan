@@ -267,6 +267,22 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
 
   private val s1_lineSel = VecInit(s1_offset.map(getLineSel))
 
+  /* *** PMP check (to be removed) *** */
+  // if itlb has exception, pAddr can be invalid, therefore pmp check can be skipped do not do this now for timing
+  toPmp.valid     := s1_valid // && !ExceptionType.hasException(s1_itlbException(i))
+  toPmp.bits.addr := getPAddrFromPTag(s1_req(0).startVAddr, s1_pTag).toUInt
+  toPmp.bits.size := 1.U
+  toPmp.bits.cmd  := TlbCmd.exec
+  private val s1_pmpException = ExceptionType.fromPmpResp(fromPmp)
+  private val s1_pmpMmio      = fromPmp.mmio
+
+  // merge s1 itlb/pmp exceptions, itlb has the highest priority, pmp next, note this `||` is overloaded
+  // TODO: remove pmp check (do pmp check on ITLB refill), then we can remove this and allow cross-page 2-fetch
+  private val s1_exception = VecInit(s1_exceptionInfo.map(info => info.itlbException || s1_pmpException))
+
+  // do not fetch or consume a refill if this request is mmio
+  private val s1_isMmio = s1_pmpMmio || Pbmt.isUncache(s1_wayLookupEntry(0).itlbPbmt)
+
   /* *******************************************************************
    * Receive data from sram and mshr
    * ******************************************************************* */
@@ -287,13 +303,15 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     getBankValid(s1_sramValid(i), s1_offset(i))
   })
 
-  // mshr: valid when fromMiss.valid
+  // A refill belongs to the current stage-1 request only while that request
+  // remains in stage 1. Do not carry its hit into a new request on turnover.
+  private val s1_acceptMiss = s1_valid && !s1_fire && !s1_flush && !s1_isMmio
   private val s1_mshrValid = VecInit((0 until MaxFetchReqNum).map { i =>
     checkMshrHitVec(
       fromMiss,
       s1_req(i).vSetIdx,
       s1_pTag,
-      VecInit(s1_lineValid(i).map(s1_valid && _)),
+      VecInit(s1_lineValid(i).map(s1_acceptMiss && s1_exception(i).isNone && _)),
       allowCorrupt = true // we also need to update registers when fromMiss.bits.corrupt
     )
   })
@@ -325,10 +343,11 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     (Cat(s1_mshrRawMaybeRvcMap, 0.U(2.W)) << s1_shiftNum(3)).asUInt
   )
 
+  private val s1_mshrHitAny                = s1_mshrValid.flatten.reduce(_ || _)
   private val s1_mshrValidReg              = RegNext(s1_mshrValid)
   private val s1_bankMshrValidReg          = RegNext(s1_bankMshrValid)
-  private val s1_mshrDatasReg              = RegNext(s1_mshrDatas)
-  private val s1_mshrAlignedMaybeRvcMapReg = RegNext(s1_mshrAlignedMaybeRvcMap)
+  private val s1_mshrDatasReg              = RegEnable(s1_mshrDatas, s1_mshrHitAny)
+  private val s1_mshrAlignedMaybeRvcMapReg = RegEnable(s1_mshrAlignedMaybeRvcMap, s1_mshrHitAny)
 
   private val s1_hits = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
     VecInit((0 until PortNumber).map { portIdx =>
@@ -367,11 +386,11 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
   })
 
   private val s1_tlException = VecInit((0 until MaxFetchReqNum).map { reqIdx =>
-    val reg = Reg(new ExceptionType)
-    when(s1_mshrValid(reqIdx).reduce(_ || _)) {
-      reg := reg || ExceptionType.fromTileLink(fromMiss.bits.corrupt, fromMiss.bits.denied, canAssert = fromMiss.valid)
-    }.elsewhen(s0_fire) {
+    val reg = RegInit(0.U.asTypeOf(new ExceptionType))
+    when(s0_fire) {
       reg := ExceptionType.None
+    }.elsewhen(s1_mshrValid(reqIdx).reduce(_ || _)) {
+      reg := reg || ExceptionType.fromTileLink(fromMiss.bits.corrupt, fromMiss.bits.denied, canAssert = fromMiss.valid)
     }
     reg
   })
@@ -385,25 +404,9 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     }
   }
 
-  /* *** PMP check (to be removed) *** */
-  // if itlb has exception, pAddr can be invalid, therefore pmp check can be skipped do not do this now for timing
-  toPmp.valid     := s1_valid // && !ExceptionType.hasException(s1_itlbException(i))
-  toPmp.bits.addr := getPAddrFromPTag(s1_req(0).startVAddr, s1_pTag).toUInt
-  toPmp.bits.size := 1.U
-  toPmp.bits.cmd  := TlbCmd.exec
-  private val s1_pmpException = ExceptionType.fromPmpResp(fromPmp)
-  private val s1_pmpMmio      = fromPmp.mmio
-
-  // merge s1 itlb/pmp exceptions, itlb has the highest priority, pmp next, note this `||` is overloaded
-  // TODO: remove pmp check (do pmp check on ITLB refill), then we can remove this and allow cross-page 2-fetch
-  private val s1_exception = VecInit(s1_exceptionInfo.map(info => info.itlbException || s1_pmpException))
-
   private val s1_vAddr = VecInit(s1_req.flatMap(req => req.vAddr))
 
   /* *** Fetch when miss or corrupt *** */
-  // do not fetch if is mmio
-  private val s1_isMmio = s1_pmpMmio || Pbmt.isUncache(s1_wayLookupEntry(0).itlbPbmt)
-
   private val s1_shouldFetch = VecInit((0 until MaxFetchReqNum).flatMap { reqIdx =>
     (0 until PortNumber).map { portIdx =>
       !s1_hits(reqIdx)(portIdx) &&
