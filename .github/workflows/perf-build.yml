@@ -11,7 +11,7 @@ on:
         description: Emulator to build
         required: false
         type: string
-        default: gsim
+        default: grhsim
       xs_config:
         description: Config for XiangShan core
         required: false
