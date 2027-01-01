@@ -9,8 +9,8 @@ import xiangshan._
 import xiangshan.backend.fu.PMPRespBundle
 import xiangshan.cache.HasDCacheParameters
 import xiangshan.cache.mmu._
-import xiangshan.mem.{BopTrigger, L1PrefetchReq, L1PrefetchSource}
-import xscache.coupledL2.BopOrigin
+import xiangshan.mem.{L1PrefetchReq, L1PrefetchSource}
+import xscache.coupledL2.prefetch.BopPcKey
 
 case class StreamStrideParams() extends PrefetcherParams{
   override def name = "StreamStride"
@@ -323,6 +323,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   })
 
   val l1_array = Reg(Vec(MLP_L1_SIZE, new MLPReqFilterBundle))
+  val l1RegionPc = Reg(Vec(MLP_L1_SIZE, UInt(BopPcKey.width.W)))
   val l2_array = Reg(Vec(MLP_L2_SIZE, new MLPReqFilterBundle))
   val l3_array = Reg(Vec(MLP_L3_SIZE, new MLPReqFilterBundle))
   val l1_valids = RegInit(VecInit(Seq.fill(MLP_L1_SIZE)(false.B)))
@@ -423,22 +424,10 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
   val s1_l1_alloc = s1_l1_valid && !s1_l1_hit
   val s1_l1_update = s1_l1_valid && s1_l1_hit
 
-  // Different instructions and prefetchers can contribute lines to one region.
-  // Keep the first owner of each bit, with the same lifetime as the pending bitmap.
-  val s1_l1_pc = RegEnable(io.l1_prefetch_req.bits.trigger_pc, s0_l1_valid)
-  val l1Owners = Reg(Vec(MLP_L1_SIZE, Vec(BIT_VEC_WITDH, new BopTrigger)))
-  val oldRegion = l1_array(s1_l1_index)
-  val sameRegion = s1_l1_alloc || oldRegion.debug_va_region === s1_l1_region
-  val newLines = s1_l1_prefetch_req.bit_vec & ~Mux(s1_l1_alloc, 0.U, oldRegion.bit_vec)
-  val origin = MuxCase(BopOrigin.unknown, Seq(
-    isFromStream(s1_l1_prefetch_req.source.value) -> BopOrigin.stream,
-    isFromStride(s1_l1_prefetch_req.source.value) -> BopOrigin.stride
-  ))
-  for (bit <- 0 until BIT_VEC_WITDH) {
-    when(s1_l1_valid && newLines(bit)) {
-      l1Owners(s1_l1_index)(bit).pc := s1_l1_pc
-      l1Owners(s1_l1_index)(bit).origin := Mux(sameRegion && s1_l1_pc.orR, origin, BopOrigin.unknown)
-    }
+  // All lines in a region share the allocating request's PC and prefetch source.
+  val s1_l1_pc = RegEnable(BopPcKey.foldPc(io.l1_prefetch_req.bits.trigger_pc), s0_l1_valid && !s0_l1_hit)
+  when(s1_l1_alloc) {
+    l1RegionPc(s1_l1_index) := s1_l1_pc
   }
 
   s0_l1_can_accept := !(s1_l1_valid && s1_l1_alloc && (s0_l1_region_hash === s1_l1_region_hash))
@@ -820,8 +809,7 @@ class MutiLevelPrefetchFilter(implicit p: Parameters) extends XSModule with HasL
     l1_pf_req_arb.io.in(i).bits.req.confidence := l1_array(i).confidence
     l1_pf_req_arb.io.in(i).bits.req.is_store := false.B
     l1_pf_req_arb.io.in(i).bits.req.pf_source := l1_array(i).source
-    val line = PriorityEncoder(l1_array(i).bit_vec & ~forward_sent_vec)
-    l1_pf_req_arb.io.in(i).bits.req.bop := l1Owners(i)(line)
+    l1_pf_req_arb.io.in(i).bits.req.bopPcHash := l1RegionPc(i)
     l1_pf_req_arb.io.in(i).bits.debug_vaddr := l1_array(i).get_pf_vaddr(forward_sent_vec)
   }
 

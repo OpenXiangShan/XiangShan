@@ -29,6 +29,7 @@ import xiangshan.mem.prefetch._
 import xiangshan.XSCoreParamsKey
 import device.reri.{ErrorSource, RERIErrorInfo, SeverityLevel}
 import xiangshan.mem.{BopTrigger, L1PrefetchReq, skidBuffer}
+import xscache.coupledL2.BopOrigin
 
 class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
   val miss = Bool() // only amo miss will refill in main pipe
@@ -133,7 +134,11 @@ class MainPipeReq(implicit p: Parameters) extends DCacheBundle {
     req.error := false.B
     req.miss_fail_cause_evict_btot := false.B
     req.pf_source := prefetch.pf_source.value
-    req.bop := prefetch.bop
+    req.bop.pc := prefetch.bopPcHash
+    req.bop.origin := MuxCase(BopOrigin.unknown, Seq(
+      (prefetch.bopPcHash.orR && isFromStream(prefetch.pf_source.value)) -> BopOrigin.stream,
+      (prefetch.bopPcHash.orR && isFromStride(prefetch.pf_source.value)) -> BopOrigin.stride
+    ))
     req.access := false.B
     req.isNtl := false.B
     req.id := 0.U

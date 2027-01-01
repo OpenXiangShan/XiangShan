@@ -24,6 +24,7 @@ import utils._
 import xiangshan.ExceptionNO._
 import xiangshan._
 import xiangshan.cache._
+import xscache.coupledL2.prefetch.BopPcKey
 
 trait HasL1PrefetchSourceParameter {
   // l1 prefetch source related
@@ -67,7 +68,7 @@ class BopTrigger(implicit p: Parameters) extends XSBundle {
 }
 
 class L1PrefetchReq(implicit p: Parameters) extends XSBundle with HasDCacheParameters {
-  val bop = new BopTrigger
+  val bopPcHash = UInt(BopPcKey.width.W)
   val paddr = UInt(PAddrBits.W)
   val vaddr = UInt(VAddrBits.W)
   val confidence = UInt(1.W)
@@ -106,7 +107,7 @@ class L1PrefetchFuzzer(implicit p: Parameters) extends DCacheModule{
   val rand_vaddr = DelayN(io.vaddr, 2)
   val rand_paddr = DelayN(io.paddr, 2)
 
-  io.req.bits.bop := 0.U.asTypeOf(new BopTrigger)
+  io.req.bits.bopPcHash := 0.U
   io.req.bits.pf_source.value := L1_HW_PREFETCH_NULL
   io.req.bits.paddr := PmemRanges.map(_.lower).min.U + rand_offset
   io.req.bits.vaddr := 0.U

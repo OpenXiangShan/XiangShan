@@ -329,7 +329,6 @@ case class L2CacheConfig
     }
     val upParams = up(XSTileKey)
     val l2sets = nKB * 1024 / banks / ways / 64
-    val bopPcFilter = enableBopPcFilter && !site(DebugOptionsKey).FPGAPlatform
     upParams.map(p => p.copy(
       L2CacheParamsOpt = Some(L2Param(
         name = "L2",
@@ -341,7 +340,7 @@ case class L2CacheConfig
           ways = p.dcacheParametersOpt.get.nWays + 2,
           aliasBitsOpt = p.dcacheParametersOpt.get.aliasBitsOpt,
           vaddrBitsOpt = Some(p.GPAddrBitsSv48x4 - log2Up(p.dcacheParametersOpt.get.blockBytes)),
-          pcBitOpt = Option.when(enablePC || bopPcFilter)(p.GPAddrBitsSv48x4),
+          pcBitOpt = Option.when(enablePC || enableBopPcFilter)(p.GPAddrBitsSv48x4),
           isKeywordBitsOpt = p.dcacheParametersOpt.get.isKeywordBitsOpt
         )),
         reqField = Seq(utility.ReqSourceField()),
@@ -352,7 +351,7 @@ case class L2CacheConfig
         enableDataECC = true,
         dataCheck = Some("oddparity"),
         enablePoison = true,
-        prefetch = Seq(BOPParameters(pcFilter = bopPcFilter)) ++
+        prefetch = Seq(BOPParameters(pcFilter = enableBopPcFilter)) ++
           (if (tp) Seq(TPParameters()) else Nil) ++
           (if (nl) Seq(NLParameters()) else Nil) ++
           (if (cdp) Seq(CDPParameters()) else Nil) ++
