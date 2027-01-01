@@ -72,13 +72,19 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   // The real reg value in CSR, with no read mask
   private val regOut = csrMod.io.out.bits.regOut
   private val src = Mux(CSROpType.needImm(func), csri, src1)
-  private val wdata = LookupTree(func, Seq(
-    CSROpType.wrt  -> src1,
-    CSROpType.set  -> (regOut | src1),
-    CSROpType.clr  -> (regOut & (~src1).asUInt),
-    CSROpType.wrti -> csri,
-    CSROpType.seti -> (regOut | csri),
-    CSROpType.clri -> (regOut & (~csri).asUInt),
+  private val funcReg = RegEnable(func, io.in.fire)
+  private val src1Reg = RegEnable(src1, io.in.fire)
+  private val csriReg = RegEnable(csri, io.in.fire)
+  private val activeFunc = Mux(io.in.fire, func, funcReg)
+  private val activeSrc1 = Mux(io.in.fire, src1, src1Reg)
+  private val activeCsri = Mux(io.in.fire, csri, csriReg)
+  private val wdata = LookupTree(activeFunc, Seq(
+    CSROpType.wrt  -> activeSrc1,
+    CSROpType.set  -> (regOut | activeSrc1),
+    CSROpType.clr  -> (regOut & (~activeSrc1).asUInt),
+    CSROpType.wrti -> activeCsri,
+    CSROpType.seti -> (regOut | activeCsri),
+    CSROpType.clri -> (regOut & (~activeCsri).asUInt),
   ).map { case (k, v) => k.encode -> v })
 
   private val csrAccess = valid && CSROpType.isCsrAccess(func)
@@ -92,7 +98,7 @@ class CSR(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg)
   )
 
   private val waddrReg = RegEnable(addr, 0.U(12.W), io.in.fire)
-  private val wdataReg = RegEnable(wdata, 0.U(64.W), io.in.fire)
+  private val wdataReg = RegEnable(wdata, 0.U(64.W), io.in.fire || csrMod.io.hpmDrainDone)
 
   private val robIdxReg = RegEnable(io.in.bits.ctrl.robIdx, io.in.fire)
   private val thisRobIdx = Wire(new RobPtr)

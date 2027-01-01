@@ -24,6 +24,7 @@ object CSROoORead {
     CSRs.vtype,
     CSRs.mireg,
     CSRs.sireg,
+    CSRs.sireg2,
     CSRs.vsireg,
     CSRs.mtopi,
     CSRs.stopi,
@@ -37,10 +38,19 @@ object CSROoORead {
     CSRs.hip,
     CSRs.hvip,
     CSRs.mvip,
-  )
+    CSRs.minstret,
+    CSRs.instret,
+    CSRs.mcycle,
+    CSRs.cycle,
+    CSRs.scountovf,
+  ) ++
+    (CSRs.mhpmcounter3 to CSRs.mhpmcounter31) ++
+    (CSRs.hpmcounter3 to CSRs.hpmcounter31) ++
+    (CSRs.mhpmevent3 to CSRs.mhpmevent31)
   val blockBackwardCsrReadList = List(
     CSRs.mireg,
     CSRs.sireg,
+    CSRs.sireg2,
     CSRs.vsireg,
     CSRs.mtopi,
     CSRs.stopi,
@@ -54,6 +64,14 @@ object CSROoORead {
     CSRs.hip,
     CSRs.hvip,
     CSRs.mvip,
-  )
+    CSRs.minstret,
+    CSRs.instret,
+    CSRs.mcycle,
+    CSRs.cycle,
+    CSRs.scountovf,
+  ) ++
+    (CSRs.mhpmcounter3 to CSRs.mhpmcounter31) ++
+    (CSRs.hpmcounter3 to CSRs.hpmcounter31) ++
+    (CSRs.mhpmevent3 to CSRs.mhpmevent31)
   def fullCSRList: List[Int] = (0 until 0x1000).toList
 }

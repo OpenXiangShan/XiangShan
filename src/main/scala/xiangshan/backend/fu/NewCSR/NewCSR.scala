@@ -253,6 +253,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     val oldPrivState = Input(new PrivState)
 
     val distributedWenLegal = Output(Bool())
+    val hpmDrainDone = Output(Bool())
 
     val trapTargetPc = ValidIO(new TargetPCBundle)
     val xretTargetPc = ValidIO(new TargetPCBundle)
@@ -355,7 +356,14 @@ class NewCSR(implicit val p: Parameters) extends Module
   val legalMNret = permitMod.io.out.hasLegalMNret
   val legalDret  = permitMod.io.out.hasLegalDret
 
-  private val wenLegalReg = GatedValidRegNext(wenLegal)
+  private val waitHpmDrain = Wire(Bool())
+  private val hpmDrainDone = Wire(Bool())
+  private val hpmPendingWenLegal = RegEnable(wenLegal, false.B, io.in.fire)
+  private val addrReg = RegEnable(addr, 0.U(12.W), io.in.fire)
+  private val activeAddr = Wire(UInt(12.W))
+
+  private val wenLegalNow = (wenLegal && !waitHpmDrain) || (hpmDrainDone && hpmPendingWenLegal)
+  private val wenLegalReg = GatedValidRegNext(wenLegalNow && !redirectFlush)
 
   var csrRwMap: SeqMap[Int, (CSRAddrWriteBundle[_], UInt)] =
     machineLevelCSRMap ++
@@ -475,7 +483,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   pmpEntryMod.io.in.pmpCfg  := pmpcfgs.map(_.regOut.asInstanceOf[PMPCfgBundle])
   pmpEntryMod.io.in.ren   := ren
   pmpEntryMod.io.in.wen   := wenLegalReg
-  pmpEntryMod.io.in.addr  := addr
+  pmpEntryMod.io.in.addr  := activeAddr
   pmpEntryMod.io.in.wdata := wdata
 
   // PMA
@@ -483,7 +491,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   pmaEntryMod.io.in.pmaCfg  := pmacfgs.map(_.regOut.asInstanceOf[PMACfgBundle])
   pmaEntryMod.io.in.ren   := ren
   pmaEntryMod.io.in.wen   := wenLegalReg
-  pmaEntryMod.io.in.addr  := addr
+  pmaEntryMod.io.in.addr  := activeAddr
   pmaEntryMod.io.in.wdata := wdata
 
   extCsrAddrs.foreach { id =>
@@ -504,13 +512,13 @@ class NewCSR(implicit val p: Parameters) extends Module
   for ((id, (wBundle, _)) <- csrRwMap) {
     if (vsMapS.contains(id)) {
       // VS access CSR by S: privState.isModeVS && addrMappedToVS === sMapVS(id).U
-      wBundle.wen := wenLegalReg && ((isModeVS && addr === vsMapS(id).U) || (!isModeVS && addr === id.U))
+      wBundle.wen := wenLegalReg && ((isModeVS && activeAddr === vsMapS(id).U) || (!isModeVS && activeAddr === id.U))
       wBundle.wdata := wdata
     } else if (sMapVS.contains(id)) {
-      wBundle.wen := wenLegalReg && !isModeVS && addr === id.U
+      wBundle.wen := wenLegalReg && !isModeVS && activeAddr === id.U
       wBundle.wdata := wdata
     } else {
-      wBundle.wen := wenLegalReg && addr === id.U
+      wBundle.wen := wenLegalReg && activeAddr === id.U
       wBundle.wdata := wdata
     }
   }
@@ -628,12 +636,12 @@ class NewCSR(implicit val p: Parameters) extends Module
   mtvec.reset_mtvec.foreach(_ := this.io.fromTop.reset_mtvec.get)
 
   pmpcfgs.zipWithIndex.foreach { case (mod, i) =>
-    mod.w.wen   := wenLegalReg && (addr === (CSRs.pmpcfg0 + i / 8 * 2).U)
+    mod.w.wen   := wenLegalReg && (activeAddr === (CSRs.pmpcfg0 + i / 8 * 2).U)
     mod.w.wdata := pmpEntryMod.io.out.pmpCfgWData(8*((i%8)+1)-1,8*(i%8))
   }
 
   pmacfgs.zipWithIndex.foreach { case (mod, i) =>
-    mod.w.wen   := wenLegalReg && (addr === (CSRConst.PmacfgBase + i / 8 * 2).U)
+    mod.w.wen   := wenLegalReg && (activeAddr === (CSRConst.PmacfgBase + i / 8 * 2).U)
     mod.w.wdata := pmaEntryMod.io.out.pmaCfgWdata(8*((i%8)+1)-1,8*(i%8))
   }
 
@@ -1024,11 +1032,11 @@ class NewCSR(implicit val p: Parameters) extends Module
   val resetSatp = WireInit(false.B)
   // flush
   if (HasBitmapCheck) {
-    resetSatp := Cat(Seq(satp, vsatp, hgatp, mbmc.get).map(_.addr.U === addr)).orR && wenLegalReg // write to satp will cause the pipeline be flushed
+    resetSatp := Cat(Seq(satp, vsatp, hgatp, mbmc.get).map(_.addr.U === activeAddr)).orR && wenLegalReg // write to satp will cause the pipeline be flushed
   } else if (HasMptCheck) {
-     resetSatp := Cat(Seq(satp, vsatp, hgatp, mmpt.get).map(_.addr.U === addr)).orR && wenLegalReg
+     resetSatp := Cat(Seq(satp, vsatp, hgatp, mmpt.get).map(_.addr.U === activeAddr)).orR && wenLegalReg
   } else {
-    resetSatp := Cat(Seq(satp, vsatp, hgatp).map(_.addr.U === addr)).orR && wenLegalReg // write to satp will cause the pipeline be flushed
+    resetSatp := Cat(Seq(satp, vsatp, hgatp).map(_.addr.U === activeAddr)).orR && wenLegalReg // write to satp will cause the pipeline be flushed
   }
 
   val floatStatusOnOff = mstatus.w.wen && (
@@ -1070,7 +1078,7 @@ class NewCSR(implicit val p: Parameters) extends Module
     fcsr.w.wen && (!frmIsReserved && fcsrWdataReserved || frmIsReserved && !fcsrWdataReserved)
 
   // flush pipe when write xcontext.
-  val writeContext = Cat(Seq(mcontext, hcontext, scontext).map(_.addr.U === addr)).orR && wenLegalReg
+  val writeContext = Cat(Seq(mcontext, hcontext, scontext).map(_.addr.U === activeAddr)).orR && wenLegalReg
 
   val flushPipe = resetSatp ||
     triggerFrontendChange || triggerBpGateChange || icountConfigChange || floatStatusOnOff || vectorStatusOnOff ||
@@ -1087,11 +1095,11 @@ class NewCSR(implicit val p: Parameters) extends Module
    */
   private val rdata = Mux1H(csrRwMap.map { case (id, (_, rdata)) =>
     if (vsMapS.contains(id)) {
-      ((isModeVS && addr === vsMapS(id).U) || !isModeVS && addr === id.U) -> rdata
+      ((isModeVS && activeAddr === vsMapS(id).U) || !isModeVS && activeAddr === id.U) -> rdata
     } else if (sMapVS.contains(id)) {
-      (!isModeVS && addr === id.U) -> rdata
+      (!isModeVS && activeAddr === id.U) -> rdata
     } else {
-      (raddr === id.U) -> rdata
+      (activeAddr === id.U) -> rdata
     }
   } ++ extRead)
 
@@ -1100,11 +1108,11 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   private val regOut = Mux1H(csrOutMapFilter.map { case (id, regOut) =>
     if (vsMapS.contains(id)) {
-      ((isModeVS && addr === vsMapS(id).U) || !isModeVS && addr === id.U) -> regOut
+      ((isModeVS && activeAddr === vsMapS(id).U) || !isModeVS && activeAddr === id.U) -> regOut
     } else if (sMapVS.contains(id)) {
-      (!isModeVS && addr === id.U) -> regOut
+      (!isModeVS && activeAddr === id.U) -> regOut
     } else {
-      (raddr === id.U) -> regOut
+      (activeAddr === id.U) -> regOut
     }
   } ++ extRead)
 
@@ -1113,13 +1121,50 @@ class NewCSR(implicit val p: Parameters) extends Module
 
   private val noCSRIllegalReg = RegEnable(noCSRIllegal, ren || wen)
 
-  private val s_idle :: s_waitIMSIC :: s_finish :: Nil = Enum(3)
+  private val s_idle :: s_waitIMSIC :: s_waitHPM :: s_finish :: Nil = Enum(4)
 
   /** the state machine of newCSR module */
   private val state = RegInit(s_idle)
   /** the next state of newCSR */
   private val stateNext = WireInit(state)
   state := stateNext
+
+  activeAddr := Mux(state === s_idle, addr, addrReg)
+
+  // HPM event pipelines (Backend=12 cycles from ROB commit; MemBlock LSQ up to 15 cycles) lag behind
+  // retirement. Track remaining drain cycles from ROB commit/trap arrival (already 2 cycles after ROB).
+  private val HpmDrainCycles = 14
+  private val hpmDrainCnt = RegInit(0.U(log2Ceil(HpmDrainCycles + 1).W))
+  private val hpmEventCommitOrTrap = (io.fromRob.commit.instNum.valid && io.fromRob.commit.instNum.bits.orR) || hasTrap
+  when(hpmEventCommitOrTrap) {
+    hpmDrainCnt := HpmDrainCycles.U
+  }.elsewhen(hpmDrainCnt =/= 0.U) {
+    hpmDrainCnt := hpmDrainCnt - 1.U
+  }
+  private val hpmDrainBusy = hpmDrainCnt =/= 0.U || hpmEventCommitOrTrap
+
+  private val isHpmCounterAddr =
+    (addr >= CSRs.mhpmcounter3.U && addr <= CSRs.mhpmcounter31.U) ||
+    (addr >= CSRs.hpmcounter3.U && addr <= CSRs.hpmcounter31.U)
+  private val isHpmEventAddr =
+    addr >= CSRs.mhpmevent3.U && addr <= CSRs.mhpmevent31.U
+  private val isHpmOvfAddr =
+    addr === CSRs.scountovf.U
+  private val isHpmInhibitAddr =
+    addr === CSRs.mcountinhibit.U || addr === CSRs.scountinhibit.U
+  private val isSmcdelegHpmAddr =
+    !V.asUInt.asBool &&
+    (addr === CSRs.sireg.U || addr === CSRs.sireg2.U) &&
+    (siselect.regOut.ALL.asUInt >= 0x43.U && siselect.regOut.ALL.asUInt <= 0x5f.U)
+
+  private val hpmSyncAccess =
+    !(permitMod.io.out.EX_II || permitMod.io.out.EX_VI) && (
+      (wen || ren) && (isHpmCounterAddr || isHpmEventAddr || isHpmOvfAddr || isSmcdelegHpmAddr) ||
+      wen && isHpmInhibitAddr
+    )
+  waitHpmDrain := hpmSyncAccess && hpmDrainBusy
+  hpmDrainDone := state === s_waitHPM && !hpmDrainBusy && !redirectFlush
+  io.hpmDrainDone := hpmDrainDone
 
   /**
    * Asynchronous access operation of CSR. Check whether an access is asynchronous when read/write-enable is high.
@@ -1138,6 +1183,8 @@ class NewCSR(implicit val p: Parameters) extends Module
         stateNext := s_idle
       }.elsewhen(valid && asyncAccess) {
         stateNext := s_waitIMSIC
+      }.elsewhen(valid && waitHpmDrain) {
+        stateNext := s_waitHPM
       }.elsewhen(valid) {
         stateNext := s_finish
       }
@@ -1151,6 +1198,13 @@ class NewCSR(implicit val p: Parameters) extends Module
         }.otherwise {
           stateNext := s_finish
         }
+      }
+    }
+    is(s_waitHPM) {
+      when(redirectFlush) {
+        stateNext := s_idle
+      }.elsewhen(!hpmDrainBusy) {
+        stateNext := s_finish
       }
     }
     is(s_finish) {
@@ -1192,11 +1246,12 @@ class NewCSR(implicit val p: Parameters) extends Module
   io.out.bits.flushPipe := flushPipe
 
   /** Prepare read data for output */
+  private val rDataCapture = (io.in.fire && !waitHpmDrain) || hpmDrainDone || claimAIA
   io.out.bits.rData := DataHoldBypass(
     Mux1H(Seq(
-      (io.in.fire || claimAIA) -> rdata,
+      rDataCapture -> rdata,
       fromAIA.rdata.valid -> fromAIA.rdata.bits.data
-    )), 0.U(64.W), io.in.fire || fromAIA.rdata.valid || claimAIA)
+    )), 0.U(64.W), rDataCapture || fromAIA.rdata.valid)
   io.out.bits.regOut := regOut
   io.out.bits.isPerfCnt := DataHoldBypass(addrInPerfCnt, false.B, io.in.fire)
 
