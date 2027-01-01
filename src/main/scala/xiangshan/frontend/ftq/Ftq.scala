@@ -252,7 +252,12 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // Interaction with ICache and IFU
   // --------------------------------------------------------------------------------
 
-  when(io.toICache.toPrefetch.fire) {
+  // The cache returns capacity independently of BP2/BP3. Both ends
+  // discard a younger request locally on an override.
+  private val prefetchAccepted = io.toICache.toPrefetch.fire &&
+    !(bpuS2Redirect && isAfter(pfPtr(0), io.fromBpu.s2FtqPtr)) &&
+    !(bpuS3Redirect && isAfter(pfPtr(0), io.fromBpu.s3FtqPtr))
+  when(prefetchAccepted) {
     val twoPrefetchValid = io.toICache.toPrefetch.bits.twoPrefetchCase.valid
     pfPtr := Mux(twoPrefetchValid, pfPtr + 2.U, pfPtr + 1.U)
   }
@@ -314,8 +319,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
       // and they cannot have known exception or pending satp flush, or we may mark them on the wrong fetch block
       !(hasBackendFlag && (backendFlagPtr === pfPtr(0) || backendFlagPtr === pfPtr(1)))
 
-  // (io.toICache.toPrefetch.fire && twoPrefetchValid) is passed to apply(..., canAssert) to prevent assert(x-state)
-  private val twoPrefetchCase = TwoPrefetchCase(queued, io.toICache.toPrefetch.fire && canTwoPrefetch)
+  // (prefetchAccepted && twoPrefetchValid) is passed to apply(..., canAssert) to prevent assert(x-state)
+  private val twoPrefetchCase = TwoPrefetchCase(queued, prefetchAccepted && canTwoPrefetch)
 
   // FIXME: backend redirect delay should be more than ITLB csr delay
   io.toICache.toPrefetch.valid := (bpuPtr(0) > pfPtr(0) || (atHead && prediction.fire && !hasBackendFlag)) && !redirect.valid
@@ -758,14 +763,14 @@ class Ftq(implicit p: Parameters) extends FtqModule
   )
   XSPerfSeqAccumulate(
     "2prefetch",
-    io.toICache.toPrefetch.fire && io.toICache.toPrefetch.bits.twoPrefetchCase.valid,
+    prefetchAccepted && io.toICache.toPrefetch.bits.twoPrefetchCase.valid,
     Seq(
       ("total", true.B)
     ) ++ io.toICache.toPrefetch.bits.twoPrefetchCase.getValidSeq
   )
   XSPerfSeqAccumulate(
     "2prefetch_fail_reason",
-    io.toICache.toPrefetch.fire && !io.toICache.toPrefetch.bits.twoPrefetchCase.valid,
+    prefetchAccepted && !io.toICache.toPrefetch.bits.twoPrefetchCase.valid,
     Seq(
       ("fb_not_passed_pnr", !passedPnr(pfPtr(1))),
       ("fb1_exception", backendException.hasException && backendFlagPtr === pfPtr(0)),

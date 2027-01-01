@@ -96,11 +96,12 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   fromBpuS0Flush := !s0_isSoftPrefetch &&
     (io.flushFromBpu.dropPrefetch(2, s0_ftqIdx, s0_valid) ||
       io.flushFromBpu.dropPrefetch(3, s0_ftqIdx, s0_valid))
-  s0_flush := io.flush || fromBpuS0Flush || s1_flush
+  s0_flush := fromBpuS0Flush || s1_flush
 
-  io.fromFtq.ready := s1_ready && toItlb.ready && toMeta.ready && !s0_flush
+  // Keep the late BPU cancel off the ready path back to the FTQ.
+  io.fromFtq.ready := s1_ready && toItlb.ready && toMeta.ready && !io.flush
 
-  s0_fire := io.fromFtq.fire
+  s0_fire := io.fromFtq.fire && !s0_flush
 
   /**
     ******************************************************************************
@@ -137,7 +138,7 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   private val s0_fireNext  = RegNext(s0_fire)
   dontTouch(s1_state)
   dontTouch(s1_nextState)
-  s1_state := s1_nextState
+  s1_state := Mux(s1_flush, S1FsmState.Idle, s1_nextState)
 
   /**
     ******************************************************************************
@@ -410,10 +411,6 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
     }
   }
 
-  when(s1_flush) {
-    s1_nextState := S1FsmState.Idle
-  }
-
   /** Stage 1 control */
   fromBpuS1Flush := !s1_isSoftPrefetch && io.flushFromBpu.dropPrefetch(3, s1_ftqIdx, s1_valid)
   s1_flush       := io.flush || fromBpuS1Flush
@@ -512,8 +509,8 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   XSPerfAccumulate("bpuS0Flush", fromBpuS0Flush)
   XSPerfAccumulate("bpuS1Flush", fromBpuS1Flush)
   // the number of prefetch request received from ftq or backend (software prefetch)
-  XSPerfAccumulate("hwReq", io.fromFtq.fire && !io.fromFtq.bits.req(0).isSoftPrefetch) // FIXME
-  XSPerfAccumulate("swReq", io.fromFtq.fire && io.fromFtq.bits.req(0).isSoftPrefetch)
+  XSPerfAccumulate("hwReq", s0_fire && !s0_isSoftPrefetch)
+  XSPerfAccumulate("swReq", s0_fire && s0_isSoftPrefetch)
   // the number of prefetch request sent to missUnit
   XSPerfAccumulate("hwMiss", toMiss.fire && !s2_isSoftPrefetch)
   XSPerfAccumulate("swMiss", toMiss.fire && s2_isSoftPrefetch)

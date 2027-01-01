@@ -245,7 +245,6 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
   private val s1_takenCfiOffset = s1_maybeRvcAlignInfo.takenCfiOffset
 
   private val s1_pTag   = s1_wayLookupEntry(0).pTag
-  private val s1_ftqIdx = s1_req(0).ftqIdx
 
   // the offset of the start pc within the cache line
   private val s1_offset = VecInit(s1_req.map(_.startVAddr(blockOffBits - 1, 0)))
@@ -469,7 +468,9 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     req.icacheMeta.pAddr              := getPAddrFromPTag(s1_vAddr(2 * i), s1_pTag)
     req.icacheMeta.gpAddr             := s1_exceptionInfo(i).gpAddr
   }
-  s1_flush := io.flush || io.flushFromBpu.shouldFlushByStage3(s1_ftqIdx, s1_valid)
+  // A block reaches S0 no earlier than BP3. An override stops it
+  // there, so every live S1 block has already passed BP3.
+  s1_flush := io.flush
   s1_ready := (s1_fetchFinish && io.toIfu.req.ready) || !s1_valid
   s1_fire  := s1_valid && s1_fetchFinish && io.toIfu.req.ready && !s1_flush
 

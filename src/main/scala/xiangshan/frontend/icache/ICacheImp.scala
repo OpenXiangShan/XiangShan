@@ -168,7 +168,8 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
       0.U.asTypeOf(new SoftIfetchPrefetchBundle),
       io.softPrefetchReq.map(req => req.valid -> req.bits)
     ))
-  }.elsewhen(prefetcher.io.fromFtq.fire) {
+  }.elsewhen(prefetcher.io.fromFtq.fire && !prefetcher.io.itlbFlushPipe) {
+    // A PF1 flush also cancels PF0. Keep a pending software hint for retry.
     softPrefetchValid := false.B
   }
   // software prefetch has higher priority
@@ -241,7 +242,7 @@ class ICacheImp(outer: ICache) extends LazyModuleImp(outer) with HasICacheParame
 
   XSPerfAccumulate(
     "softPrefetch_drop_not_ready",
-    io.softPrefetchReq.map(_.valid).reduce(_ || _) && softPrefetchValid && !prefetcher.io.fromFtq.fire
+    io.softPrefetchReq.map(_.valid).reduce(_ || _) && softPrefetchValid && (!prefetcher.io.fromFtq.fire || prefetcher.io.itlbFlushPipe)
   )
   XSPerfAccumulate("softPrefetch_drop_multi_req", PopCount(io.softPrefetchReq.map(_.valid)) > 1.U)
   XSPerfAccumulate("softPrefetch_block_ftq", softPrefetchValid && io.fromFtq.toPrefetch.valid)
