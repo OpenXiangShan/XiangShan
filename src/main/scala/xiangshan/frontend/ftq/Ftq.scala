@@ -288,6 +288,11 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // PF0 can start with BP1. It does not consume the predicted length
   // until the block leaves BP3, and younger requests are still flushed.
   private val atHead = pfPtr(0) === bpuPtr(0)
+  // Both blocks of a pair have passed BP3. Compare the queued PCs
+  // directly so that BP1 cannot drive the two-prefetch bank select.
+  private val queued = VecInit((0 until MaxPrefetchReqNum).map(i =>
+    Wire(new FtqPrefetchReq).fromFtqEntry(entryQueue(pfPtr(i).value))
+  ))
   private val firstEntry = WireDefault(entryQueue(pfPtr(0).value))
   when(atHead) {
     firstEntry.startPc     := prediction.bits.startPc
@@ -295,7 +300,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   }
   private val prefetchReq = VecInit(
     Wire(new FtqPrefetchReq).fromFtqEntry(firstEntry),
-    Wire(new FtqPrefetchReq).fromFtqEntry(entryQueue(pfPtr(1).value))
+    queued(1)
   )
 
   private val canTwoPrefetch =
@@ -305,12 +310,12 @@ class Ftq(implicit p: Parameters) extends FtqModule
     //        bpuPtr             pnrPtr      pfPtr
     passedPnr(pfPtr(1)) &&
       // they also need to be on the same page, to prevent extra itlb port
-      prefetchReq(0).vPageNumber === prefetchReq(1).vPageNumber &&
+      queued(0).vPageNumber === queued(1).vPageNumber &&
       // and they cannot have known exception or pending satp flush, or we may mark them on the wrong fetch block
       !(hasBackendFlag && (backendFlagPtr === pfPtr(0) || backendFlagPtr === pfPtr(1)))
 
   // (io.toICache.toPrefetch.fire && twoPrefetchValid) is passed to apply(..., canAssert) to prevent assert(x-state)
-  private val twoPrefetchCase = TwoPrefetchCase(prefetchReq, io.toICache.toPrefetch.fire && canTwoPrefetch)
+  private val twoPrefetchCase = TwoPrefetchCase(queued, io.toICache.toPrefetch.fire && canTwoPrefetch)
 
   // FIXME: backend redirect delay should be more than ITLB csr delay
   io.toICache.toPrefetch.valid := (bpuPtr(0) > pfPtr(0) || (atHead && prediction.fire && !hasBackendFlag)) && !redirect.valid
