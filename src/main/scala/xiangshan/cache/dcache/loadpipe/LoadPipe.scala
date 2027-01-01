@@ -209,7 +209,6 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
 
   // resp in s1
   val s1_tag_resp = s1_enctag_resp.map(encTag => encTag(tagBits - 1, 0))
-  val s1_tag_errors = wayMap((w: Int) => meta_resp(w).coh.isValid() && dcacheParameters.tagCode.decode(s1_enctag_resp(w)).error).asUInt
   val s1_tag_match_way_dup_dc = wayMap((w: Int) => s1_tag_resp(w) === get_tag(s1_paddr_dup_dcache) && meta_resp(w).coh.isValid()).asUInt
   val s1_tag_match_way_dup_lsu = wayMap((w: Int) => s1_tag_resp(w) === get_tag(s1_paddr_dup_lsu) && meta_resp(w).coh.isValid()).asUInt
   val s1_wpu_pred_valid = RegEnable(io.dwpu.resp(0).valid, s0_fire)
@@ -320,10 +319,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   val s2_load128Req = RegEnable(s1_load128Req, s1_fire)
   val s2_paddr = RegEnable(s1_paddr_dup_dcache, s1_fire)
   val s2_vaddr = RegEnable(s1_vaddr, s1_fire)
-  val s2_bank_oh = RegEnable(s1_bank_oh, s1_fire)
-  val s2_bank_oh_dup_0 = RegEnable(s1_bank_oh, s1_fire)
+  // Only the selected vword's lanes are used for reporting data errors.
+  val s2_read_error_lane_mask = RegEnable(
+    bankMaskToReadErrorLaneMask(s1_bank_oh, addrToVWordBankBase(s1_vaddr)), s1_fire)
   val s2_wpu_pred_fail = RegEnable(s1_wpu_pred_fail, s1_fire)
-  val s2_real_way_en = RegEnable(s1_tag_match_way_dup_dc, s1_fire)
   val s2_pred_way_en = RegEnable(s1_pred_tag_match_way_dup_dc, s1_fire)
   val s2_dm_way_num = RegEnable(s1_direct_map_way_num, s1_fire)
   val s2_wpu_pred_fail_and_real_hit = RegEnable(s1_wpu_pred_fail_and_real_hit, s1_fire)
@@ -349,7 +348,26 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
 
   // hit, miss, nack, permission checking
   // dcache side tag match
-  val s2_tag_errors = RegEnable(s1_tag_errors, s1_fire)
+  // Reuse the saved bank mask and duplicate match bits for check bits.
+  // Re-encoding the systematic data detects exactly the non-codewords.
+  val s2_tag_errors = if (dcacheParameters.tagCode.isInstanceOf[utility.SECDEDCode] &&
+      (encTagBits - tagBits + 1) * nWays + DCacheVWordBankCount <= DCacheBanks + 2 * nWays) {
+    // In overall parity each data bit contributes once and once more
+    // for every set bit of its Hamming position. Only even weights remain.
+    val positions = (1 until encTagBits).filterNot(isPow2(_))
+    val parityMask = VecInit(positions.map(i => (Integer.bitCount(i) % 2 == 0).B)).asUInt
+    val sec = new utility.SECCode
+    wayMap { w =>
+      val tag = s1_tag_resp(w)
+      val parity = (tag & parityMask).xorR
+      val checks = Cat(parity, sec.encode(tag)(encTagBits - 2, tagBits))
+      val errors = RegEnable(checks ^ s1_enctag_resp(w)(encTagBits - 1, tagBits), s1_fire)
+      RegEnable(meta_resp(w).coh.isValid(), s1_fire) && errors.orR
+    }.asUInt
+  } else {
+    val errors = wayMap(w => meta_resp(w).coh.isValid() && dcacheParameters.tagCode.decode(s1_enctag_resp(w)).error)
+    RegEnable(errors.asUInt, s1_fire)
+  }
   val s2_tag_match_way = RegEnable(s1_tag_match_way_dup_dc, s1_fire)
   val s2_tag_match = RegEnable(s1_tag_match_dup_dc, s1_fire)
 
@@ -451,7 +469,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // they can sit in load queue and wait for refill
   //
   // * report a miss if bank conflict is detected
-  val real_miss = !s2_real_way_en.orR
+  val real_miss = !s2_tag_match_way.orR
 
   resp.bits.real_miss := real_miss
   resp.bits.miss := real_miss
@@ -460,7 +478,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // load pipe need replay when there is a bank conflict or wpu predict fail
   resp.bits.replay := (resp.bits.miss && (s2_nack || io.miss_req.bits.cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail || s2_btot_occupy_fail
   resp.bits.replayCarry.valid := (resp.bits.miss && (s2_nack || io.miss_req.bits.cancel)) || io.bank_conflict_slow || s2_wpu_pred_fail || s2_btot_occupy_fail
-  resp.bits.replayCarry.real_way_en := s2_real_way_en
+  resp.bits.replayCarry.real_way_en := s2_tag_match_way
   resp.bits.meta_prefetch := s2_hit_prefetch
   resp.bits.meta_access := s2_hit_access
   resp.bits.refill_latency := s2_hit_refill_latency
@@ -470,7 +488,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   resp.bits.debug_robIdx := s2_req.debug_robIdx
   // debug info
   io.lsu.s2_first_hit := s2_req.isFirstIssue && s2_hit
-  io.lsu.debug_s2_real_way_num := OneHot.OHToUIntStartOne(s2_real_way_en)
+  io.lsu.debug_s2_real_way_num := OneHot.OHToUIntStartOne(s2_tag_match_way)
   if(dwpuParam.enWPU) {
     io.lsu.debug_s2_pred_way_num := OneHot.OHToUIntStartOne(s2_pred_way_en)
   }else{
@@ -526,7 +544,7 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
 
   val s3_valid = RegNext(s2_valid)
   val s3_load128Req = RegEnable(s2_load128Req, s2_fire)
-  val s3_read_error_lane_mask = RegEnable(bankMaskToReadErrorLaneMask(s2_bank_oh, addrToVWordBankBase(s2_vaddr)), s2_fire)
+  val s3_read_error_lane_mask = RegEnable(s2_read_error_lane_mask, s2_fire)
   val s3_vaddr = RegEnable(s2_vaddr, s2_fire)
   val s3_paddr = RegEnable(s2_paddr, s2_fire)
   val s3_hit = RegEnable(s2_hit, s2_fire)

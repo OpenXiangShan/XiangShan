@@ -287,15 +287,38 @@ class InstrUncacheBuffer()(implicit p: Parameters) extends LazyModule with HasIn
   }
 }
 
-// triple buffer applied in L1I$-L2 path (two at MemBlock, one at L2Top)
+// Two entries with registered data, valid and ready on the L2 request path.
+// A full queue shifts the second entry to the front before accepting again.
+private object RequestBuffer extends BufferParams(2, flow = false, pipe = false) {
+  override def apply[T <: Data](x: DecoupledIO[T]): DecoupledIO[T] = {
+    val out = Wire(Decoupled(chiselTypeOf(x.bits)))
+    val valid = RegInit(false.B)
+    val room = RegInit(true.B)
+    val advance = !valid || out.ready
+    val nextValid = !room || x.valid
+    val tail = RegEnable(x.bits, !advance && x.fire)
+    val head = RegEnable(Mux(room, x.bits, tail), advance && nextValid)
+
+    when(advance) { valid := nextValid }
+    room := advance || (room && !x.valid)
+    x.ready := room
+    out.valid := valid
+    out.bits := head
+    out
+  }
+}
+
+// One buffer in MemBlock and one in L2Top on the ICache path.
 class ICacheBuffer()(implicit p: Parameters) extends LazyModule {
-  val node = new TLBufferNode(BufferParams.default, BufferParams.default, BufferParams.default, BufferParams.default, BufferParams.default)
+  val node = new TLBufferNode(RequestBuffer, BufferParams.default, BufferParams.default, BufferParams.pipe, BufferParams.default)
   lazy val module = new ICacheBufferImpl
 
   class ICacheBufferImpl extends LazyModuleImp(this) {
     (node.in zip node.out) foreach { case ((in, edgeIn), (out, edgeOut)) =>
-      out.a <> BufferParams.default(BufferParams.default(in.a))
-      in.d <> BufferParams.default(BufferParams.default(out.d))
+      out.a <> RequestBuffer(in.a)
+      // ICacheMissUnit always accepts grants. One pipelined slot retains
+      // the registered return and one beat per cycle without a data mux.
+      in.d <> BufferParams.pipe(out.d)
     }
   }
 }
@@ -330,7 +353,11 @@ class MemBlockInlined()(implicit p: Parameters) extends LazyModule
   val uncache_port = TLTempNode()
   val uncache_xbar = TLXbar()
   val ptw = LazyModule(new L2TLBWrapper())
-  val ptw_to_l2_buffer = if (!coreParams.softPTW) LazyModule(new TLBuffer) else null
+  // L2TLB accepts every return beat, so the D channel needs only one register.
+  val ptw_to_l2_buffer = if (!coreParams.softPTW) LazyModule(new TLBuffer(
+    a = RequestBuffer, b = BufferParams.default, c = BufferParams.default,
+    d = BufferParams.pipe, e = BufferParams.default
+  )) else null
   // muti buffer and port for multi-channel L1-L2 interface
   val l1d_to_l2_buffer = if (coreParams.dcacheParametersOpt.nonEmpty)
     Seq.tabulate(numMemChannelsFromDcache)(i => LazyModule(new TLBuffer))
@@ -459,7 +486,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val intIssue: Seq[DecoupledIO[ExuInput]] = io.ooo_to_mem.intIssue.flatten
   val wakeupToLRQCancel = Wire(Vec(StaCnt + StdCnt, new LRQWakeUpCancelBundle))
-  val issueLda = intIssue.filter(_.bits.params.hasLoadFu)
   val issueSta = intIssue.filter(_.bits.params.hasStoreAddrFu)
   val issueStd = intIssue.filter(_.bits.params.hasStdFu)
   val vstdStoreData: Seq[ValidIO[StoreQueueDataWrite]] = io.ooo_to_mem.vstdStoreData.flatten
@@ -493,6 +519,76 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   val hartId = p(XSCoreParamsKey).HartId
   val redirect = RegNextWithEnable(io.redirect)
+
+  // The fetch PC is halfword aligned. Carry bit 5 across the existing
+  // prefetch-PC stage in the otherwise constant low bit.
+  private def finishLoadPc(pc: UInt): UInt =
+    Cat(pc(VAddrBits - 1, 6) + pc(0), pc(5, 1), 0.U(1.W))
+
+  // The effective offset and the held offset are both available before
+  // selecting the payload. Evaluate the two bank limits in parallel.
+  private def fitsBank(low: UInt, size: UInt): Bool = {
+    !size.orR || !low.orR || (1 until low.getWidth).map { i =>
+      size <= i.U && (!low(i) || !low(i - 1, 0).orR)
+    }.reduce(_ || _)
+  }
+
+  val (issueLda, loadPcS1, issueCrossesBank) = intIssue.filter(_.bits.params.hasLoadFu).map { in =>
+    val out = Wire(Decoupled(chiselTypeOf(in.bits)))
+    val base = in.bits.src.head
+    val offset = in.bits.imm(11, 0)
+    // Only bypass when high bits alone guarantee no page change.
+    val local = base(11) === offset(11) || !offset.orR || Seq(6, 9).map { i =>
+      (offset(11, i).andR && base(11, i).orR) || (!offset(11, i).orR && !base(11, i).andR)
+    }.reduce(_ || _)
+
+    // Combine bit carries in groups. Each address bit depends on the
+    // prefix below it, without an increment after the high group sum.
+    val propagate = base(11, 0) ^ offset
+    val generate = base(11, 0) & offset
+    def groupCarry(lo: Int, end: Int): Bool = {
+      val fromGroup = (lo until end).map { bit =>
+        if (bit + 1 == end) generate(bit)
+        else generate(bit) && propagate(end - 1, bit + 1).andR
+      }.reduce(_ || _)
+      if (lo == 0) fromGroup
+      else fromGroup || (propagate(end - 1, lo).andR && groupCarry(0, lo))
+    }
+    val carry = VecInit.tabulate(12)(i => groupCarry(if (i < 6) 0 else 6, i + 1))
+    val pageOffset = propagate ^ Cat(carry.asUInt(10, 0), false.B)
+    val c12 = carry(11)
+    val pc = in.bits.pc.get
+    val pcOffset = pc(5, 1) +& in.bits.ftqOffset.get
+    val partialPc = Cat(pc(VAddrBits - 1, 6), pcOffset(4, 0), pcOffset(5))
+
+    // Keep a partial sum and the page adjustment in the original holding entry.
+    val request = WireDefault(in.bits)
+    request.src.head := Cat(base(XLEN - 1, 12), pageOffset)
+    // A held load needs only the sign and the page carry to adjust the upper sum.
+    val correction = RegEnable(Cat(offset(11) && !c12, c12 && !offset(11)), in.fire)
+    request.pc.get := partialPc
+    val payload = RegEnable(request, in.fire)
+    val held = RegInit(false.B)
+    // For held loads the page changes by at most one in either direction.
+    val vpn = payload.src.head(XLEN - 1, 12)
+    val flip = VecInit.tabulate(XLEN - 12) { i =>
+      if (i == 0) correction.orR
+      else (correction(0) && vpn(i - 1, 0).andR) || (correction(1) && !vpn(i - 1, 0).orR)
+    }
+    val page = vpn ^ flip.asUInt
+    val selectedPc = Mux(held, payload.pc.get, partialPc)
+    in.ready := !held || out.ready
+    out.valid := held || (in.valid && local)
+    out.bits := Mux(held, payload, in.bits)
+    out.bits.src.head := Mux(held, Cat(page, payload.src.head(11, 0)), request.src.head)
+    out.bits.pc.get := finishLoadPc(selectedPc)
+    held := (in.fire && (held || !local || !out.ready)) ||
+      (held && !out.ready && !payload.robIdx.needFlush(redirect))
+    val bankBits = log2Ceil(VLEN / 8)
+    val crossHeld = !fitsBank(payload.src.head(bankBits - 1, 0), LSUOpType.size(payload.fuOpType))
+    val crossNew = !fitsBank(request.src.head(bankBits - 1, 0), LSUOpType.size(in.bits.fuOpType))
+    (out, finishLoadPc(RegNext(selectedPc)), Mux(held, crossHeld, crossNew))
+  }.unzip3
 
   private val dcache = outer.dcache.module
   val uncache = outer.uncache.module
@@ -782,7 +878,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   prefetcher.io.pfCtrlFromDCache <> dcache.io.pf_ctrl
   prefetcher.io.fromDCache.sms_agt_evict_req <> dcache.io.sms_agt_evict_req
   prefetcher.io.fromDCache.refillTrain := dcache.io.refillTrain
-  prefetcher.io.fromOOO.s1_loadPc := issueLda.map(x => RegNext(x.bits.pc.get)) ++ io.ooo_to_mem.hybridPc
+  prefetcher.io.fromOOO.s1_loadPc := loadPcS1 ++ io.ooo_to_mem.hybridPc
   prefetcher.io.fromOOO.s1_storePc := io.ooo_to_mem.storePc ++ io.ooo_to_mem.hybridPc
   prefetcher.io.trainSource.s1_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS1)
   prefetcher.io.trainSource.s2_loadFireHint := newLoadUnits.map(_.io.prefetchTrainHintS2)
@@ -909,7 +1005,9 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     newLoadUnits(i).io.ldin <> issueLda(i)
     io.mem_to_ooo.ldCancel(i).ld1Cancel := false.B
     io.mem_to_ooo.ldCancel(i).ld2Cancel := newLoadUnits(i).io.cancel
-    io.mem_to_ooo.wakeup(i) := newLoadUnits(i).io.wakeup
+    val wake = newLoadUnits(i).io.wakeup
+    io.mem_to_ooo.wakeup(i).bits := wake.bits
+    io.mem_to_ooo.wakeup(i).valid := wake.valid && !(issueLda(i).fire && issueCrossesBank(i))
     io.mem_to_ooo.vldS3WakeUp(i) := newLoadUnits(i).io.vldS3WakeUp
 
     // Perf-only head/full qualifiers for MDP counters.

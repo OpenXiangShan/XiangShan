@@ -86,6 +86,12 @@ class BpuFlushInfo(implicit p: Parameters) extends FtqBundle with HasCircularQue
   private def shouldFlushBy(src: Valid[FtqPtr], idxToFlush: FtqPtr, valid: Bool): Bool =
     valid && src.valid && !isAfter(src.bits, idxToFlush)
 
+  // Pre-BP3 lookups cover the whole possible block independent of its end.
+  def dropPrefetch(stageIdx: Int, idx: FtqPtr, valid: Bool): Bool = {
+    val flush = stage(stageIdx)
+    valid && flush.valid && isAfter(idx, flush.bits)
+  }
+
   def shouldFlushByStage2(idx: FtqPtr, valid: Bool): Bool = shouldFlushBy(s2, idx, valid)
   def shouldFlushByStage3(idx: FtqPtr, valid: Bool): Bool = shouldFlushBy(s3, idx, valid)
 }

@@ -126,7 +126,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // perfQueue stores information for performance monitoring. These queues should not exist in hardware
   private val perfQueue = Reg(Vec(FtqSize, new PerfMeta))
 
-  private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend)
+  private val (backendRedirectFtqIdxInAdvance, backendRedirect) = receiveBackendRedirect(io.fromBackend, io.fromIfu.wbRedirect.valid)
 
   private val specTopAddr = metaQueueRedirect(io.fromIfu.wbRedirect.bits.ftqIdx.value).ras.topRetAddr.toUInt
   private val (ifuRedirectFtqIdxInAdvance, ifuRedirect, ifuResolve) = receiveIfuRedirect(
@@ -207,8 +207,12 @@ class Ftq(implicit p: Parameters) extends FtqModule
     bpuPtr := bpuPtr + 1.U
   }
 
+  // BP2/BP3 update the end of a block whose PC was written by BP1.
+  private val newBlock = bpuEnqueue && !bpuS2Redirect && !bpuS3Redirect
+  when(newBlock) {
+    entryQueue(bpuPtr(0).value).startPc := prediction.bits.startPc
+  }
   when((prediction.fire || bpuS2Redirect || bpuS3Redirect) && !redirect.valid) {
-    entryQueue(predictionPtr.value).startPc     := prediction.bits.startPc
     entryQueue(predictionPtr.value).taken       := prediction.bits.taken
     entryQueue(predictionPtr.value).endPosition := prediction.bits.endPosition
   }
@@ -259,17 +263,19 @@ class Ftq(implicit p: Parameters) extends FtqModule
     val redirect = if (stage == 2) prediction.bits.s2Override else prediction.bits.s3Override
     val ftqIdx   = if (stage == 2) io.fromBpu.s2FtqPtr else io.fromBpu.s3FtqPtr
 
+    // An override changes the end of this block, never its start.
+    // The main pipe still needs to discard the old end position.
     io.toICache.flushFromBpu.stage(stage).valid := redirect
     io.toICache.flushFromBpu.stage(stage).bits  := ftqIdx
     io.toIfu.flushFromBpu.stage(stage).valid    := redirect
     io.toIfu.flushFromBpu.stage(stage).bits     := ftqIdx
 
-    when(redirect) {
-      when(pfPtr >= ftqIdx) {
-        pfPtr := ftqIdx
-      }
-      when(fetchPtr >= ftqIdx) {
-        fetchPtr := ftqIdx
+    // BP3 can cancel one younger PF1. PF0 is stopped before fire.
+    // The current block's WayLookup survives, but MainPipe must wait
+    // for its corrected length. No younger fetch can have fired yet.
+    if (stage == 3) {
+      when(redirect && pfPtr(0) === ftqIdx + 2.U) {
+        pfPtr := ftqIdx + 1.U
       }
     }
   }
@@ -278,8 +284,16 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // 2-prefetch
   // --------------------------------------------------------------------------------
 
+  // PF0 can start with BP1. It does not consume the predicted length
+  // until the block leaves BP3, and younger requests are still flushed.
+  private val atHead = pfPtr(0) === bpuPtr(0)
+  private val firstEntry = WireDefault(entryQueue(pfPtr(0).value))
+  when(atHead) {
+    firstEntry.startPc     := prediction.bits.startPc
+    firstEntry.endPosition := 0.U
+  }
   private val prefetchReq = VecInit(
-    Wire(new FtqPrefetchReq).fromFtqEntry(entryQueue(pfPtr(0).value)),
+    Wire(new FtqPrefetchReq).fromFtqEntry(firstEntry),
     Wire(new FtqPrefetchReq).fromFtqEntry(entryQueue(pfPtr(1).value))
   )
 
@@ -298,12 +312,20 @@ class Ftq(implicit p: Parameters) extends FtqModule
   private val twoPrefetchCase = TwoPrefetchCase(prefetchReq, io.toICache.toPrefetch.fire && canTwoPrefetch)
 
   // FIXME: backend redirect delay should be more than ITLB csr delay
-  io.toICache.toPrefetch.valid := bpuPtr(0) > pfPtr(0) && !redirect.valid
+  io.toICache.toPrefetch.valid := (bpuPtr(0) > pfPtr(0) || (atHead && prediction.fire && !hasBackendFlag)) && !redirect.valid
   io.toICache.toPrefetch.bits.req.zipWithIndex.foreach { case (req, i) =>
     req.startVAddr    := prefetchReq(i).startVAddr
     req.nextLineVAddr := prefetchReq(i).nextLineVAddr
     req.vSetIdx       := prefetchReq(i).vSetIdx
-    req.isCrossLine   := prefetchReq(i).isCrossLine
+    // Before BP3 completes, cover every cache line a longer prediction
+    // could use. A block stays on its starting page. The second request
+    // has already passed BP3 and needs no extra coverage.
+    val start = prefetchReq(i).startVAddr
+    val mayExtend = if (i == 0) {
+      !passedPnr(pfPtr(0)) && !start(PageOffsetWidth - 1, blockOffBits).andR &&
+        isCrossLine(start, Fill(CfiPositionWidth, true.B))
+    } else false.B
+    req.isCrossLine   := prefetchReq(i).isCrossLine || mayExtend
     req.ftqIdx        := pfPtr(i)
     if (i == 0) {
       req.backendException := Mux(backendFlagPtr === pfPtr(0), backendException, ExceptionType.None)
@@ -355,8 +377,8 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // Interaction with backend
   // --------------------------------------------------------------------------------
 
-  io.toBackend.wen     := (prediction.fire || bpuS2Redirect || bpuS3Redirect) && !redirect.valid
-  io.toBackend.ftqIdx  := predictionPtr.value
+  io.toBackend.wen     := newBlock
+  io.toBackend.ftqIdx  := bpuPtr(0).value
   io.toBackend.startPc := prediction.bits.startPc
 
   // --------------------------------------------------------------------------------

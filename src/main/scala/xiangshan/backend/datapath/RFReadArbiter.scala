@@ -11,7 +11,6 @@ import xiangshan.backend.datapath.RdConfig._
 import xiangshan.backend.regfile.PregParams
 import utility._
 import xiangshan.backend.rob.RobPtr
-import yunsuan.vector.LZD
 
 case class RFRdArbParams(
   inRdCfgs: Seq3[RdConfig],
@@ -55,41 +54,33 @@ class OldestArbiter(pregWidth: Int, n: Int)(implicit p: Parameters) extends Modu
     val validVec = io.in.map(_.valid)
     val validVecReg = RegNext(VecInit(io.in.map(x => x.valid)), VecInit.tabulate(n)(i => false.B))
     val robIdxVecReg = RegNext(VecInit(io.in.map(x => x.bits.robIdx)))
-    val priorityVecReg = RegInit(VecInit((0 until n).map(i => (1 << i).U(n.W))))
-    val mergePriority = validVec.zip(priorityVecReg).map(x => Mux(x._1, x._2, 0.U)).reduce(_ | _)
-    val lzdMergePriority = LZD(Reverse(mergePriority))
-    val lzdHit = Wire(Vec(n, Bool()))
+    // Keep one bit per pair. With at least two requests in the sampled
+    // cycle, rank valid requests by ROB age, ahead of idle lanes. Otherwise
+    // use port order. This is the same two-cycle policy as before.
+    val before = Wire(Vec(n, Vec(n, Bool())))
     for (i <- 0 until n) {
-      // count valid and older than other num
-      val otherValidVec = validVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val otherRobIdxVec = robIdxVecReg.zipWithIndex.filter(_._2 != i).map(_._1)
-      val indexLowerInvalidVec = validVecReg.zipWithIndex.filter(_._2 < i).map(!_._1)
-      val olderThanOtherNum = PopCount(otherRobIdxVec.map(x => robIdxVecReg(i) < x).zip(otherValidVec).map(x => x._1 || !x._2))
-      val otherValidNum = PopCount(otherValidVec)
-      dontTouch(olderThanOtherNum)
-      dontTouch(otherValidNum)
-      val indexLowerInvalidNum = if (i == 0) 0.U else PopCount(indexLowerInvalidVec)
-//      when(validVecReg(i)){
-//        val minPriority = (1.U << (n-1))
-//        priorityVecReg(i) := minPriority >> olderThanOtherNum
-//      }.otherwise{
-//        priorityVecReg(i) := 1.U << (otherValidNum + indexLowerInvalidNum)
-//      }
-      when(validVecReg(i) && (otherValidNum > 0.U)){
-        val minPriority = (1.U << (n - 1))
-        priorityVecReg(i) := minPriority >> olderThanOtherNum
-      }.otherwise{
-        priorityVecReg(i) := 1.U << Mux(otherValidNum > 1.U, otherValidNum + indexLowerInvalidNum, i.U)
+      before(i)(i) := false.B
+      for (j <- i + 1 until n) {
+        val otherValid = validVecReg.zipWithIndex.collect {
+          case (v, k) if k != i && k != j => v
+        }.foldLeft(false.B)(_ || _)
+        val jFirst = validVecReg(j) && Mux(validVecReg(i),
+          robIdxVecReg(j) < robIdxVecReg(i), otherValid)
+        val preferJ = RegNext(jFirst, false.B)
+        before(j)(i) := preferJ
+        before(i)(j) := !preferJ
       }
-      assert(PopCount(priorityVecReg(i)) === 1.U, s"priorityRegVec_$i must be one hot")
-      assert(PopCount(priorityVecReg.map(x => x === priorityVecReg(i))) === 1.U, s"priorityVecReg must be different")
-
-      val lzdPriority = LZD(Reverse(priorityVecReg(i)))
-      lzdHit(i) := lzdPriority === lzdMergePriority
-      io.in(i).ready := !io.in(i).valid || lzdHit(i)
     }
-    io.out.valid := validVec.reduce(_ | _)
-    io.out.bits := Mux1H(lzdHit, io.in.map(_.bits))
+
+    val winner = Wire(Vec(n, Bool()))
+    for (i <- 0 until n) {
+      val blocked = (0 until n).map(j => validVec(j) && before(j)(i)).reduce(_ || _)
+      winner(i) := validVec(i) && !blocked
+      io.in(i).ready := !validVec(i) || !blocked
+    }
+    io.out.valid := validVec.reduce(_ || _)
+    io.out.bits := Mux1H(winner, io.in.map(_.bits))
+    assert(PopCount(winner) === io.out.valid.asUInt, "RF read must select one requester when valid")
   }
 }
 

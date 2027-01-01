@@ -79,17 +79,8 @@ trait HasL1CacheParameters extends HasXSParameter
   def blockWords = blockBytes / wordBytes
   def refillWords = refillBytes / wordBytes
   def modeId = 1 //DCache index & alias mode: 1 for hash vaddr, 2 for direct extract vaddr[13:6]
-  def hashBitPairs(addr: UInt, hi: Int = PAddrBits - 1, lo: Int = pgIdxBits, step: Int = 2): UInt = {
-    require(hi >= lo)
-    require(step > 0)
-    if ((hi - lo + 1) <= step){
-      addr(hi, lo)
-    } else{
-      val remain = (hi - lo + 1) % step
-      val xortmp = (lo to (hi - remain) by step).map(i => addr(i + step - 1, i)).reduce(_ ^ _)
-      if (remain == 0) xortmp else Cat(xortmp(step - 1, remain), xortmp(remain - 1, 0) ^ addr(hi, hi - remain + 1))
-    }
-  }
+  // Fold two adjacent page fields so set selection need not wait for the upper address carry.
+  def pageHash(addr: UInt): UInt = addr(pgIdxBits + 1, pgIdxBits) ^ addr(pgIdxBits + 3, pgIdxBits + 2)
   def get_phy_tag(paddr: UInt) = (paddr >> pgUntagBits).asUInt
   def get_phy_tag(paddr: PrunedAddr): UInt = (paddr >> pgUntagBits).asUInt
   def get_vir_tag(vaddr: UInt) = (vaddr >> untagBits).asUInt
@@ -97,7 +88,7 @@ trait HasL1CacheParameters extends HasXSParameter
   def get_dcache_idx(addr: UInt, modeId: Int = modeId) = {
     modeId match {
       case 1 => Cat(
-                 hashBitPairs(addr, PAddrBits - 1, pgIdxBits),               // hash vaddr[47:12]
+                 pageHash(addr),               // hash vaddr[15:12]
                  addr(untagBits - 1 - (untagBits-pgUntagBits), blockOffBits) // vaddr[11:6]
                 )(idxBits - 1, 0)
       case 2 => addr(untagBits - 1, blockOffBits) // vaddr[13:6]

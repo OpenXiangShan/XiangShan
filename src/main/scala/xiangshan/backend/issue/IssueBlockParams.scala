@@ -70,7 +70,6 @@ case class IssueBlockParams(
   def needSqIdx: Boolean = isStAddrIQ || isStdIQ || isLdAddrIQ || isVecStdIQ
 
   // There is no snresp for load, so there is no need to provide feedback on lqidx
-  def needFeedBackLqIdx: Boolean = isLdAddrIQ
 
   def needLoadDependency: Boolean = exuBlockParams.map(_.needLoadDependency).reduce(_ || _)
 
@@ -244,10 +243,8 @@ case class IssueBlockParams(
 
   def needS2Resp = this.isStAddrIQ
 
-  def needSnResp = this.isLdAddrIQ
-
   // TODO needOg0Resp needOg1Resp
-  def issueTimerMaxValue: Int = 1 + Seq(needOg2Resp, needS0Resp, (needFakeS1Resp || needS1Resp), needS2Resp, needSnResp).count(_ == true)
+  def issueTimerMaxValue: Int = 1 + Seq(needOg2Resp, needS0Resp, (needFakeS1Resp || needS1Resp), needS2Resp).count(_ == true)
 
   def issueTimerWidth = issueTimerMaxValue.U.getWidth
 

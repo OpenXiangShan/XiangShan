@@ -10,7 +10,7 @@ import xiangshan.backend.issue.EntryBundles._
 import xiangshan.backend.datapath.DataSource
 import xiangshan.backend.fu.{FuConfig, FuType}
 import xiangshan.backend.fu.FuConfig._
-import xiangshan.mem.{LqPtr, SqPtr}
+import xiangshan.mem.SqPtr
 import utility.PerfCCT
 import xiangshan.backend.rob.RobPtr
 
@@ -25,8 +25,6 @@ class IssueQueueIO()(implicit p: Parameters, params: IssueBlockParams) extends X
   val s0Resp = Option.when(params.needS0Resp)(Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
   val s1Resp = Option.when(params.needS1Resp)(Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
   val s2Resp = Option.when(params.needS2Resp)(Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
-  // Vec Mem Resp, uncertain
-  val snResp = Option.when(params.needSnResp)(Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
   val wbBusyTableRead = Input(params.genWbFuBusyTableReadBundle)
   val wbBusyTableWrite = Output(params.genWbFuBusyTableWriteBundle)
   val wakeupFromWB: MixedVec[ValidIO[IssueQueueWBWakeUpBundle]] = Flipped(params.genWBWakeUpSinkValidBundle)
@@ -360,7 +358,6 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     entriesIO.s0Resp.foreach(_                                  := io.s0Resp.get)
     entriesIO.s1Resp.foreach(_                                  := io.s1Resp.get)
     entriesIO.s2Resp.foreach(_                                  := io.s2Resp.get)
-    entriesIO.snResp.foreach(_                                  := io.snResp.get)
     for(deqIdx <- 0 until params.numDeq) {
       entriesIO.deqReady(deqIdx)                                := deqBeforeDly(deqIdx).ready
       entriesIO.deqSelOH(deqIdx).valid                          := deqSelValidVec(deqIdx)
@@ -598,7 +595,6 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     deqResp.bits.failed := false.B
     deqResp.bits.finalSuccess := false.B
     deqResp.bits.fuType := deqBeforeDly(i).bits.fuType
-    deqResp.bits.lqIdx.foreach(_ := 0.U.asTypeOf(new LqPtr))
     deqResp.bits.isFmac := false.B
   }
 
@@ -1018,13 +1014,7 @@ class IssueQueueImp(implicit p: Parameters, params: IssueBlockParams) extends XS
     io.enq.map(_.bits.fuType).map(fuType =>
       FuType.FuTypeOrR(fuType, fuCfgs.map(_.fuType)))
   }
-  val finalSuccess = if (param.needSnResp) io.snResp.get.map(_.finalSuccess)
-                     else if (param.needS2Resp) io.s2Resp.get.map(_.finalSuccess)
-                     else if (param.needS1Resp) io.s1Resp.get.map(_.finalSuccess)
-                     else if (param.needS0Resp) io.s0Resp.get.map(_.finalSuccess)
-                     else if (param.needOg2Resp) io.og2Resp.get.map(_.finalSuccess)
-                     else io.og1Resp.map(_.finalSuccess)
-  val og1RespIsFinal = !param.needSnResp && !param.needS2Resp && !param.needS1Resp && !param.needS0Resp && !param.needOg2Resp
+  val og1RespIsFinal = !param.needS2Resp && !param.needS1Resp && !param.needS0Resp && !param.needOg2Resp
   val issuedCnt0 = Mux(entryIssuedCntDeq0 > 3.U, 3.U, entryIssuedCntDeq0)
   val issuedCnt1 = Mux(entryIssuedCntDeq1 > 3.U, 3.U, entryIssuedCntDeq1)
   val finalResp0 = og1RespIsFinal.B & deqBeforeDly.head.valid

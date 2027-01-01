@@ -287,7 +287,8 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
   vlFreeList.io.doAllocate := intFreeList.io.canAllocate && fpFreeList.io.canAllocate && vecFreeList.io.canAllocate && io.toLsqEnqCtrl.canAccept && dispatchCanAcc || io.vlCommits.isWalk
 
   //           dispatch1 ready ++ float point free list ready ++ int free list ready ++ vec free list ready     ++ not walk
-  val canOut = dispatchCanAcc && fpFreeList.io.canAllocate && intFreeList.io.canAllocate && vecFreeList.io.canAllocate && vlFreeList.io.canAllocate && !io.rabCommits.isWalk && !io.vlCommits.isWalk && io.toLsqEnqCtrl.canAccept
+  val canRename = intFreeList.io.canAllocate && fpFreeList.io.canAllocate && vecFreeList.io.canAllocate && vlFreeList.io.canAllocate && !io.rabCommits.isWalk && !io.vlCommits.isWalk && io.toLsqEnqCtrl.canAccept
+  val canOut = dispatchCanAcc && canRename
 
   val isLastFtqVec = io.in.map(_.bits.isLastInFtqEntry)
   val isFusionVec = io.isFusionVec
@@ -533,7 +534,7 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     // Assign performance counters
     uops(i).debug.foreach(_.perfDebugInfo.renameTime := GTimer())
 
-    io.out(i).valid := io.in(i).valid && intFreeList.io.canAllocate && fpFreeList.io.canAllocate && vecFreeList.io.canAllocate && vlFreeList.io.canAllocate && !io.rabCommits.isWalk && !io.vlCommits.isWalk && io.toLsqEnqCtrl.canAccept
+    io.out(i).valid := io.in(i).valid && canRename
     io.out(i).bits := uops(i)
 
     // set link uop's src1Type to SrcType.no
@@ -761,14 +762,22 @@ class Rename(implicit p: Parameters) extends XSModule with HasCircularQueuePtrHe
     linkPsrc0Valid := false.B
   }
 
-  val genSnapshot = Cat(io.out.map(out => out.fire && out.bits.snapshot)).orR
+  // All lanes share the same dispatch handshake. Qualify the combined
+  // request once, keeping dispatch readiness off the per-lane snapshot mask.
+  val genSnapshot = dispatchCanAcc && Cat(io.out.map(_.bits.snapshot)).orR
   val lastCycleCreateSnpt = RegInit(false.B)
   lastCycleCreateSnpt := genSnapshot && !io.snptIsFull
   val sameSnptDistance = (RobCommitWidth * 4).U
   // notInSameSnpt: 1.robidxHead - snapLastEnq >= sameSnptDistance 2.no snap
   val notInSameSnpt = GatedValidRegNext(distanceBetween(robIdxHeadNext, io.snptLastEnq.bits) >= sameSnptDistance || !io.snptLastEnq.valid)
   val allowSnpt = if (EnableRenameSnapshot) notInSameSnpt && !lastCycleCreateSnpt && io.in.head.bits.firstUop else false.B
-  uops.zip(io.in).foreach{ case (uop, in) => uop.snapshot := allowSnpt && FuType.isBrh(in.bits.fuType) && in.fire }
+  // Fusion does not consume conditional branches. Use the decoded commit
+  // class and jump flags before the fusion unit rewrites the FU selection.
+  for (i <- uops.indices) {
+    val in = io.in(i).bits
+    val conditional = CommitType.isBranch(in.commitType) && !in.isJ && !in.isJr
+    uops(i).snapshot := allowSnpt && canRename && io.validVec(i) && conditional
+  }
   uops.map{ x =>
     x.hasException := x.exceptionVec.orR || TriggerAction.isDmode(x.trigger)
   }

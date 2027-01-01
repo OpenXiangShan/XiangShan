@@ -48,8 +48,10 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   io.in.ready := io.out.ready
 
   val brhPredictTarget = io.in.bits.ctrl.predictInfo.get.target
-  val brhRealTarget = addModule.io.target(VAddrData().dataWidth - 1, 0)
-  val targetWrong = dataModule.io.predTaken && dataModule.io.taken && (brhRealTarget =/= brhPredictTarget)
+  private val width = VAddrData().dataWidth
+  private val offset = SignExt(io.in.bits.data.imm(addModule.immMinWidth + 2, 0), width)
+  val targetWrong = dataModule.io.predTaken && dataModule.io.taken &&
+    TargetMismatch(pcExtend(width - 1, 0), offset, brhPredictTarget).orR
   val isMisPred = dataModule.io.mispredict || targetWrong
   io.out.bits.res.data := 0.U
   io.out.bits.res.redirect.get match {

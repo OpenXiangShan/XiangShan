@@ -365,7 +365,7 @@ case class XSCoreParameters
           "ALU3",
           Seq(AluCfg, BkuCfg, VSetCfg),
           Seq(IntWB(port = 3, 0)),
-          Seq(Seq(IntRD(6, 0)), Seq(IntRD(7, 1))),
+          Seq(Seq(IntRD(6, 0)), Seq(IntRD(7, 0))),
           true,
           2,
           vlRD = VlRD(9, 0),
@@ -373,17 +373,17 @@ case class XSCoreParameters
         )
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU4", Seq(AluCfg, MulCfg), Seq(IntWB(port = 4, 0)), Seq(Seq(IntRD(8, 0)), Seq(IntRD(9, 1))), true, 2)
+        ExeUnitParams("ALU4", Seq(AluCfg, MulCfg), Seq(IntWB(port = 4, 0)), Seq(Seq(IntRD(8, 0)), Seq(IntRD(9, 0))), true, 2)
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
-        ExeUnitParams("ALU5", Seq(AluCfg, MulCfg), Seq(IntWB(port = 5, 0)), Seq(Seq(IntRD(10, 0)), Seq(IntRD(11, 1))), true, 2)
+        ExeUnitParams("ALU5", Seq(AluCfg, MulCfg), Seq(IntWB(port = 5, 0)), Seq(Seq(IntRD(10, 0)), Seq(IntRD(11, 0))), true, 2)
       ), numEntries = IssueQueueSize, numEnq = 2, numComp = IssueQueueCompEntrySize),
       IssueBlockParams(Seq(
         ExeUnitParams(
           "LDU0",
           Seq(LduCfg),
           Seq(IntWB(6, 0), FpWB(4, 0), VfWB(0, 0)),
-          Seq(Seq(IntRD(7, 0))),
+          Seq(Seq(IntRD(7, 1))),
           true,
           2,
           vlRD = VlRD(4, 0),
@@ -396,7 +396,7 @@ case class XSCoreParameters
           "LDU1",
           Seq(LduCfg),
           Seq(IntWB(7, 0), FpWB(5, 0), VfWB(1, 0)),
-          Seq(Seq(IntRD(9, 0))),
+          Seq(Seq(IntRD(9, 1))),
           true,
           2,
           vlRD = VlRD(5, 0),
@@ -409,7 +409,7 @@ case class XSCoreParameters
           "LDU2",
           Seq(LduCfg),
           Seq(IntWB(8, 0), FpWB(6, 0), VfWB(2, 0)),
-          Seq(Seq(IntRD(11, 0))),
+          Seq(Seq(IntRD(11, 1))),
           true,
           2,
           vlRD = VlRD(6, 0),

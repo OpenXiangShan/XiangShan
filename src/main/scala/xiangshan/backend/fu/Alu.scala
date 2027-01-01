@@ -26,23 +26,6 @@ import xiangshan._
 import math.pow
 import xiangshan.backend.fu.util._
 
-class AddModule(implicit p: Parameters) extends XSModule {
-  val io = IO(new Bundle() {
-    val src = Vec(2, Input(UInt(XLEN.W)))
-    val add = Output(UInt(XLEN.W))
-  })
-  io.add := io.src(0) + io.src(1)
-}
-
-class AddWModule(implicit p: Parameters) extends XSModule {
-  val io = IO(new Bundle() {
-    val src  = Input(UInt((XLEN/2).W))
-    val srcw = Input(UInt((XLEN/2).W))
-    val addw = Output(UInt((XLEN/2).W))
-  })
-  io.addw := io.srcw + io.src
-}
-
 class SubModule(implicit p: Parameters) extends XSModule {
   val io = IO(new Bundle() {
     val src = Vec(2, Input(UInt(XLEN.W)))
@@ -180,12 +163,6 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   })
   val (src1, src2, func) = (io.src(0), io.src(1), io.func)
 
-  val isAddw       = ALUOpType.isAddw(func)
-  val isOddaddw    = ALUOpType.isOddaddw(func)
-  val isSubw       = ALUOpType.isSubw(func)
-  val isLui32addw  = ALUOpType.isLui32addw(func)
-  val isAddwOrSubw = ALUOpType.isAddwOrSubw(func)
-
   val isSr29add = ALUOpType.isSr29add(func)
   val isSr30add = ALUOpType.isSr30add(func)
   val isSr31add = ALUOpType.isSr31add(func)
@@ -195,10 +172,6 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   val isSh3add  = ALUOpType.isSh3add(func)
   val isSh4add  = ALUOpType.isSh4add(func)
 
-  val adduwSrc     = ZeroExt(src1(31, 0), XLEN)
-  val oddaddSrc    = ZeroExt(src1(0), XLEN)
-  val lui32addSrc1 = SignExt(src2(11, 0), XLEN)
-  val lui32addSrc2 = Cat(src2(63, 12), 0.U(12.W))
   val sr29addSrc = ZeroExt(src1(63, 29), XLEN)
   val sr30addSrc = ZeroExt(src1(63, 30), XLEN)
   val sr31addSrc = ZeroExt(src1(63, 31), XLEN)
@@ -243,24 +216,22 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   rotateRightModule.io.shamt := shamt
   rotateRightModule.io.rorSrc := src1
 
-  // addw
-  val addwSrc1 = Mux1H(Seq(
-    isAddwOrSubw -> src1,
-    isOddaddw    -> oddaddSrc,
-    isLui32addw  -> lui32addSrc1,
-  ))
-  val addwSrc2 = Mux(isLui32addw, lui32addSrc2, src2)
-
-  val addwModule = Module(new AddWModule)
-  addwModule.io.srcw := addwSrc1(31, 0)
-  addwModule.io.src  := addwSrc2(31, 0)
+  // In a fused LUI + ADDI, the second operand already contains
+  // the low 12 bits. Subtract 4096 only for a negative immediate.
+  val wordLui = func(2, 0) === 3.U
+  val wordFull = func(2) || !func(0)
+  val wordSrc = Cat(
+    (src1(31, 12) & Fill(20, wordFull)) | Fill(20, wordLui && src2(11)),
+    src1(11, 1) & Fill(11, wordFull), src1(0) && !wordLui
+  )
+  val wordSum = wordSrc + src2(31, 0)
   val addw = Wire(UInt((XLEN / 2).W))
   addw := Mux1H(Seq(
-    (func(2) & !func(1) & !func(0)) -> ZeroExt(addwModule.io.addw(0),     XLEN / 2),
-    (func(2) & !func(1) &  func(0)) -> ZeroExt(addwModule.io.addw(7, 0),  XLEN / 2),
-    (func(2) &  func(1) & !func(0)) -> ZeroExt(addwModule.io.addw(15, 0), XLEN / 2),
-    (func(2) &  func(1) &  func(0)) -> SignExt(addwModule.io.addw(15, 0), XLEN / 2),
-    !func(2) -> addwModule.io.addw,
+    (func(2) & !func(1) & !func(0)) -> ZeroExt(wordSum(0),     XLEN / 2),
+    (func(2) & !func(1) &  func(0)) -> ZeroExt(wordSum(7, 0),  XLEN / 2),
+    (func(2) &  func(1) & !func(0)) -> ZeroExt(wordSum(15, 0), XLEN / 2),
+    (func(2) &  func(1) &  func(0)) -> SignExt(wordSum(15, 0), XLEN / 2),
+    !func(2) -> wordSum,
   ))
 
   // subw
@@ -295,17 +266,14 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   rotateRightShiftWordModule.io.rorwSrc := src1
 
   // add
-  val addSrc1 = Mux1H(Seq(
-    isAddw      -> adduwSrc,
-    isOddaddw   -> oddaddSrc,
-    isSubw      -> src1,
-    isLui32addw -> lui32addSrc1,
-  ))
-  val addSrc2 = Mux(isLui32addw, lui32addSrc2, src2)
-  val addModule = Module(new AddModule)
-  addModule.io.src(0) := addSrc1
-  addModule.io.src(1) := addSrc2
-  val add = addModule.io.add
+  val lui = func(1, 0).andR
+  val negative = lui && src2(11)
+  val addSrc = Cat(
+    (src1(63, 32) & Fill(32, func(1) && !func(0))) | Fill(32, negative),
+    (src1(31, 12) & Fill(20, !func(0))) | Fill(20, negative),
+    src1(11, 1) & Fill(11, !func(0)), src1(0) && !lui
+  )
+  val add = addSrc + src2
 
   val sraddSrc1 = Mux1H(Seq(
     isSr29add -> sr29addSrc,
@@ -313,10 +281,11 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
     isSr31add -> sr31addSrc,
     isSr32add -> sr32addSrc,
   ))
-  val sraddModule = Module(new AddModule)
-  sraddModule.io.src(0) := sraddSrc1
-  sraddModule.io.src(1) := src2
-  val sradd = sraddModule.io.add
+  // The smallest right shift is 29. The high part only depends
+  // on the second operand and the carry out of bit 34.
+  val lowSum = sraddSrc1(34, 0) +& src2(34, 0)
+  val high = src2(63, 35)
+  val sradd = Cat(Mux(lowSum(35), high + 1.U, high), lowSum(34, 0))
 
   val shaddSrc1 = Mux1H(Seq(
     isSh1add -> sh1addSrc,
@@ -324,10 +293,7 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
     isSh3add -> sh3addSrc,
     isSh4add -> sh4addSrc,
   ))
-  val shaddModule = Module(new AddModule)
-  shaddModule.io.src(0) := shaddSrc1
-  shaddModule.io.src(1) := src2
-  val shadd = shaddModule.io.add
+  val shadd = shaddSrc1 + src2
 
   // sub
   val sub  = subModule.io.sub
@@ -335,9 +301,6 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   subModule.io.src(1) := src2
   val sltu    = !sub(XLEN)
   val slt     = src1(XLEN - 1) ^ src2(XLEN - 1) ^ sltu
-  val maxMin  = Mux(slt ^ func(0), src2, src1)
-  val maxMinU = Mux(sltu ^ func(0), src2, src1)
-
   // logic
   val logicSrc2 = Mux(!func(5) && func(0), ~src2, src2)
   val and     = src1 & logicSrc2
@@ -407,12 +370,19 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
   val isRorw = ALUOpType.isRorw(func)
   val isZicond = ALUOpType.isZicond(func)
 
+  // Select the two alternatives while subtraction is in progress. Only
+  // the final borrow bit is needed after the subtractor has settled.
+  val swap = func(0) ^ (isMaxMin && (src1(XLEN - 1) ^ src2(XLEN - 1)))
+  val chooseA = (isMaxMin || isMaxMinU) && !swap
+  val chooseB = (isMaxMin || isMaxMinU) && swap
+  val whenGe = Mux1H(Seq(chooseA -> src1, chooseB -> src2))
+  val whenLt = Mux1H(Seq(chooseA -> src2, chooseB -> src1))
+  val extrema = Mux(sltu, whenLt, whenGe)
+
   val aluRes = Mux1H(Seq(
     isAdd     -> add,
     isSradd   -> sradd,
     isShadd   -> shadd,
-    isMaxMin  -> maxMin,
-    isMaxMinU -> maxMinU,
     isSlt     -> slt,
     isSltu    -> sltu,
     isSub     -> sub,
@@ -434,13 +404,13 @@ class AluDataModule(implicit p: Parameters) extends XSModule {
     isRolw    -> SignExt(rolw, XLEN),
     isRorw    -> SignExt(rorw, XLEN),
     isZicond  -> condRes,
-  ))
+  )) | extrema
 
   io.result := aluRes
 
   XSDebug(func === ALUOpType.lui32add, p"[alu] func lui32: src1=${Hexadecimal(src1)} src2=${Hexadecimal(src2)} alures=${Hexadecimal(aluRes)}\n")
-  XSDebug(func === ALUOpType.lui32add, p"[alu] func lui32: add_src1=${Hexadecimal(addModule.io.src(0))} add_src2=${Hexadecimal(addModule.io.src(1))} addres=${Hexadecimal(add)}\n")
+  XSDebug(func === ALUOpType.lui32add, p"[alu] func lui32: add_src1=${Hexadecimal(addSrc)} add_src2=${Hexadecimal(src2)} addres=${Hexadecimal(add)}\n")
 
   XSDebug(func === ALUOpType.lui32addw, p"[alu] func lui32w: src1=${Hexadecimal(src1)} src2=${Hexadecimal(src2)} alures=${Hexadecimal(aluRes)}\n")
-  XSDebug(func === ALUOpType.lui32addw, p"[alu] func lui32w: add_src1=${Hexadecimal(addwModule.io.srcw)} add_src2=${Hexadecimal(addwModule.io.src)} addres=${Hexadecimal(addw)}\n")
+  XSDebug(func === ALUOpType.lui32addw, p"[alu] func lui32w: add_src1=${Hexadecimal(wordSrc)} add_src2=${Hexadecimal(src2(31, 0))} addres=${Hexadecimal(addw)}\n")
 }

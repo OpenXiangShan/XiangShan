@@ -126,6 +126,11 @@ class LoadUnitS0(param: ExeUnitParams)(
   // 1. high-priority replay from LRQ, including NC / MMIO replay
   val replay = Wire(new LoadStageIO)
   connectSamePort(replay, io.replay.bits)
+  // Restore the byte mask before using a scalar replay as load data.
+  val replayCrosses = io.replay.bits.mask(0)
+  when (io.replay.bits.accessType.isScalar()) {
+    replay.mask := Cat(io.replay.bits.mask(VLEN / 8 - 1, 1), !io.replay.bits.vaddr(3, 0).orR)
+  }
   replay.noQuery.get := io.replay.bits.uncacheReplay.get
   replay.DontCarePAddr()
   replay.DontCareUnalign() // assign later in sink
@@ -146,8 +151,8 @@ class LoadUnitS0(param: ExeUnitParams)(
   fastReplay.bits.occupySource := VecInit(sources.map(_.valid)).asUInt // for perf
 
   // 3. low-priority replay from LRQ
-  val replayStall = io.ldin.valid && isAfter(io.replay.bits.uop.lqIdx, io.ldin.bits.lqIdx.get)
-  val replayIsLoPrio = !io.replay.bits.isReplayHiPrioEntrance() && !replayStall
+  // Do not feed load issue qualification back into the replay and translation muxes.
+  val replayIsLoPrio = !replayIsHiPrio
   replayLoPrio.valid := io.replay.valid && replayIsLoPrio
   replayLoPrio.bits := replay
   replayLoPrio.bits.entrance := LoadEntrance.replayLoPrio.U
@@ -179,8 +184,9 @@ class LoadUnitS0(param: ExeUnitParams)(
 
   // 6. loads issued from IQ
   val ldin = io.ldin.bits
-  val ldinVAddr = ldin.src(0) + SignExt(ldin.imm(11, 0), VAddrBits)
-  val ldinFullva = ldin.src(0) + SignExt(ldin.imm(11, 0), XLEN)
+  // Integer issue supplies the effective address on the existing source bus.
+  val ldinVAddr = ldin.src(0)(VAddrBits - 1, 0)
+  val ldinFullva = ldin.src(0)
   val ldinSize = LSUOpType.size(ldin.fuOpType) // B, H, W, D, excluding of Q
   scalarIssue.valid := io.ldin.valid
   scalarIssue.bits.entrance := LoadEntrance.scalarIssue.U
@@ -232,9 +238,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   // alias for arbitration result
   val uop = sink.bits.uop
   val isPrefetch = sink.bits.accessType.isPrefetch()
-  val isSwInstrPrefetch = sink.bits.accessType.isInstrPrefetch()
   val isHwPrefetch = sink.bits.accessType.isHwPrefetch()
-  val isUncacheReplay = sink.bits.isUncacheReplay()
 
   /**
     * Tlb access
@@ -247,7 +251,9 @@ class LoadUnitS0(param: ExeUnitParams)(
   val tlbReqValid = Cat(needTlbTransSources.map(_.valid)).orR && io.dcacheReq.ready
   val tlbFuOpType = ParallelPriorityMux(needTlbTransSources.map(s => (s.valid -> s.bits.uop.fuOpType)))
   val tlbVAddr = ParallelPriorityMux(needTlbTransSources.map(s => (s.valid -> s.bits.vaddr)))
-  val tlbFullva = sink.bits.fullva
+  // The low-confidence HW prefetch needs no translation. Use the scalar
+  // address as the default to keep its late valid out of the full-VA path.
+  val tlbFullva = ParallelPriorityMux(sources.dropRight(1).map(s => s.valid -> s.bits.fullva))
   val tlbHlv = LSUOpType.isHlv(tlbFuOpType)
   val tlbHlvx = LSUOpType.isHlvx(tlbFuOpType)
 
@@ -314,7 +320,12 @@ class LoadUnitS0(param: ExeUnitParams)(
     val upBoundBankOffset = MemorySize.ByteOffset(size) +& bankOffset
     val wordIdx = bankOffset(DCacheWordOffset)
     val upBoundWordIdx = upBoundBankOffset(DCacheWordOffset)
-    val crossBank = upBoundBankOffset.head(1).asBool
+    // A transfer of 2^n bytes crosses the bank if its first byte is in
+    // the last aligned slot and the offset inside that slot is nonzero.
+    val crossBank = (1 to DCacheVWordOffset).map { n =>
+      val last = if (n == DCacheVWordOffset) true.B else bankOffset(DCacheVWordOffset - 1, n).andR
+      size >= n.U && last && bankOffset(n - 1, 0).orR
+    }.reduce(_ || _)
     val crossWordInsideBank = !crossBank && wordIdx === 0.U && upBoundWordIdx =/= 0.U
     (align, crossWordInsideBank, crossBank)
   }
@@ -328,18 +339,20 @@ class LoadUnitS0(param: ExeUnitParams)(
     * 2. Access that is not align, but inside a 16B bank
     * 3. Vector unit-stride
     */
-  val dcacheReqValid = sink.valid // all sources need to access DCache
+  // Qualify each source before arbitration, in parallel with the address mux.
+  val dcacheReqValid = ParallelPriorityMux(sources.map { src =>
+    src.valid -> (src.valid && !src.bits.accessType.isInstrPrefetch() && !src.bits.isUncacheReplay())
+  })
   val dcacheVAddr = sink.bits.vaddr
-  val noDCacheAccessSwInstrPrefetch = isSwInstrPrefetch // software instruction prefetch
-  val noDCacheAccessUncacheReplay = isUncacheReplay // uncache replay
-  val noDCacheAccess = noDCacheAccessSwInstrPrefetch || noDCacheAccessUncacheReplay
 
   /**
     * Data forward
     */
   val storeForwardReq = Wire(new StoreForwardReqS0)
   storeForwardReq.vaddr := sink.bits.vaddr
-  storeForwardReq.sqIdx := uop.sqIdx
+  // A hardware prefetch has no store-queue age. Use the issued index
+  // as the default, independent of the fast load's eligibility.
+  storeForwardReq.sqIdx := ParallelPriorityMux(sources.dropRight(1).map(s => s.valid -> s.bits.uop.sqIdx))
   storeForwardReq.size := sink.bits.size
   storeForwardReq.loadWaitBit := uop.loadWaitBit
   storeForwardReq.loadWaitStrict := uop.loadWaitStrict
@@ -375,7 +388,11 @@ class LoadUnitS0(param: ExeUnitParams)(
   // Option 2
   // val needWakeupSources = sources
   // val needWakeupValids = needWakeupSources.map(s => s.valid && sink.ready && s.bits.accessType.isScalar())
-  val wakeupValid = Cat(needWakeupValids).orR && !sink.bits.unalignHead.get
+  // The scalar issue crossing is qualified by MemBlock on ldin.fire.
+  // The two queue priorities share one address. Fast replay is local.
+  val Seq(tailWake, highWake, fastWake, lowWake, issueWake) = needWakeupValids
+  val wakeupValid = tailWake || issueWake || ((highWake || lowWake) && !replayCrosses) ||
+    (fastWake && !alignCheckResults._3(1))
   val wakeupSource = ParallelPriorityMux(needWakeupValids, needWakeupSources.map(_.bits))
   val wakeup = Wire(new MemWakeUpBundle)
   connectSamePort(wakeup, wakeupSource.uop)
@@ -399,7 +416,10 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.replay.ready := replayIsHiPrio && replayHiPrio.ready || replayIsLoPrio && replayLoPrio.ready
   io.fastReplay.ready := fastReplay.ready
   io.prefetchReq.ready := Mux(prefetchIsHiConf, prefetchHiConf.ready, prefetchLoConf.ready)
-  io.ldin.ready := scalarIssue.ready
+  // Both replay classes outrank scalar issue. Backpressure does not
+  // depend on the selected replay entry's cause.
+  io.ldin.ready := sink.ready && !unalignTail.valid && !io.replay.valid &&
+    !fastReplay.valid && !prefetchHiConf.valid
 
   io.tlbReq.valid := tlbReqValid
   io.tlbReq.bits.vaddr := tlbVAddr
@@ -420,7 +440,7 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.tlbReq.bits.debug.robIdx := uop.robIdx
   io.tlbReq.bits.debug.isFirstIssue := firstIssue
 
-  io.dcacheReq.valid := dcacheReqValid && !noDCacheAccess
+  io.dcacheReq.valid := dcacheReqValid
   io.dcacheReq.bits.cmd := Mux(isPrefetch, MemoryOpConstants.M_PFR, MemoryOpConstants.M_XRD)
   io.dcacheReq.bits.vaddr := dcacheVAddr
   io.dcacheReq.bits.vaddr_dup := dcacheVAddr

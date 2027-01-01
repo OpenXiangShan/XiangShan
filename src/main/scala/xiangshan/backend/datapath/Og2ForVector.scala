@@ -9,7 +9,7 @@ import xiangshan.backend.BackendParams
 import xiangshan.backend.Bundles._
 import xiangshan.backend.issue.EntryBundles.{IssueQueueRespBundle, RespType}
 import xiangshan.backend.issue._
-import xiangshan.mem.{SqPtr, LqPtr}
+import xiangshan.mem.SqPtr
 
 
 class Og2ForVector(params: BackendParams)(implicit p: Parameters) extends XSModule {
@@ -59,7 +59,6 @@ class Og2ForVector(params: BackendParams)(implicit p: Parameters) extends XSModu
           og2Resp.failed := og2Failed
           og2Resp.finalSuccess := s2_toExuValid(iqId)(exuId) && toExuReady(iqId)(exuId)
           og2Resp.fuType := s2_toExuData(iqId)(exuId).fuType
-          og2Resp.lqIdx.foreach(_ := 0.U.asTypeOf(new LqPtr))
           og2Resp.isFmac := false.B
       }
   }

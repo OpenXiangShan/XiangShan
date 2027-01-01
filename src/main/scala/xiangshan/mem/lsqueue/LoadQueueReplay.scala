@@ -764,11 +764,11 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
     replay_req(i).bits.vaddr := replay_req_vaddr
     replay_req(i).bits.fullva := replay_req_vaddr
     replay_req(i).bits.size := Mux(s1_vecReplay.isvec, s1_vecReplay.alignedType, replay_req_size)
-    replay_req(i).bits.mask := Mux(
-      s1_vecReplay.isvec,
-      s1_vecReplay.mask,
-      genVWmask(replay_req_vaddr, replay_req_size)
-    )
+    // Scalar byte zero is implicit in the address. Send the saved
+    // bank-crossing flag in that position until LoadUnit S0.
+    val scalarMask = genVWmask(replay_req_vaddr, replay_req_size)
+    val replayMask = Mux(s1_vecReplay.isvec, s1_vecReplay.mask, scalarMask)
+    replay_req(i).bits.mask := Cat(replayMask(VLEN / 8 - 1, 1), s1_vecReplay.mask(0))
     replay_req(i).bits.occupySource := DontCare
     replay_req(i).bits.mshrId.get := s1_replayMSHRId
     replay_req(i).bits.replayQueueIdx.get := s1_replayIdx(i)
@@ -886,7 +886,15 @@ class LoadQueueReplay(implicit p: Parameters) extends XSModule
       vecReplay(enqIndex).reg_offset := enq.bits.reg_offset
       vecReplay(enqIndex).vecActive := enq.bits.vecActive
       vecReplay(enqIndex).is_first_ele := enq.bits.is_first_ele
-      vecReplay(enqIndex).mask         := enq.bits.mask
+      // A scalar replay reconstructs its mask. Precompute its bank
+      // crossing before the replay selection mux, using the same storage.
+      val offset = enq.bits.vaddr(log2Ceil(VLEN / 8) - 1, 0)
+      val size = LSUOpType.size(enq.bits.uop.fuOpType)
+      val crosses = (1 to log2Ceil(VLEN / 8)).map { n =>
+        size >= n.U && offset > ((VLEN / 8) - (1 << n)).U
+      }.reduce(_ || _)
+      vecReplay(enqIndex).mask := Cat(enq.bits.mask(VLEN / 8 - 1, 1),
+        Mux(enq.bits.isvec, enq.bits.mask(0), crosses))
 
       vaddr(enqIndex) := enq.bits.vaddr
 

@@ -23,7 +23,8 @@ import xiangshan.backend.CtrlToFtqIO
 
 trait BackendRedirectReceiver extends HasFtqParameters {
   def receiveBackendRedirect(
-      fromBackend: CtrlToFtqIO
+      fromBackend: CtrlToFtqIO,
+      ifuRedirectPending: Bool
   ): (Valid[FtqPtr], Valid[Redirect]) = {
     // Backend sends the redirect index from bju to FTQ one cycle in advance, and FTQ uses this index to read queues.
     // Other redirect indexes are sent to FTQ when the real redirect happens. If ftqIdxAhead is sent in advance, FTQ can
@@ -32,9 +33,9 @@ trait BackendRedirectReceiver extends HasFtqParameters {
     val redirect = fromBackend.redirect
 
     // ftqIdxAhead has lower priority than real redirect
-    // Magic! Do not touch!!!
+    // A speculative read must not displace an actual IFU redirect.
     val ftqIdxAhead = Wire(Valid(new FtqPtr))
-    ftqIdxAhead.valid := fromBackend.ftqIdxAhead.valid && !redirect.valid
+    ftqIdxAhead.valid := fromBackend.ftqIdxAhead.valid && !redirect.valid && !ifuRedirectPending
     ftqIdxAhead.bits  := fromBackend.ftqIdxAhead.bits
     val ftqIdxAheadNext = RegNext(ftqIdxAhead)
 

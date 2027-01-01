@@ -78,7 +78,16 @@ class L1CohMetaArray(readPorts: Int, writePorts: Int, bypassRead: Boolean = true
   (io.read.zip(io.resp)).zipWithIndex.foreach {
     case ((read, resp), i) =>
       read.ready := true.B
-      (0 until nWays).map(way => {
+      // LoadPipe consumes the response unconditionally in S1. Register
+      // the set index and read the updated array alongside tag comparison.
+      // The most recent write is already held in the S1 write registers.
+      if (bypassRead && i < LoadPipelineWidth && writePorts == 1 && idxBits <= resp.getWidth) {
+        val index = RegEnable(read.bits.idx, read.valid)
+        for (way <- 0 until nWays) {
+          val bypass = s1_way_wen(way)(0) && s1_way_waddr(way)(0) === index
+          resp(way) := Mux(bypass, s1_way_wdata(way)(0), meta_array(index)(way))
+        }
+      } else (0 until nWays).foreach { way =>
         val read_way_bypass = WireInit(false.B)
         val bypass_data = Wire(new Meta)
         bypass_data := DontCare
@@ -101,7 +110,7 @@ class L1CohMetaArray(readPorts: Int, writePorts: Int, bypassRead: Boolean = true
         } else {
           resp(way) := meta_array(RegEnable(read.bits.idx, read.valid))(way)
         }
-      })
+      }
   }
 
   io.write.zipWithIndex.foreach {
@@ -215,7 +224,13 @@ class L1ErrorMetaArray(readPorts: Int, writePorts: Int, enableBypass: Boolean = 
   (io.read.zip(io.resp)).zipWithIndex.foreach {
     case ((read, resp), i) =>
       read.ready := true.B
-      (0 until nWays).map(way => {
+      if (enableBypass && i < LoadPipelineWidth && writePorts == 1) {
+        val index = RegEnable(read.bits.idx, read.valid)
+        for (way <- 0 until nWays) {
+          val bypass = s1_way_wen(way)(0) && s1_way_waddr(way)(0) === index
+          resp(way) := Mux(bypass, s1_way_wdata(way)(0), meta_array(index)(way))
+        }
+      } else (0 until nWays).foreach { way =>
         val read_way_bypass = WireInit(false.B)
         val bypass_data = Wire(new TLError())
         bypass_data := DontCare
@@ -239,7 +254,7 @@ class L1ErrorMetaArray(readPorts: Int, writePorts: Int, enableBypass: Boolean = 
         } else {
           resp(way) := meta_array(RegEnable(read.bits.idx, read.valid))(way)
         }
-      })
+      }
   }
 
   io.write.zipWithIndex.foreach {
@@ -282,25 +297,11 @@ class L1PrefetchSourceArray(readPorts: Int, writePorts: Int)(implicit p: Paramet
   val s1_way_waddr = Wire(Vec(nWays, Vec(writePorts, UInt(idxBits.W))))
   val s1_way_wdata = Wire(Vec(nWays, Vec(writePorts, UInt(L1PfSourceBits.W))))
 
-  (io.read.zip(io.resp)).zipWithIndex.foreach {
-    case ((read, resp), i) =>
-      read.ready := true.B
-      (0 until nWays).map(way => {
-        val read_way_bypass = WireInit(false.B)
-        val bypass_data = Wire(UInt(L1PfSourceBits.W))
-        bypass_data := DontCare
-        (0 until writePorts).map(wport =>
-          when(s1_way_wen(way)(wport) && s1_way_waddr(way)(wport) === read.bits.idx){
-            read_way_bypass := true.B
-            bypass_data := s1_way_wdata(way)(wport)
-          }
-        )
-        resp(way) := Mux(
-          RegEnable(read_way_bypass, read.valid),
-          RegEnable(bypass_data, read_way_bypass),
-          meta_array(RegEnable(read.bits.idx, read.valid))(way)
-        )
-      })
+  // S1 writes commit on the same edge that captures the read index.
+  // The registered array already has the winning write on a collision.
+  io.read.zip(io.resp).foreach { case (read, resp) =>
+    read.ready := true.B
+    resp := meta_array(RegEnable(read.bits.idx, read.valid))
   }
 
   io.write.zipWithIndex.foreach {
@@ -344,25 +345,11 @@ class L1RefillLatencyArray(readPorts: Int, writePorts: Int)(implicit p: Paramete
   val s1_way_wen = Wire(Vec(nWays, Vec(writePorts, Bool())))
   val s1_way_wdata = Wire(Vec(nWays, Vec(writePorts, DataType)))
 
-  (io.read.zip(io.resp)).zipWithIndex.foreach {
-    case ((read, resp), i) =>
-      read.ready := true.B
-      (0 until nWays).map(way => {
-        val read_way_bypass = WireInit(false.B)
-        val bypass_data = Wire(DataType)
-        bypass_data := DontCare
-        (0 until writePorts).map(wport =>
-          when(s1_way_wen(way)(wport) && s1_way_waddr(way)(wport) === read.bits.idx){
-            read_way_bypass := true.B
-            bypass_data := s1_way_wdata(way)(wport)
-          }
-        )
-        resp(way) := Mux(
-          RegEnable(read_way_bypass, read.valid),
-          RegEnable(bypass_data, read_way_bypass),
-          array(RegEnable(read.bits.idx, read.valid))(way)
-        )
-      })
+  // S1 writes commit on the same edge that captures the read index.
+  // The registered array already has the winning write on a collision.
+  io.read.zip(io.resp).foreach { case (read, resp) =>
+    read.ready := true.B
+    resp := array(RegEnable(read.bits.idx, read.valid))
   }
 
   io.write.zipWithIndex.foreach {

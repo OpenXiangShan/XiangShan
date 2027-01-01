@@ -115,10 +115,14 @@ class CtrlBlockImp(
   val decode = wrapper.decode.module
   val fusionDecoder = Module(new FusionDecoder)
   val rename = Module(new Rename)
-  val redirectGen = Module(new RedirectGenerator)
   val lsqEnqCtrl = Module(new LsqEnqCtrl)
   private def hasRen: Boolean = true
-  private val pcMem = Module(new SyncDataModuleTemplate(GuardedPc(), FtqSize, numPcMemRead, 1, "BackendPC", hasRen = hasRen))
+  // An issued load belongs to an older, already fetched block. It cannot
+  // consume an FTQ entry first written on its PC read cycle.
+  private val pcBypass = Seq.tabulate(numPcMemRead)(i => !pcMemRdIndexes("load").contains(i))
+  private val pcMem = Module(new SyncDataModuleTemplate(
+    GuardedPc(), FtqSize, numPcMemRead, 1, "BackendPC", perReadPortBypassEnable = Some(pcBypass), hasRen = hasRen
+  ))
   private val rob = wrapper.rob.module
   private val memCtrl = Module(new MemCtrl(params))
 
@@ -138,7 +142,7 @@ class CtrlBlockImp(
     robFlushPCOffset := SignExt(s0_robFlushRedirect.bits.getPcOffset(), GuardedVAddrBits)
   }
   private val s1_robFlushPc = pcMem.io.rdata(pcMemRdIndexes("robFlush").head).toUInt + robFlushPCOffset
-  private val s3_redirectGen = redirectGen.io.stage2Redirect
+  private val s3_redirectGen = Wire(Valid(new Redirect))
   private val s1_s3_redirect = Mux(s1_robFlushRedirect.valid, s1_robFlushRedirect, s3_redirectGen)
   private val s2_s4_pendingRedirectValid = RegInit(false.B)
   when (s1_s3_redirect.valid) {
@@ -217,11 +221,10 @@ class CtrlBlockImp(
     } else {
       Seq(x)
     }
-    val sameRobidxBools = VecInit(canSameRobidxWbData.map( wb => {
-      val killedByOlderThat = wb.bits.robIdx.needFlush(oldestRedirect)
-      (wb.bits.robIdx === x.bits.robIdx) && wb.valid && x.valid && !killedByOlderThat && !killedByOlder
-    }).toSeq)
-    delayed.bits := RegEnable(PopCount(sameRobidxBools), x.valid)
+    // All matching writebacks have the same complete ROB pointer and
+    // therefore the same flush decision. Count while redirect arbitration runs.
+    val sameRobidxBools = canSameRobidxWbData.map(wb => wb.valid && wb.bits.robIdx === x.bits.robIdx)
+    delayed.bits := RegEnable(Mux(killedByOlder, 0.U, PopCount(sameRobidxBools)), valid)
     delayed
   }).toSeq
 
@@ -376,11 +379,6 @@ class CtrlBlockImp(
    * trace end
    */
 
-  val oldestExuRedirect = io.fromWB.delayedOldestExuRedirect
-  redirectGen.io.hartId := io.fromTop.hartId
-  redirectGen.io.oldestExuRedirect.valid := oldestExuRedirect.valid
-  redirectGen.io.oldestExuRedirect.bits := oldestExuRedirect.bits
-  redirectGen.io.loadReplay <> loadReplay
   val loadRedirectTargetOffset = Reg(UInt(GuardedVAddrBits.W))
   when(memViolation.valid) {
     // similar to robFlushPCOffset
@@ -391,15 +389,29 @@ class CtrlBlockImp(
   }
   val loadRedirectStartPcRead = pcMem.io.rdata(pcMemRdIndexes("redirect").head).toUInt
   val load_target = loadRedirectStartPcRead + loadRedirectTargetOffset
-  redirectGen.io.loadReplay.bits.target := load_target
+  loadReplay.bits.target := load_target
   // TODO loadRedirectPcOffset is useful?
   val loadRedirectPcOffset = Reg(UInt(VAddrBits.W))
   when(memViolation.valid) {
     loadRedirectPcOffset := memViolation.bits.getPcOffset()
   }
-  redirectGen.io.loadReplay.bits.pc := loadRedirectStartPcRead + loadRedirectPcOffset
+  loadReplay.bits.pc := loadRedirectStartPcRead + loadRedirectPcOffset
 
-  redirectGen.io.robFlush := s1_robFlushRedirect
+  // Use the existing writeback payloads. Compare every redirect against
+  // load replay in parallel instead of re-comparing the selected ROB index.
+  private val exuRedirects = io.fromWB.wbData.filter(_.bits.redirect.nonEmpty).map { x =>
+    val out = Wire(Valid(new Redirect))
+    val redirect = x.bits.redirect.get
+    // XRET is serialized. Check its own ROB pointer, independently of
+    // the shared arithmetic writeback selected on the CSR execution unit.
+    val index = redirect.bits.robIdx
+    out.valid := x.valid && redirect.valid && !index.needFlush(Seq(s1_s3_redirect, s2_s4_redirect))
+    out.bits := redirect.bits
+    out.bits.debugIsCtrl := true.B
+    out.bits.debugIsMemVio := false.B
+    out
+  }
+  s3_redirectGen := RedirectGenerator(exuRedirects.toSeq :+ loadReplay, s1_robFlushRedirect)
 
   val s4_flushFromRobValidAhead = DelayN(s1_robFlushRedirect.valid, 3)
   val s5_flushFromRobValid = GatedValidRegNext(s4_flushFromRobValidAhead)
@@ -430,9 +442,11 @@ class CtrlBlockImp(
   io.frontend.toFtq.redirect.valid := s5_flushFromRobValid || s3_redirectGen.valid
   io.frontend.toFtq.redirect.bits := Mux(s5_flushFromRobValid, frontendFlushBits, s3_redirectGen.bits)
 
-  // jmp/brh, sel oldest first
-  io.frontend.toFtq.ftqIdxAhead.valid := oldestExuRedirect.valid && !s1_robFlushRedirect.valid && !s4_flushFromRobValidAhead
-  io.frontend.toFtq.ftqIdxAhead.bits := oldestExuRedirect.bits.ftqIdx
+  // Read one resolving branch's FTQ entry without waiting for target comparison.
+  // The frontend checks the complete pointer before using the metadata.
+  val resolving = io.fromBJUResolve
+  io.frontend.toFtq.ftqIdxAhead.valid := resolving.map(_.valid).reduce(_ || _) && !s1_robFlushRedirect.valid && !s4_flushFromRobValidAhead
+  io.frontend.toFtq.ftqIdxAhead.bits := PriorityMux(resolving.reverse.map(x => x.valid -> x.bits.ftqIdx))
 
   for (i <- 0 until CommitWidth) {
     val crc = io.frontend.toFtq.callRetCommit(i)
@@ -623,7 +637,8 @@ class CtrlBlockImp(
     val robIdx = Vec(RenameWidth, new RobPtr)
     val isCFI = Vec(RenameWidth, Bool())
   }
-  val genSnapshot = Cat(rename.io.out.map(out => out.fire && out.bits.snapshot)).orR
+  val snapshotRequest = Cat(rename.io.out.map(_.bits.snapshot)).orR
+  val genSnapshot = rename.io.out.head.ready && snapshotRequest
   val snpt = Module(new SnapshotGenerator(0.U.asTypeOf(new CFIRobIdx)))
   snpt.io.enq := genSnapshot
   snpt.io.enqData.robIdx := rename.io.out.map(_.bits.robIdx)
@@ -776,7 +791,7 @@ class CtrlBlockImp(
   renameOut.tail.foreach(_.bits.snapshot := false.B)
   renameOut.head.bits.snapshot := Mux(isFull(snpt.io.enqPtr, snpt.io.deqPtr),
     false.B,
-    Cat(rename.io.out.map(out => out.valid && out.bits.snapshot)).orR
+    snapshotRequest
   )
   rename.io.toLsqEnqCtrl <> lsqEnqCtrl.io.fromRename
 
@@ -1003,7 +1018,6 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   }
   val fromWB = new Bundle {
     val wbData = Flipped(MixedVec(params.genWrite2RobBundles))
-    val delayedOldestExuRedirect = Flipped(ValidIO(new Redirect))
   }
   val redirect = ValidIO(new Redirect)
   val fromMem = new Bundle {

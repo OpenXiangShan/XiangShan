@@ -15,7 +15,7 @@ import xiangshan.backend.fu.FuConfig._
 import xiangshan.backend.fu.vector.Utils.NOnes
 import xiangshan.backend.rob.RobPtr
 import xiangshan.backend.issue.EntryBundles._
-import xiangshan.mem.{LqPtr, SqPtr}
+import xiangshan.mem.SqPtr
 import xiangshan.mem.Bundles.MemWaitUpdateReqBundle
 
 class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule {
@@ -35,8 +35,7 @@ class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule
     Some(io.og1Resp),
     io.og2Resp.orElse(io.s0Resp),
     if (io.og2Resp.nonEmpty) io.s0Resp else io.s1Resp.orElse(fakeS1Resp),
-    if (io.og2Resp.nonEmpty) io.s1Resp.orElse(fakeS1Resp) else io.s2Resp,
-    io.snResp
+    if (io.og2Resp.nonEmpty) io.s1Resp.orElse(fakeS1Resp) else io.s2Resp
   ).filter(_.nonEmpty).map(_.get)
   assert(allResps.length == params.issueTimerMaxValue + 1, "allResps.length == params.issueTimerMaxValue + 1")
   val resps = Wire(Vec(allResps.length, chiselTypeOf(io.og0Resp)))
@@ -64,7 +63,6 @@ class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule
   val fuTypeVec           = Wire(Vec(params.numEntries, FuType()))
   val isFirstIssueVec     = Wire(Vec(params.numEntries, Bool()))
   val issueTimerVec       = Wire(Vec(params.numEntries, UInt(params.issueTimerWidth.W)))
-  val lqIdxVec            = OptionWrapper(params.needFeedBackLqIdx, Wire(Vec(params.numEntries, new LqPtr())))
   val validVecRegNext     = Wire(Vec(params.numEntries, Bool()))
   val issuedVecRegNext    = Wire(Vec(params.numEntries, Bool()))
   //src status
@@ -422,7 +420,6 @@ class Entries(implicit p: Parameters, params: IssueBlockParams) extends XSModule
     loadDependencyVec(entryIdx) := out.entry.bits.status.mergedLoadDependency
     cancelBypassVec(entryIdx)   := out.cancelBypass
     exuSourceVec.foreach(_(entryIdx) := out.exuSources.get)
-    lqIdxVec.foreach(_(entryIdx) := out.entry.bits.payload.og1Payload.lqIdx.get)
     entryInValidVec(entryIdx)       := out.entryInValid
     entryOutDeqValidVec(entryIdx)   := out.entryOutDeqValid
     entryOutTransValidVec(entryIdx) := out.entryOutTransValid
@@ -518,7 +515,6 @@ class EntriesIO(implicit p: Parameters, params: IssueBlockParams) extends XSBund
   val s0Resp              = OptionWrapper(params.needS0Resp, Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
   val s1Resp              = OptionWrapper(params.needS1Resp, Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
   val s2Resp              = OptionWrapper(params.needS2Resp, Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
-  val snResp              = OptionWrapper(params.needSnResp, Vec(params.numDeq, Flipped(new IssueQueueRespBundle)))
   //deq sel
   val deqReady            = Vec(params.numDeq, Input(Bool()))
   val deqSelOH            = Vec(params.numDeq, Flipped(ValidIO(UInt(params.numEntries.W))))

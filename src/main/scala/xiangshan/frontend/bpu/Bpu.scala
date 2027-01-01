@@ -509,9 +509,9 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   /* *** bpu to ftq io *** */
   io.toFtq.prediction.valid := s1_valid && s2_ready || s2_override || s3_override
   when(s3_override) {
-    io.toFtq.prediction.bits.fromStage(s3_startPc.get, s3_prediction)
+    io.toFtq.prediction.bits.fromStage(s1_startPc.get, s3_prediction)
   }.elsewhen(s2_override) {
-    io.toFtq.prediction.bits.fromStage(s2_startPc.get, s2_prediction)
+    io.toFtq.prediction.bits.fromStage(s1_startPc.get, s2_prediction)
   }.otherwise {
     io.toFtq.prediction.bits.fromStage(s1_startPc.get, s1_prediction)
   }
@@ -719,7 +719,8 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     "fetchBlockSize",
     Mux(
       io.toFtq.prediction.bits.taken,
-      getFtqOffset(io.toFtq.prediction.bits.startPc, io.toFtq.prediction.bits.endPosition),
+      getFtqOffset(Mux(s3_override, s3_startPc.get, Mux(s2_override, s2_startPc.get, s1_startPc.get)),
+        io.toFtq.prediction.bits.endPosition),
       FetchBlockInstNum.U
     ),
     io.toFtq.prediction.fire,

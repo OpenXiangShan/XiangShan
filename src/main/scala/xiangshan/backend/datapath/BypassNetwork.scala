@@ -202,9 +202,13 @@ class BypassNetwork()(implicit p: Parameters, params: BackendParams) extends XSM
       println(s"[BypassNetWork] ${exuParm.name}")
       println(s"[BypassNetWork] exuIdx = ${exuIdx}")
       println(s"[BypassNetWork] srcIdx = ${srcIdx}")
+      val select = forwardOrBypassValidVec3(exuIdx)(srcIdx)
+      // Qualify load producers before reducing the live data bus.
+      val direct = exuParm.hasLoadFu && srcIdx == 0
+      val forwardSelect = if (direct) select.map(_ && readForward) else select.toSeq
       val originSrc = Mux1H(
         Seq(
-          readForward    -> Mux1H(forwardOrBypassValidVec3(exuIdx)(srcIdx), forwardDataVec),
+          (if (direct) true.B else readForward) -> Mux1H(forwardSelect, forwardDataVec),
           readBypass     -> Mux1H(forwardOrBypassValidVec3(exuIdx)(srcIdx), bypassDataVec),
           readBypass2    -> (if (bypass2ExuIdx >= 0) Mux1H(bypass2ValidVec3(bypass2ExuIdx)(srcIdx), bypass2DataVec) else 0.U),
           readZero       -> 0.U,

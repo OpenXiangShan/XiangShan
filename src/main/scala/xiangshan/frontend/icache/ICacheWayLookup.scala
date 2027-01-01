@@ -24,8 +24,6 @@ import utility.XSError
 import utility.XSPerfAccumulate
 import utility.XSPerfHistogram
 import utility.XSPerfSeqAccumulate
-import xiangshan.frontend.ftq.BpuFlushInfo
-import xiangshan.frontend.ftq.FtqPtr
 
 class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     with ICacheMissUpdateHelper
@@ -33,7 +31,6 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
 
   class ICacheWayLookupIO(implicit p: Parameters) extends ICacheBundle {
     val flush:        Bool         = Input(Bool())
-    val flushFromBpu: BpuFlushInfo = Input(new BpuFlushInfo)
 
     val toMainPipe:   DecoupledIO[WayLookupToMainPipeBundle] = DecoupledIO(new WayLookupToMainPipeBundle)
     val fromMainPipe: MainPipeToWayLookupBundle              = Input(new MainPipeToWayLookupBundle)
@@ -61,27 +58,17 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
   private val readPtr  = RegInit(ICacheWayLookupPtr(false.B, 0.U))
   private val writePtr = RegInit(ICacheWayLookupPtr(false.B, 0.U))
 
-  private val tailFtqIdx = RegInit(0.U.asTypeOf(new FtqPtr))
 
   private val empty = readPtr === writePtr
 
   private val numValidEntries = distanceBetween(writePtr, readPtr)
   private val numFreeEntries  = PrefetchDepth.U - numValidEntries
 
-  // NOTE: May be unportable, we have bp3 == pf2 now, and WayLookup is written in pf1,
-  // so up to one tail entry still in WayLookup might be flushed by bp3,
-  // therefore, when shouldFlushByStage3, we need to move back writePtr by 0 (empty) or 1.
-  // If in future we have bp4 (or even more) flush, this might not be enough.
-  // NOTE: With 2-prefetch, writePtr - 2.U still does not need to be flushed,
-  // as we ask the second fetch block to be flushed within Ftq. Refer to `canTwoPrefetch` condition in `class Ftq`
-  private val bpuS3FlushValid = io.flushFromBpu.shouldFlushByStage3(tailFtqIdx, true.B)
-  private val bpuS3FlushPtr   = writePtr - 1.U
-
+  // Lookups include either possible line before the prediction is
+  // final. Younger requests are stopped before entering PF1.
   when(io.flush) {
     writePtr.value := 0.U
     writePtr.flag  := false.B
-  }.elsewhen(bpuS3FlushValid && !empty) {
-    writePtr := bpuS3FlushPtr
   }.elsewhen(io.write.head.fire) {
     // FetchPorts must be 1 or 2, and last.fire is depend on head.fire
     val enqCnt = Mux(io.write.last.fire, FetchPorts.U, 1.U)
@@ -96,20 +83,11 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     readPtr := readPtr + deqCnt
   }
 
-  when(io.flush) {
-    tailFtqIdx.value := 0.U
-    tailFtqIdx.flag  := false.B
-  }.elsewhen(io.write.head.fire) {
-    tailFtqIdx := Mux(io.write.last.fire, io.write.last.bits.ftqIdx, io.write.head.bits.ftqIdx)
-  }
-
   // we can store only the first exception encountered, as exceptions must trigger a redirection (and thus a flush)
   private val exceptionEntry = RegInit(0.U.asTypeOf(Valid(new WayLookupExceptionEntry)))
   private val exceptionPtr   = RegInit(ICacheWayLookupPtr(false.B, 0.U))
 
-  when(io.flush || bpuS3FlushValid && exceptionPtr === bpuS3FlushPtr) {
-    // When flushed by bp3
-    // we don't need to reset exceptionEntry/Ptr to save power
+  when(io.flush) {
     exceptionEntry.valid := false.B
   }
 

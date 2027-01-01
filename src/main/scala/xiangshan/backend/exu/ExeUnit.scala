@@ -431,8 +431,22 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
   io.toFrontendBJUResolve.foreach{ case resolve => {
     val bjus = funcUnits.filter(x => x.cfg.isJmp || x.cfg.isBrh)
     val resolveVec = VecInit(bjus.map(_.io.toFrontendBJUResolve.get))
-    resolve.valid := resolveVec.map(_.valid).reduce(_ || _)
+    // A dedicated branch EXU resolves every input in the same cycle.
+    resolve.valid := (if (bjus.size == funcUnits.size) io.in.valid else resolveVec.map(_.valid).reduce(_ || _))
     resolve.bits := Mux1H(resolveVec.map(_.valid), resolveVec.map(_.bits))
+    // The two combinational branch units share the same incoming FTQ index.
+    resolve.bits.ftqIdx := io.in.bits.ctrl.ftqIdx.get
+    // The dedicated BJU returns the input instruction in either case.
+    // Keep common metadata independent of the branch/jump selection.
+    if (bjus.size == funcUnits.size) {
+      val ctrl = io.in.bits.ctrl
+      io.out.bits.toRob.bits.robIdx := io.in.bits.robIdx
+      val redirect = io.out.bits.redirect.get.bits
+      redirect.robIdx := io.in.bits.robIdx
+      redirect.ftqIdx := ctrl.ftqIdx.get
+      redirect.ftqOffset := ctrl.ftqOffset.get
+      redirect.pc := io.in.bits.data.pc.get
+    }
   }}
   io.csrio.foreach(exuio => funcUnits.foreach(fu => fu.io.csrio.foreach{
     fuio =>

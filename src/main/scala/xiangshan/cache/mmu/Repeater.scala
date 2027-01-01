@@ -172,18 +172,18 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
   val io = IO(new PTWFilterEntryIO(Width, hasHint))
   require(isPow2(Size), s"Filter Size ($Size) must be a power of 2")
 
-  def firstValidIndex(v: Seq[Bool], valid: Bool): UInt = {
-    val index = WireInit(0.U(log2Up(Size).W))
+  def firstValidIndex(v: Seq[Bool], valid: Bool, start: Int = 0): UInt = {
+    val index = WireInit(start.U(log2Up(Size).W))
     for (i <- 0 until v.size) {
       when (v(i) === valid) {
-        index := i.U
+        index := (start + i).U
       }
     }
     index
   }
 
   val v = RegInit(VecInit(Seq.fill(Size)(false.B)))
-  val sent = RegInit(VecInit(Seq.fill(Size)(false.B)))
+  val pending = RegInit(VecInit(Seq.fill(Size)(false.B)))
   val vpn = Reg(Vec(Size, UInt(vpnLen.W)))
   val mptOnly = Option.when(HasMptCheck) (RegInit(Vec(Size, Bool()), 0.U.asTypeOf(Vec(Size, Bool()))))
   val s2xlate = Reg(Vec(Size, UInt(2.W)))
@@ -215,13 +215,15 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
 
   require(Width > 0 && Width <= 4, s"DTLB Filter Width ($Width) must equal or less than 4")
   require(Size >= Width && ((Size & (Size-1)) == 0), s"DTLB Filter Size ($Size) must be bigger than Width ($Width) and a power of 2")
-  val step = Size / Width
+  // The final port of the load filter serves prefetches. Reserve it one
+  // slot and split the remaining slots equally among the demand ports.
+  val step = if (hasHint && Width == LdExuCnt + 1) (Size - 1) / LdExuCnt else Size / Width
   for(i <- 0 until (Width - 1)) {
     canenq(i) := !(Cat(VecInit(v.slice(i * step, (i + 1) * step))).andR)
-    enqidx(i) := firstValidIndex(v.slice(i * step, (i + 1) * step), false.B) + (i * step).U
+    enqidx(i) := firstValidIndex(v.slice(i * step, (i + 1) * step), false.B, i * step)
   }
   canenq(Width-1) := !(Cat(VecInit(v.slice((Width - 1) * step, Size))).andR)
-  enqidx(Width-1) := firstValidIndex(v.slice((Width - 1) * step, Size), false.B) + ((Width - 1) * step).U
+  enqidx(Width-1) := firstValidIndex(v.slice((Width - 1) * step, Size), false.B, (Width - 1) * step)
 
   for (i <- 0 until Width) {
     enqvalid(i) := io.tlb.req(i).valid && !ptwResp_ReqMatchVec(i) && !entryIsMatchVec(i) && canenq(i)
@@ -246,7 +248,7 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
 
     when (enqvalid(i)) {
       v(enqidx(i)) := true.B
-      sent(enqidx(i)) := false.B
+      pending(enqidx(i)) := true.B
       vpn(enqidx(i)) := io.tlb.req(i).bits.vpn
       if (HasMptCheck) {
         mptOnly.get(enqidx(i)) := io.tlb.req(i).bits.mptOnly.get
@@ -257,19 +259,25 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
     }
   }
 
-  val issuevec = v.zip(sent).map{ case (v, s) => v && !s}
-  val issueindex = firstValidIndex(issuevec, true.B)
-  val canissue = Cat(issuevec).orR
-  for (i <- 0 until Size) {
-    io.ptw.req(0).valid := canissue
-    io.ptw.req(0).bits.vpn := vpn(issueindex)
-    io.ptw.req(0).bits.s2xlate := s2xlate(issueindex)
-    if (HasMptCheck) {
-      io.ptw.req(0).bits.mptOnly.get := mptOnly.get(issueindex)
+  // Track requests still to issue in the original sent bits. Drive the
+  // walker directly from a one-hot grant without encoding and re-decoding.
+  val order = if (hasHint && Width == LdExuCnt + 1) {
+    val base = step * LdExuCnt
+    (0 until base).reverse ++ (base until Size).reverse
+  } else (0 until Size).reverse
+  val issue = Wire(Vec(Size, Bool()))
+  for ((i, pos) <- order.zipWithIndex) {
+    val prior = order.take(pos).map(j => pending(j)).foldLeft(false.B)(_ || _)
+    issue(i) := pending(i) && !prior
+    when ((io.ptw.req(0).fire && issue(i)) || (io.ptw.resp.fire && ptwResp_EntryMatchVec(i)) || io.flush) {
+      pending(i) := false.B
     }
   }
-  when (io.ptw.req(0).fire) {
-    sent(issueindex) := true.B
+  io.ptw.req(0).valid := pending.asUInt.orR
+  io.ptw.req(0).bits.vpn := Mux1H(issue, vpn)
+  io.ptw.req(0).bits.s2xlate := Mux1H(issue, s2xlate)
+  if (HasMptCheck) {
+    io.ptw.req(0).bits.mptOnly.get := Mux1H(issue, mptOnly.get)
   }
 
   when (io.ptw.resp.fire) {
@@ -288,11 +296,21 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
     val fastHint = io.fastHint.getOrElse(ValidIO(new TLBHintResp))
     for (i <- 0 until LdExuCnt) {
       hintIO.req(i).id := enqidx(i)
-      hintIO.req(i).full := !canenq(i) || ptwResp_ReqMatchVec(i)
+      // A matching request already has an ID and requires no free slot.
+      // A coincident refill must still replay, since its hint can precede the load.
+      hintIO.req(i).full := (!canenq(i) && !entryIsMatchVec(i)) || ptwResp_ReqMatchVec(i)
     }
     hintIO.resp.valid := io.refill
-    hintIO.resp.bits.id := ptwResp_EntryMatchFirst
-    hintIO.resp.bits.replay_all := PopCount(ptwResp_EntryMatchVec) > 1.U
+    // Two distinct matching IDs differ in at least one bit. Compute both
+    // polarities in parallel. The ID is ignored when replay_all is set.
+    val matches = VecInit(ptwResp_EntryMatchVec).asUInt
+    val split = (0 until log2Ceil(Size)).map { bit =>
+      val mask = (0 until Size).filter(i => ((i >> bit) & 1) != 0)
+        .foldLeft(BigInt(0))((acc, i) => acc.setBit(i)).U(Size.W)
+      ((matches & mask).orR, (matches & ~mask).orR)
+    }
+    hintIO.resp.bits.id := VecInit(split.map(_._1)).asUInt
+    hintIO.resp.bits.replay_all := split.map { case (one, zero) => one && zero }.reduce(_ || _)
 
     // Keep the L2 response path short: match only the originating vpn/s2xlate,
     // register the one-hot result, and encode the id from the registered bits.
@@ -329,7 +347,7 @@ class PTWFilterEntry(Width: Int, Size: Int, hasHint: Boolean = false)(implicit p
   val fullReqVec = io.tlb.req.indices.map(i =>
     io.tlb.req(i).valid && !ptwResp_ReqMatchVec(i) && !entryIsMatchVec(i) && !canenq(i)
   )
-  val sentEntryCount = PopCount(v.zip(sent).map { case (valid, issued) => valid && issued })
+  val sentEntryCount = PopCount(v.zip(pending).map { case (valid, wait) => valid && !wait })
   when (counter === 0.U) {
     assert(!io.ptw.req(0).fire, "when counter is 0, should not req")
   }
@@ -440,23 +458,24 @@ class PTWNewFilter(Width: Int, Size: Int, FenceDelay: Int)(implicit p: Parameter
     io.tlb.resp.bits.data.memidx := 0.U.asTypeOf(new MemBlockidxBundle)
   }
 
-  val ptw_arb = Module(new RRArbiterInit(new PtwReq, 3))
-  for (i <- 0 until 3) {
-    ptw_arb.io.in(i).valid := filter(i).ptw.req(0).valid
-    ptw_arb.io.in(i).bits.vpn := filter(i).ptw.req(0).bits.vpn
-    ptw_arb.io.in(i).bits.s2xlate := filter(i).ptw.req(0).bits.s2xlate
-    if (HasMptCheck) {
-      ptw_arb.io.in(i).bits.mptOnly.get := filter(i).ptw.req(0).bits.mptOnly.get
-    }
-    filter(i).ptw.req(0).ready := ptw_arb.io.in(i).ready
+  // With three requesters, expand the cyclic priority directly. The
+  // grant of a port only depends on the other two valid bits.
+  val last = RegInit(0.U(2.W))
+  val reqs = filter.map(_.ptw.req(0))
+  val pick = reqs.indices.map { i =>
+    val prev = (i + 2) % 3
+    val next = (i + 1) % 3
+    val grant = last === prev.U || (!reqs(prev).valid && (last === next.U || !reqs(next).valid))
+    reqs(i).ready := grant && io.ptw.req(0).ready
+    reqs(i).valid && grant
   }
-  ptw_arb.io.out.ready := io.ptw.req(0).ready
-  io.ptw.req(0).valid := ptw_arb.io.out.valid
-  io.ptw.req(0).bits.vpn := ptw_arb.io.out.bits.vpn
-  io.ptw.req(0).bits.s2xlate := ptw_arb.io.out.bits.s2xlate
+  io.ptw.req(0).valid := reqs.map(_.valid).reduce(_ || _)
+  io.ptw.req(0).bits.vpn := Mux1H(pick, reqs.map(_.bits.vpn))
+  io.ptw.req(0).bits.s2xlate := Mux1H(pick, reqs.map(_.bits.s2xlate))
   if (HasMptCheck) {
-    io.ptw.req(0).bits.mptOnly.get := ptw_arb.io.out.bits.mptOnly.get
+    io.ptw.req(0).bits.mptOnly.get := Mux1H(pick, reqs.map(_.bits.mptOnly.get))
   }
+  when (io.ptw.req(0).fire) { last := OHToUInt(VecInit(pick)) }
   io.ptw.resp.ready := true.B
 
   io.rob_head_miss_in_tlb := Cat(filter.map(_.rob_head_miss_in_tlb)).orR

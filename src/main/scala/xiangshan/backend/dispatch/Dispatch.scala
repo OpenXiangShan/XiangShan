@@ -442,21 +442,21 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
     })
     needAppendIQValidNumVec(iqDeqIdx) := (if (enableDispatchIQBalanceOpt) selIQNum else 0.U)
   }}
-  // Steer ALU work away from a branch backlog when loads are also backed up.
-  val loadPressure = allExuParams.zip(io.IQValidNumVec).collect {
+  val issueQueueCountReg = Reg(Vec(exuNum, UInt(maxIQSize.U.getWidth.W)))
+  // Use registered pressure to avoid a path from wakeup through the IQ
+  // occupancy counters into the shared ALU steering logic.
+  val loadPressure = allExuParams.zip(issueQueueCountReg).collect {
     case (exu, count) if exu.hasLoadExu => count >= 8.U
   }.foldLeft(false.B)(_ || _)
-  val issueQueueCountReg = VecInit(allExuParams.zipWithIndex.map { case (exu, i) =>
-    val pending = io.IQValidNumVec(i) + needAppendIQValidNumVec(i)
+  allExuParams.zipWithIndex.foreach { case (exu, i) =>
     val queue = allIssueParams.find(_.exuBlockParams.contains(exu)).get
-    if (exu.hasAluFu && queue.exuBlockParams.exists(_.hasBrhFu)) {
+    val busy = if (exu.hasAluFu && queue.exuBlockParams.exists(_.hasBrhFu)) {
       val branch = queue.exuBlockParams.find(_.hasBrhFu).get
-      val busy = loadPressure && io.IQValidNumVec(allExuParams.indexOf(branch)) >= 8.U
-      RegNext(pending | (busy.asUInt << 3))
-    } else {
-      RegNext(pending)
-    }
-  })
+      loadPressure && issueQueueCountReg(allExuParams.indexOf(branch)) >= 8.U
+    } else false.B
+    val pending = io.IQValidNumVec(i) + needAppendIQValidNumVec(i)
+    issueQueueCountReg(i) := pending | (busy.asUInt << 3)
+  }
   val issueQueueCountAddEnq = VecInit(issueQueueCountReg.zip(needAppendIQValidNumVec).map(x => x._1 + x._2))
   val minIQSelAll = Wire(Vec(needMultiExu.size, Vec(renameWidth, Vec(issueQueueNum, Bool()))))
   needMultiExu.zipWithIndex.map{ case ((fus, exuidx), needMultiExuidx) => {
@@ -582,7 +582,9 @@ class Dispatch(implicit p: Parameters) extends XSModule with HasPerfEvents {
                 0.U.asTypeOf(u)
               )
     }.elsewhen(io.fromRename(i).valid && !io.fromRename(i).ready && enableDispatchIQBalanceOpt.B) {
-      u := Mux(fromRename(i).valid,
+      // Eliminated moves never enter an IQ, including when a blocked
+      // dispatch group is re-steered after a partial acceptance.
+      u := Mux(fromRename(i).valid && !fromRename(i).bits.isMove,
                 Mux(fuTypeOHFromRename(i).asUInt.orR,
                   Mux1H(fuTypeOHFromRename(i), minIQSelAll)(Mux1H(fuTypeOHFromRename(i), popFuTypeOHFromRename(i))),
                   Mux1H(fuTypeOHSingleFromRename(i), uopSelIQSingle)),

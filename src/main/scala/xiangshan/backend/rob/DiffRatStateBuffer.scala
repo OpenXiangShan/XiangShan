@@ -113,18 +113,24 @@ class DiffRatStateBuffer(implicit p: Parameters) extends XSModule {
     }
   }
 
+  // Rename assigns consecutive ROB slots by counting prior allocation ends.
+  // Interleave by slot when the bank rotation also holds across wraparound.
+  private val interleaved = params.renameWidth > 1 && isPow2(params.renameWidth) &&
+    params.storageEntries % params.renameWidth == 0
+  private val rows = if (interleaved) params.storageEntries / params.renameWidth else params.storageEntries
+  private def row(slot: UInt): UInt = if (interleaved) slot >> params.bankBits else slot
+  private def bank(slot: UInt): UInt = slot(params.bankBits - 1, 0)
+
   val stateBanks = Seq.tabulate(params.renameWidth) { bank =>
-    Mem(params.storageEntries, UInt(stateWidth.W))
+    Mem(rows, UInt(stateWidth.W))
       .suggestName(s"diff_rat_state_bank_$bank")
   }
   val stateWriteValid = VecInit(io.snapshotEnds.map(_.valid))
   val stateWriteSlots = io.snapshotEnds.map(req => slotOf(req.bits))
   val stateWriteData = laneRat.tail.map(_.asUInt)
-  val stateBankTags = Mem(params.storageEntries, UInt(params.bankBits.W))
+  val stateBankTags = Option.unless(interleaved)(Mem(params.storageEntries, UInt(params.bankBits.W)))
   val stateSlotValid = RegInit(VecInit.fill(params.storageEntries)(false.B))
 
-  // ROB compression means snapshot slots are not necessarily consecutive.
-  // Give each rename lane a dedicated bank and retain the selected lane per ROB slot.
   for {
     older <- 0 until params.renameWidth
     younger <- older + 1 until params.renameWidth
@@ -137,9 +143,22 @@ class DiffRatStateBuffer(implicit p: Parameters) extends XSModule {
   }
   for (lane <- 0 until params.renameWidth) {
     when(stateWriteValid(lane)) {
-      stateBanks(lane).write(stateWriteSlots(lane), stateWriteData(lane))
-      stateBankTags.write(stateWriteSlots(lane), lane.U)
+      stateBankTags.foreach(_.write(stateWriteSlots(lane), lane.U))
       stateSlotValid(stateWriteSlots(lane)) := true.B
+    }
+  }
+  for (i <- stateBanks.indices) {
+    if (interleaved) {
+      val select = stateWriteSlots.zip(stateWriteValid).map { case (slot, valid) =>
+        valid && bank(slot) === i.U
+      }
+      when(select.reduce(_ || _)) {
+        stateBanks(i).write(Mux1H(select, stateWriteSlots.map(row)), Mux1H(select, stateWriteData))
+      }
+    } else {
+      when(stateWriteValid(i)) {
+        stateBanks(i).write(stateWriteSlots(i), stateWriteData(i))
+      }
     }
   }
 
@@ -173,9 +192,10 @@ class DiffRatStateBuffer(implicit p: Parameters) extends XSModule {
     )
   }
 
-  val bankReadData = RegEnable(VecInit(stateBanks.map(_.read(readSlot))), readRequestValid)
+  val bankReadData = RegEnable(VecInit(stateBanks.map(_.read(row(readSlot)))), readRequestValid)
   val readValid = RegNext(readRequestValid, false.B)
-  val readBankOH = RegEnable(UIntToOH(stateBankTags(readSlot), params.renameWidth), readRequestValid)
+  val readBank = stateBankTags.map(_(readSlot)).getOrElse(bank(readSlot))
+  val readBankOH = RegEnable(UIntToOH(readBank, params.renameWidth), readRequestValid)
   val readState = Mux1H(readBankOH, bankReadData).asTypeOf(new DiffRatState(params))
   val committedRat = RegInit(DiffRatState.init(params))
 

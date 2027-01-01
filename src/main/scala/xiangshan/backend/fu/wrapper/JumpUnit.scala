@@ -9,6 +9,15 @@ import xiangshan.frontend.{PcInit, PrunedAddrInit}
 import xiangshan.frontend.bpu.BranchAttribute.BranchType
 import xiangshan.{JumpOpType, Redirect, RedirectLevel}
 
+private[wrapper] object TargetMismatch {
+  // If predicted is the sum, each bit determines its incoming carry.
+  // Check neighboring carries in parallel, without waiting for the target adder.
+  def apply(base: UInt, offset: UInt, predicted: UInt): UInt = {
+    val carry = (base & offset) | ((base | offset) & ~predicted)
+    base ^ offset ^ predicted ^ (carry << 1)(predicted.getWidth - 1, 0)
+  }
+}
+
 class JumpUnit(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg) {
   // associated with AddrData's position of NJmpCfg.srcData
   private val src = io.in.bits.data.src(0)
@@ -20,19 +29,25 @@ class JumpUnit(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg)
   // j:  pc       + imm -> pc
   // ja: GPR[rs1] + imm -> pc
   private val isJr = JumpOpType.jumpUopisjr(func)
-  private val jumpTarget = Mux(isJr, src, pc) + SignExt(imm, XLEN)
+  private val base = Mux(isJr, src, pc)
+  private val offset = SignExt(imm, XLEN)
+  private val jumpTarget = base + offset
 
-  private val predTaken = io.in.bits.ctrl.predictInfo.get.predTaken
-  private val jmpPredictTarget = io.in.bits.ctrl.predictInfo.get.target
-  private val jumpRealTarget = jumpTarget(VAddrData().dataWidth - 1, 0)
-
-  private val targetWrong = jumpRealTarget =/= jmpPredictTarget
-  private val needRedirect = !predTaken || targetWrong
-  private val needTrain = !predTaken || targetWrong
+  private val trans = io.instrAddrTransType.get
+  private val predict = io.in.bits.ctrl.predictInfo.get
+  private val expected = trans.extend(predict.target, XLEN)
+  private val mismatch = TargetMismatch(base, offset, expected)
+  private val width = VAddrData().dataWidth
+  private val needRedirect = !predict.predTaken || mismatch(width - 1, 0).orR
+  // A matching prediction must have a legal extension in the active translation mode.
+  // Fault reporting still uses the full architectural target.
+  private val badExtension = (trans.shouldBeSext || trans.shouldBeZext) && mismatch(XLEN - 1, width).orR
+  private val predictedFault = trans.checkAccessFault(expected) || trans.checkPageFault(expected) ||
+    trans.checkGuestPageFault(expected)
 
   val redirect: Redirect = io.out.bits.res.redirect.get.bits
   val redirectValid: Bool = io.out.bits.res.redirect.get.valid
-  redirectValid := io.in.valid && (needRedirect || redirect.hasBackendFault)
+  redirectValid := io.in.valid && (needRedirect || badExtension || predictedFault)
   redirect := 0.U.asTypeOf(redirect)
   redirect.level := RedirectLevel.flushAfter
   redirect.robIdx := io.in.bits.ctrl.robIdx
@@ -58,7 +73,7 @@ class JumpUnit(cfg: FuConfig)(implicit p: Parameters) extends PipedFuncUnit(cfg)
   io.toFrontendBJUResolve.get.bits.pc := PcInit(pc(VAddrBits - 1, 0))
   io.toFrontendBJUResolve.get.bits.target := PcInit(jumpTarget(VAddrBits - 1, 0))
   io.toFrontendBJUResolve.get.bits.taken := true.B
-  io.toFrontendBJUResolve.get.bits.mispredict := needTrain
+  io.toFrontendBJUResolve.get.bits.mispredict := needRedirect
   io.toFrontendBJUResolve.get.bits.attribute.branchType := Mux(isJr, BranchType.Indirect, BranchType.Direct) // jr / j
   io.toFrontendBJUResolve.get.bits.attribute.rasAction := io.in.bits.ctrl.rasAction.get
   io.toFrontendBJUResolve.get.bits.debug_isRVC.foreach(_ := io.in.bits.ctrl.isRVC.get)

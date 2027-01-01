@@ -94,8 +94,8 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   private val s0_readDoubleLine = s0_twoPrefetchCase.selectIsCrossLine(s0_req)
 
   fromBpuS0Flush := !s0_isSoftPrefetch &&
-    (io.flushFromBpu.shouldFlushByStage2(s0_ftqIdx, s0_valid) ||
-      io.flushFromBpu.shouldFlushByStage3(s0_ftqIdx, s0_valid))
+    (io.flushFromBpu.dropPrefetch(2, s0_ftqIdx, s0_valid) ||
+      io.flushFromBpu.dropPrefetch(3, s0_ftqIdx, s0_valid))
   s0_flush := io.flush || fromBpuS0Flush || s1_flush
 
   io.fromFtq.ready := s1_ready && toItlb.ready && toMeta.ready && !s0_flush
@@ -415,7 +415,7 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
   }
 
   /** Stage 1 control */
-  fromBpuS1Flush := !s1_isSoftPrefetch && io.flushFromBpu.shouldFlushByStage3(s1_ftqIdx, s1_valid)
+  fromBpuS1Flush := !s1_isSoftPrefetch && io.flushFromBpu.dropPrefetch(3, s1_ftqIdx, s1_valid)
   s1_flush       := io.flush || fromBpuS1Flush
   // when s1 is flushed, itlb pipeline should also be flushed
   io.itlbFlushPipe := s1_flush
