@@ -1498,7 +1498,7 @@ class StoreQueue(implicit p: Parameters) extends XSModule
   // invalidate sq term using robIdx
   for (i <- 0 until StoreQueueSize) {
     // Vector stores can delay SQ commit until after a retired store's ROB slot is reused.
-    val olderThanRobHead = isBefore(uop(i).robIdx, io.rob.pendingPtrNext)
+    val olderThanRobHead = isBefore(uop(i).robIdx, io.rob.pendingPtr)
     needCancel(i) := allocated(i) && !committed(i) && !olderThanRobHead &&
       uop(i).robIdx.needFlush(io.brqRedirect)
     when (needCancel(i)) {
