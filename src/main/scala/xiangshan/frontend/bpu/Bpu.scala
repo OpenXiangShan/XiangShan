@@ -507,13 +507,18 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   println(s"bpu commit meta width: ${s3_commitMeta.getWidth}")
 
   /* *** bpu to ftq io *** */
-  io.toFtq.prediction.valid := s1_valid && s2_ready || s2_override || s3_override
+  // An override changes the block end, not its start. Use one BP1
+  // register replica for all three cases to keep it off the select path.
+  private val ftqStartPc = s1_startPc.get
+  // Only BP1 allocates a new entry. BP2/BP3 carry independent override
+  // strobes even when the FTQ is full or BP1 has a bubble.
+  io.toFtq.prediction.valid := s1_valid && s2_ready
   when(s3_override) {
-    io.toFtq.prediction.bits.fromStage(s1_startPc.get, s3_prediction)
+    io.toFtq.prediction.bits.fromStage(ftqStartPc, s3_prediction)
   }.elsewhen(s2_override) {
-    io.toFtq.prediction.bits.fromStage(s1_startPc.get, s2_prediction)
+    io.toFtq.prediction.bits.fromStage(ftqStartPc, s2_prediction)
   }.otherwise {
-    io.toFtq.prediction.bits.fromStage(s1_startPc.get, s1_prediction)
+    io.toFtq.prediction.bits.fromStage(ftqStartPc, s1_prediction)
   }
   io.toFtq.prediction.bits.s2Override := s2_override
   io.toFtq.prediction.bits.s3Override := s3_override
@@ -710,11 +715,12 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
     reset = reset
   )
 
+  private val predictionAccepted = s1_fire || ((s2_override || s3_override) && io.toFtq.prediction.ready)
   /* *** perf pred *** */
 
-  XSPerfAccumulate("toFtqFire", io.toFtq.prediction.fire)
-  XSPerfAccumulate("s2Override", io.toFtq.prediction.fire && io.toFtq.prediction.bits.s2Override)
-  XSPerfAccumulate("s3Override", io.toFtq.prediction.fire && io.toFtq.prediction.bits.s3Override)
+  XSPerfAccumulate("toFtqFire", predictionAccepted)
+  XSPerfAccumulate("s2Override", predictionAccepted && io.toFtq.prediction.bits.s2Override)
+  XSPerfAccumulate("s3Override", predictionAccepted && io.toFtq.prediction.bits.s3Override)
   XSPerfHistogram(
     "fetchBlockSize",
     Mux(
@@ -723,13 +729,13 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
         io.toFtq.prediction.bits.endPosition),
       FetchBlockInstNum.U
     ),
-    io.toFtq.prediction.fire,
+    predictionAccepted,
     0,
     FetchBlockInstNum + 1
   )
   XSPerfSeqAccumulate(
     "s1_use",
-    io.toFtq.prediction.fire && !s2_override && !s3_override,
+    predictionAccepted && !s2_override && !s3_override,
     Seq(
       ("ubtb", debug_s1UseUbtb),
       ("abtb", debug_s1UseAbtb),
@@ -769,20 +775,20 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   XSPerfSeqAccumulate(
     s"s3Override_takenMismatch_s1fall",
-    io.toFtq.prediction.fire && s3_override && s3_perfMeta.bpSource.s1Fallthrough,
+    predictionAccepted && s3_override && s3_perfMeta.bpSource.s1Fallthrough,
     perf_s3TakenSourceVec
   )
 
   XSPerfSeqAccumulate(
     s"s3Override_takenMismatch_s3fall",
-    io.toFtq.prediction.fire && s3_override && s3_perfMeta.bpSource.s3Fallthrough,
+    predictionAccepted && s3_override && s3_perfMeta.bpSource.s3Fallthrough,
     perf_s1TakenSourceVec
   )
 
   // position mismatch
   XSPerfSeqAccumulate(
     s"s3Override_positionMismatch",
-    io.toFtq.prediction.fire && s3_override &&
+    predictionAccepted && s3_override &&
       s3_prediction.taken && s3_s2Prediction.taken &&
       s3_prediction.cfiPosition =/= s3_s2Prediction.cfiPosition,
     perf_s1TakenSourceVec
@@ -791,7 +797,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
   // attribute mismatch
   XSPerfSeqAccumulate(
     s"s3Override_attributeMismatch",
-    io.toFtq.prediction.fire && s3_override &&
+    predictionAccepted && s3_override &&
       s3_prediction.taken && s3_s2Prediction.taken &&
 //      s3_prediction.cfiPosition === s3_s2Prediction.cfiPosition &&
       !(s3_prediction.attribute === s3_s2Prediction.attribute),
@@ -809,7 +815,7 @@ class Bpu(implicit p: Parameters) extends BpuModule with HalfAlignHelper {
 
   XSPerfSeqAccumulate(
     s"s3Override_targetMismatch",
-    io.toFtq.prediction.fire && s3_override &&
+    predictionAccepted && s3_override &&
       s3_prediction.taken && s3_s2Prediction.taken &&
       s3_prediction.cfiPosition === s3_s2Prediction.cfiPosition &&
       s3_targetDiff,

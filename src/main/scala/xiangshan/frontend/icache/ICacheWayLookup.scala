@@ -58,18 +58,18 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
   private val readPtr  = RegInit(ICacheWayLookupPtr(false.B, 0.U))
   private val writePtr = RegInit(ICacheWayLookupPtr(false.B, 0.U))
 
-
   private val empty = readPtr === writePtr
 
   private val numValidEntries = distanceBetween(writePtr, readPtr)
   private val numFreeEntries  = PrefetchDepth.U - numValidEntries
 
-  // Lookups include either possible line before the prediction is
-  // final. Younger requests are stopped before entering PF1.
+  // A write can only target free slots. A late BP3 cancellation only
+  // needs to suppress the pointer and exception updates for this group.
+  private val enqueue = io.write.head.fire && !io.write.head.bits.cancel
   when(io.flush) {
     writePtr.value := 0.U
     writePtr.flag  := false.B
-  }.elsewhen(io.write.head.fire) {
+  }.elsewhen(enqueue) {
     // FetchPorts must be 1 or 2, and last.fire is depend on head.fire
     val enqCnt = Mux(io.write.last.fire, FetchPorts.U, 1.U)
     writePtr := writePtr + enqCnt
@@ -146,7 +146,7 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
       }
     }
     // ftq/prefetchPipe ensure fetch blocks has the same exception, here we can consider only .head
-    when(io.write.head.bits.itlbException.hasException) {
+    when(!io.write.head.bits.cancel && io.write.head.bits.itlbException.hasException) {
       exceptionEntry.valid := true.B
       exceptionEntry.bits  := io.write.head.bits.exceptionEntry
       exceptionPtr         := writePtr
@@ -168,8 +168,8 @@ class ICacheWayLookup(implicit p: Parameters) extends ICacheModule
     0,
     PrefetchDepth
   )
-  XSPerfAccumulate("write", io.write.head.fire)
-  XSPerfAccumulate("empty_when_write", empty && io.write.head.fire)
+  XSPerfAccumulate("write", enqueue)
+  XSPerfAccumulate("empty_when_write", empty && enqueue)
   // exception stall cycles
   XSPerfAccumulate("waitingForExceptionRead", exceptionEntry.valid && !empty)
   XSPerfAccumulate("waitingForExceptionFlush", exceptionEntry.valid && empty)

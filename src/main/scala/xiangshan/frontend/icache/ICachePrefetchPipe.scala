@@ -303,14 +303,14 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
       ((s1_state === S1FsmState.EnqWay) || ((s1_state === S1FsmState.Idle) && tlbFinish)) &&
         // meta is not being updated
         !fromMiss.valid &&
-        // pipeline is not being flushed
-        !s1_flush &&
+        // BP3 may still cancel this write before the enqueue pointer advances.
+        !io.flush &&
         // do not send soft prefetch to waylookup/mainpipe, as it does not affect control flow
         !s1_isSoftPrefetch &&
         // first port is always valid, the second port is valid only if we can do 2-prefetch
         (if (i == 0) true.B else s1_twoPrefetchCase.valid)
 
-    port.bits.ftqIdx            := s1_req(i).ftqIdx
+    port.bits.cancel            := fromBpuS1Flush
     port.bits.entry.vSetIdx     := VecInit(get_idx(s1_req(i).startVAddr), get_idx(s1_req(i).nextLineVAddr))
     port.bits.entry.waymask     := VecInit(s1_reqMetaInfo(i).map(_.waymask))
     port.bits.entry.pTag        := s1_pTag
@@ -326,7 +326,7 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
     port.bits.entry.debug_ftqIdx.foreach(_ := s1_req(i).ftqIdx)
     port.bits.entry.debug_startVAddr.foreach(_ := s1_req(i).startVAddr.unGuard)
 
-    when(port.fire) {
+    when(port.fire && !port.bits.cancel) {
       val waymasksVec = s1_reqMetaInfo(i).map(_.waymask.asTypeOf(Vec(nWays, Bool())))
       assert(
         PopCount(waymasksVec(0)) <= 1.U && (PopCount(waymasksVec(1)) <= 1.U || !s1_req(i).isCrossLine),

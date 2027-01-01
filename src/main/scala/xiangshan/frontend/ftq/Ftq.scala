@@ -185,11 +185,12 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   private val prediction = io.fromBpu.prediction
 
-  private val bpuS2Redirect = prediction.valid && prediction.bits.s2Override
-  private val bpuS3Redirect = prediction.valid && prediction.bits.s3Override
+  private val bpuS2Redirect = prediction.bits.s2Override
+  private val bpuS3Redirect = prediction.bits.s3Override
 
   io.toBpu.bpuPtr := bpuPtr(0)
-  private val bpuEnqueue = prediction.fire && !redirect.valid
+  private val bpuEnqueue = (prediction.valid || bpuS2Redirect || bpuS3Redirect) &&
+    prediction.ready && !redirect.valid
 
   private val predictionPtr = MuxCase(
     bpuPtr(0),
@@ -208,7 +209,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
   }
 
   // BP2/BP3 update the end of a block whose PC was written by BP1.
-  private val newBlock = bpuEnqueue && !bpuS2Redirect && !bpuS3Redirect
+  private val newBlock = prediction.fire && !redirect.valid && !bpuS2Redirect && !bpuS3Redirect
   when(newBlock) {
     entryQueue(bpuPtr(0).value).startPc := prediction.bits.startPc
   }

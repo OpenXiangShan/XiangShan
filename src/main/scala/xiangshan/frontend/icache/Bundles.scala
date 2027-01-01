@@ -367,7 +367,7 @@ class WayLookupBundle(implicit p: Parameters) extends ICacheBundle {
 }
 
 class WayLookupWriteBundle(implicit p: Parameters) extends WayLookupBundle {
-  val ftqIdx: FtqPtr = new FtqPtr
+  val cancel: Bool = Bool()
 }
 
 /* ***** Miss ***** */

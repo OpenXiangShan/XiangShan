@@ -119,7 +119,8 @@ object TwoPrefetchCase {
     TwoPrefetchCase(
       reqVec(0).vSetIdx(0) === reqVec(1).vSetIdx(0),                                                    // sameLine
       reqVec(0).isCrossLine && !reqVec(1).isCrossLine && reqVec(0).vSetIdx(1) === reqVec(1).vSetIdx(0), // overlap1
-      !reqVec(0).isCrossLine && reqVec(1).isCrossLine && reqVec(1).vSetIdx(1) === reqVec(0).vSetIdx(0), // overlap2
+      // Keep the first meta bank and ITLB request independent of the second PC.
+      false.B, // overlap2
       !reqVec(0).isCrossLine && !reqVec(1).isCrossLine && reqVec(0).vSetIdx(0)(0) =/= reqVec(1).vSetIdx(0)(0), // inter
       canAssert
     )
