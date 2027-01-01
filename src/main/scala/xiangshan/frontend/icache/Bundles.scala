@@ -248,14 +248,15 @@ class ICacheMeta(implicit p: Parameters) extends ICacheBundle {
 }
 
 class FetchBlockInfo(implicit p: Parameters) extends ICacheBundle {
-  val valid:            Bool        = Bool()
-  val startVAddr:       GuardedPc   = GuardedPc()
-  val ftqIdx:           FtqPtr      = new FtqPtr
-  val takenCfiOffset:   Valid[UInt] = Valid(UInt(CfiPositionWidth.W))
-  val size:             UInt        = UInt(log2Ceil(FetchBlockInstNum + 1).W)
-  val data:             UInt        = UInt(blockBits.W)
-  val icacheMeta:       ICacheMeta  = new ICacheMeta
-  val perf_isCrossLine: Bool        = Bool()
+  val valid:            Bool               = Bool()
+  val startVAddr:       GuardedPc          = GuardedPc()
+  val ftqIdx:           FtqPtr             = new FtqPtr
+  val takenCfiOffset:   Valid[UInt]        = Valid(UInt(CfiPositionWidth.W))
+  val size:             UInt               = UInt(log2Ceil(FetchBlockInstNum + 1).W)
+  val data:             UInt               = UInt(blockBits.W)
+  val icacheMeta:       ICacheMeta         = new ICacheMeta
+  val lineException:    Vec[ExceptionType] = Vec(PortNumber, new ExceptionType)
+  val perf_isCrossLine: Bool               = Bool()
 
   def endIndex: UInt =
     startVAddr(log2Ceil(MaxInstNumPerBlock), instOffsetBits) + takenCfiOffset.bits
