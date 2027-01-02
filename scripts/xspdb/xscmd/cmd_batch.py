@@ -54,7 +54,7 @@ class CmdBatch:
             if line.startswith("#"):
                 continue
             tag = "__sharp_tag_%s__" % str(time.time())
-            line = line.replace("\#", tag).split("#")[0].replace(tag, "#").strip()
+            line = line.replace(r"\#", tag).split("#")[0].replace(tag, "#").strip()
             if not line:
                 continue
             if self.cmd_in_ignore_list(line):

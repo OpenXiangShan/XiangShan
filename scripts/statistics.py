@@ -58,7 +58,7 @@ def lineStrip(line):
     return line.replace('\n', '')
 
 def getNumLogLines(filename, modules, ll=logLevels):
-    cmd = "grep -E '\[({0}).*\]\[time=.*\] ({1}):' {2} | wc -l".format(
+    cmd = r"grep -E '\[({0}).*\]\[time=.*\] ({1}):' {2} | wc -l".format(
         listToStr(ll),
         listToStr(modules),
         filename
@@ -67,7 +67,7 @@ def getNumLogLines(filename, modules, ll=logLevels):
     return int(lineStrip(res.readline()), 10)
 
 def analyzeLog(filename):
-    cmd = "grep -E '\[time=.*\]' {0} ".format(filename) + " | awk -F '(:)' {'print $1'} | awk  {'print $NF'} | sort | uniq"
+    cmd = r"grep -E '\[time=.*\]' {0} ".format(filename) + " | awk -F '(:)' {'print $1'} | awk  {'print $NF'} | sort | uniq"
     res = os.popen(cmd)
     modules = list(map(lineStrip, res.readlines()))
     mymap = {}
