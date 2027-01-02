@@ -613,6 +613,7 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   out.exception.bits.satpFlushFirstFetchFault := RegEnable(excpState.bits.satpFlushFirstFetchFault && deqHasExcp, excpHappen)
   out.exception.bits.isFetchMalAddr := RegEnable(excpState.bits.isFetchMalAddr && deqHasExcp, excpHappen)
   out.exception.bits.crossPageIPFFix := RegEnable(excpState.bits.crossPageIPFFix, excpHappen)
+  out.exception.bits.isEnqExcp := RegEnable(excpState.bits.isEnqExcp && deqHasExcp, excpHappen)
   out.exception.bits.interruptState := RegEnable(trapInterrupt, excpHappen)
   out.exception.bits.isHls := RegEnable(excpUopInfo.isHls, excpHappen)
   out.exception.bits.vls := RegEnable(excpUopInfo.isVectorMemory, excpHappen)

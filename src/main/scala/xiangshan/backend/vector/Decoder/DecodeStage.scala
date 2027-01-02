@@ -165,14 +165,16 @@ class DecodeStageImp(
     val coUop = decodeChannels.out.uops(i)
     val mopInfo = coUop.bits.ctrl
     val uopInfo = coUop.bits.info
+    // Suppress decode exceptions when a fetch hardware error makes instruction bits unreliable.
+    val fetchHwe = mopInfo.exceptionVec(hardwareError)
 
     uop.valid := coUop.valid
     uop.bits match {
       case bits =>
         bits.foldpc := mopInfo.foldpc
         bits.exceptionVec extendFrom mopInfo.exceptionVec
-        bits.exceptionVec(illegalInstr) := mopInfo.exceptionVec(illegalInstr) || uopInfo.exceptionII
-        bits.exceptionVec(virtualInstr) := uopInfo.exceptionVI
+        bits.exceptionVec(illegalInstr) := mopInfo.exceptionVec(illegalInstr) || (uopInfo.exceptionII && !fetchHwe)
+        bits.exceptionVec(virtualInstr) := uopInfo.exceptionVI && !fetchHwe
         bits.exceptionVec(breakPoint)   := TriggerAction.isException(mopInfo.trigger)
         bits.satpFlushFirstFetchFault := mopInfo.satpFlushFirstFetchFault
         bits.isFetchMalAddr := mopInfo.isFetchMalAddr

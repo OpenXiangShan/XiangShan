@@ -123,6 +123,7 @@ class TrapEntryEventInput(implicit val p: Parameters) extends Bundle with HasXSP
   val trapInst = Input(ValidIO(UInt(InstWidth.W)))
   val fetchMalTval = Input(UInt(XLEN.W))
   val isCrossPageIPF = Input(Bool())
+  val isEnqExcp = Input(Bool())
   val isHls = Input(Bool())
   val isFetchMalAddr = Input(Bool())
   val trigger = Input(TriggerAction())

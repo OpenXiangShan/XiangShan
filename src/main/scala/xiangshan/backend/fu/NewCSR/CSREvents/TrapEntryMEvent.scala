@@ -29,7 +29,6 @@ class TrapEntryMEventModule(implicit val p: Parameters) extends Module with CSRE
   private val current = in
   private val iMode = current.iMode
   private val dMode = current.dMode
-  private val satp  = current.satp
   private val vsatp = current.vsatp
   private val hgatp = current.hgatp
   private val isDTExcp = current.hasDTExcp
@@ -67,8 +66,9 @@ class TrapEntryMEventModule(implicit val p: Parameters) extends Module with CSRE
   private val fetchIsVirt = iMode.isVirtual
   private val memIsVirt   = dMode.isVirtual
 
-  private val isFetchExcp    = isException && ExceptionNO.getFetchFault.map(_.U === highPrioTrapNO).reduce(_ || _)
-  private val isMemExcp      = isException && (ExceptionNO.getLoadFault ++ ExceptionNO.getStoreFault).map(_.U === highPrioTrapNO).reduce(_ || _)
+  private val isFetchHwe     = ExceptionNO.EX_HWE.U === highPrioTrapNO && in.isEnqExcp
+  private val isFetchExcp    = isException && (ExceptionNO.getFetchFault.map(_.U === highPrioTrapNO).reduce(_ || _) || isFetchHwe)
+  private val isMemExcp      = isException && !isFetchHwe && (ExceptionNO.getLoadFault ++ ExceptionNO.getStoreFault).map(_.U === highPrioTrapNO).reduce(_ || _)
   private val isBpExcp       = isException && ExceptionNO.EX_BP.U === highPrioTrapNO
   private val isFetchBkpt = isBpExcp && (TriggerAction.isFetch(in.trigger) || in.trigger === TriggerAction.Ebreak)
   private val isMemBkpt = isBpExcp && TriggerAction.isMem(in.trigger)

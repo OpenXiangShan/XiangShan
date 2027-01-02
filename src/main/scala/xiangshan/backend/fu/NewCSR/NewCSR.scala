@@ -147,6 +147,7 @@ class NewCSR(implicit val p: Parameters) extends Module
         val trapVec = UInt(64.W)
         val trigger = TriggerAction()
         val crossPageIPFFix = Bool()
+        val isEnqExcp = Bool()
         val interruptState = new InterruptState
         val isHls = Bool()
         val isFetchMalAddr = Bool()
@@ -286,6 +287,7 @@ class NewCSR(implicit val p: Parameters) extends Module
   val trapInterrupt = io.fromRob.trap.bits.interruptState
   val trapIsInterrupt = trapInterrupt.interruptVec.valid
   val trapIsCrossPageIPF = io.fromRob.trap.bits.crossPageIPFFix
+  val trapIsEnqExcp = io.fromRob.trap.bits.isEnqExcp
   val trigger = io.fromRob.trap.bits.trigger
   val trapIsHls = io.fromRob.trap.bits.isHls
   val trapIsFetchMalAddr = io.fromRob.trap.bits.isFetchMalAddr
@@ -879,6 +881,7 @@ class NewCSR(implicit val p: Parameters) extends Module
         in.trapInst := io.trapInst
         in.fetchMalTval := io.fetchMalTval
         in.isCrossPageIPF := trapIsCrossPageIPF
+        in.isEnqExcp := trapIsEnqExcp
         in.isHls := trapIsHls
         in.isFetchMalAddr := trapIsFetchMalAddr
         in.trigger := trigger
