@@ -339,11 +339,11 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   vtypeGen.in.vsetvlVType     := io.fromBackend.vsetvlVType
   vtypeGen.in.commitVType     := io.fromBackend.commitVType
   for (i <- 0 until DecodeWidth) {
-    // Decode the buffered instructions in dequeue order. A partial
-    // refill consumes only the prefix that fits after retained entries.
-    val room = decodeCanAccept || (outputEntriesIsNotFull && outputEntriesValidNum < (DecodeWidth - i).U)
-    vtypeGen.in.insts(i).valid := !resumingVType && room && i.U < numValid
-    vtypeGen.in.insts(i).bits := deqEntries(i).bits.inst
+    // Calculate every VTYPE prefix before decode backpressure arrives.
+    // Empty positions must leave VTYPE unchanged, including IFU bypass.
+    val room = decodeCanAccept || outputEntriesValidNum < (DecodeWidth - i).U
+    vtypeGen.in.insts(i).valid := room
+    vtypeGen.in.insts(i).bits := Mux(i.U < numValid, deqEntries(i).bits.inst, 0.U)
   }
 
   for (i <- outputEntriesNext.indices) {

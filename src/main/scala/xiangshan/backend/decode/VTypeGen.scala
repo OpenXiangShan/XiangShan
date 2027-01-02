@@ -30,8 +30,8 @@ class VTypeGen(implicit p: Parameters) extends XSModule {
   /** instructions code */
   private val instFieldVec = in.insts.map(_.bits.asTypeOf(new XSInstBitFields))
 
-  private val isVsetivli = VecInit(in.insts.map { inst => inst.valid && Instructions.VSETIVLI === inst.bits })
-  private val isVsetvli = VecInit(in.insts.map { inst => inst.valid && Instructions.VSETVLI === inst.bits })
+  private val isVsetivli = VecInit(in.insts.map { inst => Instructions.VSETIVLI === inst.bits })
+  private val isVsetvli = VecInit(in.insts.map { inst => Instructions.VSETVLI === inst.bits })
 
   private val isVsetiVec: Vec[Bool] = VecInit(isVsetivli zip isVsetvli map { case(l, r) => l || r })
 
@@ -120,8 +120,11 @@ class VTypeGen(implicit p: Parameters) extends XSModule {
     out.vtype(i) := Mux(isVsetiVec(i), correctedVtype(i), out.vtype(i - 1))
   }
 
-  // assign the last vtype to vtypeSpec
-  private val vtypeNew = out.vtype(DecodeWidth - 1)
+  // Only the last slot in the refill updates speculative state. The
+  // valid bits form a prefix and do not gate the instruction decode.
+  private val filled = in.insts.map(_.valid)
+  private val last = filled.zip(filled.tail :+ false.B).map { case (here, next) => here && !next }
+  private val vtypeNew = Mux1H(last, out.vtype)
 
   vtypeSpec := vtypeSpecNext
   vtypeArch := vtypeArchNext
