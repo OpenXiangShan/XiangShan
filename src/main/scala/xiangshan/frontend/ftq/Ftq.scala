@@ -391,9 +391,11 @@ class Ftq(implicit p: Parameters) extends FtqModule
   // Interaction with backend
   // --------------------------------------------------------------------------------
 
-  io.toBackend.wen     := newBlock
-  io.toBackend.ftqIdx  := bpuPtr(0).value
-  io.toBackend.startPc := writePc
+  // Launch the PC write from the FTQ. The payload only matters when
+  // newBlock fires, so its capture is independent of the BP3 cancel.
+  io.toBackend.wen     := RegNext(newBlock, false.B)
+  io.toBackend.ftqIdx  := RegNext(bpuPtr(0).value)
+  io.toBackend.startPc := RegNext(prediction.bits.startPc)
 
   // --------------------------------------------------------------------------------
   // Redirect from backend and IFU

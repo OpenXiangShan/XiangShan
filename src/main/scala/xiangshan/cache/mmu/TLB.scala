@@ -329,27 +329,38 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
         maybe_need_gpa_not_allow_refill := true.B
       }
     }
+    def gpaReturn: Bool = ptw.resp.fire && need_gpa && need_gpa_vpn === ptw.resp.bits.getVpn(need_gpa_vpn)
+    def captureGpa(): Unit = {
+      resp_gpa_gvpn := Mux(ptw.resp.bits.s2xlate === onlyStage2, ptw.resp.bits.s2.entry.tag, ptw.resp.bits.s1.genGVPN(need_gpa_vpn))
+      resp_s1_level := ptw.resp.bits.s1.entry.level.get
+      resp_s1_isLeaf := ptw.resp.bits.s1.isLeaf()
+      resp_s1_isFakePte := ptw.resp.bits.s1.isFakePte()
+    }
+    // A flush clears both GPA valid bits. In a single-port nonblocking
+    // ITLB the unused payload need not wait for a late prediction cancel.
+    val splitGpa = q.fetchi && Width == 1 && !Block(i)
+    if (splitGpa) {
+      when (gpaReturn) { captureGpa() }
+      when (requestGpa) { need_gpa_vpn := get_pn(req_out(i).vaddr) }
+    }
     when (!isitlb && need_gpa_robidx.needFlush(redirect) || isitlb && flush_pipe(i) || need_clear_need_gpa){
       need_gpa := false.B
       resp_gpa_refill := false.B
-      need_gpa_vpn := 0.U
+      if (!splitGpa) need_gpa_vpn := 0.U
     }.elsewhen (requestGpa) {
       if (!q.fetchi || Block(i)) {
         maybe_need_gpa_not_allow_refill := true.B
       }
       need_gpa_wire := true.B
       need_gpa := true.B
-      need_gpa_vpn := get_pn(req_out(i).vaddr)
+      if (!splitGpa) need_gpa_vpn := get_pn(req_out(i).vaddr)
       resp_gpa_refill := false.B
       need_gpa_robidx := req_out(i).debug.robIdx
       when (p_hit_fast) {
         need_clear_need_gpa := true.B
       }
-    }.elsewhen (ptw.resp.fire && need_gpa && need_gpa_vpn === ptw.resp.bits.getVpn(need_gpa_vpn)) {
-      resp_gpa_gvpn := Mux(ptw.resp.bits.s2xlate === onlyStage2, ptw.resp.bits.s2.entry.tag, ptw.resp.bits.s1.genGVPN(need_gpa_vpn))
-      resp_s1_level := ptw.resp.bits.s1.entry.level.get
-      resp_s1_isLeaf := ptw.resp.bits.s1.isLeaf()
-      resp_s1_isFakePte := ptw.resp.bits.s1.isFakePte()
+    }.elsewhen (gpaReturn) {
+      if (!splitGpa) captureGpa()
       resp_gpa_refill := true.B
     }
 
