@@ -39,6 +39,16 @@ trait TopHelper extends HasTageParameters {
 
   def getLongestHistTableOH(hitTableMask: Seq[Bool]): Seq[Bool] =
     PriorityEncoderOH(hitTableMask.reverse).reverse
+
+  // Return a mask of tables probed when scanning from shortest to longest history
+  // until the allocation budget (1 or 2 entries) is filled, or all tables if fewer are available.
+  def getAllocProbedTableMask(canAllocMask: UInt, allowTwo: Bool): UInt = {
+    // Clearing the lowest set bit leaves the 2nd allocatable table as the new lowest set bit.
+    val afterFirstAlloc = canAllocMask & (canAllocMask - 1.U)
+    val stopTableMask   = Mux(allowTwo, afterFirstAlloc, canAllocMask)
+    // Bits [0..k] are 1 where k is the lowest set bit of stopTableMask, or all 1s when stopTableMask is 0.
+    stopTableMask ^ (stopTableMask - 1.U)
+  }
 }
 
 trait TableHelper extends TopHelper {
