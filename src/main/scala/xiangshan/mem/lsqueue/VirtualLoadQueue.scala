@@ -41,6 +41,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   val io = IO(new Bundle() {
     // control
     val redirect    = Flipped(Valid(new Redirect))
+    val robHeadPtr  = Input(new RobPtr)
     // from dispatch
     val enq         = new LqEnqIO
     // from ldu s3
@@ -92,8 +93,15 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
   val allowEnqueue = enqPtrExt.head >= deqPtr
   val canEnqueue = io.enq.req.map(_.valid)
   val vLoadFlow = io.enq.req.map(_.bits.numLsElem.asTypeOf(UInt(elemIdxBits.W)))
+  // Latch ROB retirement per entry (kunminghu-v2 #7183): a retired load
+  // stays allocated, and its circular robIdx must not be cancelled later.
+  val robHeadPtr = GatedRegNext(io.robHeadPtr)
+  val robCommitted = RegInit(VecInit(List.fill(VirtualLoadQueueSize)(false.B)))
+  robCommitted := VecInit((0 until VirtualLoadQueueSize).map(i =>
+    allocated(i) && (robCommitted(i) || robIdx(i).isBeforeSlot(robHeadPtr))
+  ))
   val needCancel = WireInit(VecInit((0 until VirtualLoadQueueSize).map(i => {
-    robIdx(i).needFlush(io.redirect) && allocated(i)
+    robIdx(i).needFlush(io.redirect) && allocated(i) && !robCommitted(i)
   })))
   val lastNeedCancel = GatedValidRegNext(needCancel)
   val enqCancel = canEnqueue.zip(io.enq.req).map{case (v , x) =>
@@ -185,6 +193,7 @@ class VirtualLoadQueue(implicit p: Parameters) extends XSModule
       robIdx(i) := selectBits.robIdx
       isvec(i) := LSUOpType.isVecMemOp(selectBits.fuOpType)
       committed(i) := false.B
+      robCommitted(i) := false.B
 
       debug_mmio(i) := false.B
       debug_paddr(i) := 0.U
