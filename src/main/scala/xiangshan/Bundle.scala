@@ -216,7 +216,7 @@ class Redirect(implicit p: Parameters) extends FrontendRedirect {
   val stIsRVC  = Bool()
 
   def newFtqIdx: FtqPtr = Mux(
-    RedirectLevel.flushItself(level) && (ftqOffset === 0.U || ftqOffset === 1.U && !isRVC),
+    RedirectLevel.flushItself(level) && robIdx.isFormer && (ftqOffset === 0.U || ftqOffset === 1.U && !isRVC),
     ftqIdx,
     ftqIdx + 1.U
   )

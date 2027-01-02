@@ -149,19 +149,37 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
   val simpleStart = Wire(Vec(RenameWidth, Bool()))
   val tokenStart = Wire(Vec(RenameWidth, Bool()))
   val hasDestFromStart = VecInit(io.in.map(x => x.valid && (x.bits.rfWen || x.bits.fpWen)))
+  val lastActualValid = Wire(Vec(RenameWidth, Bool()))
+  val lastFtqPtr = Wire(Vec(RenameWidth, io.in(0).bits.ftqPtr.cloneType))
+  val lastPredTaken = Wire(Vec(RenameWidth, Bool()))
+  val ftqBoundaryBreak = Wire(Vec(RenameWidth, Bool()))
 
   for (i <- 0 until RenameWidth) {
-    val prevSimple = if (i == 0) false.B else simpleVec(i - 1)
+    if (i == 0) {
+      lastActualValid(i) := actualValidVec(i)
+      lastFtqPtr(i) := io.in(i).bits.ftqPtr
+      lastPredTaken(i) := io.in(i).bits.predTaken
+      ftqBoundaryBreak(i) := false.B
+    } else {
+      // Track boundaries across emitted uops so a fused follower (actualValid = false)
+      // stays attached to its fused head without shifting the entry's FTQ block.
+      lastActualValid(i) := Mux(actualValidVec(i), true.B, lastActualValid(i - 1))
+      lastFtqPtr(i) := Mux(actualValidVec(i), io.in(i).bits.ftqPtr, lastFtqPtr(i - 1))
+      lastPredTaken(i) := Mux(actualValidVec(i), io.in(i).bits.predTaken, lastPredTaken(i - 1))
+      ftqBoundaryBreak(i) := actualValidVec(i) && lastActualValid(i - 1) &&
+        (io.in(i).bits.ftqPtr =/= lastFtqPtr(i - 1) || lastPredTaken(i - 1))
+    }
+    val prevSimple = if (i == 0) false.B else simpleVec(i - 1) && !ftqBoundaryBreak(i)
     simpleStart(i) := simpleVec(i) && !prevSimple
     tokenStart(i) := validVec(i) && (simpleStart(i) || complexVec(i) || noCompressTypeVec(i))
   }
 
   // Each lane contributes a unary Boolean transform to the open-pair state:
-  // identity for non-starts, reset for no-compress starts, and toggle otherwise.
+  // identity for non-starts, reset for no-compress starts and FTQ/predTaken breaks, and toggle otherwise.
   // Function composition is associative, so offsets 1/2/4 form a logarithmic prefix.
   var pairStatePrefix = (0 until RenameWidth).map { i =>
     val isPairableStart = tokenStart(i) && !noCompressTypeVec(i)
-    (!noCompressTypeVec(i), isPairableStart)
+    (!noCompressTypeVec(i) && !ftqBoundaryBreak(i), isPairableStart)
   }
   for (distance <- Iterator.iterate(1)(_ << 1).takeWhile(_ < RenameWidth)) {
     val previousStage = pairStatePrefix
@@ -179,7 +197,7 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
     }
   }
   val openPairBeforeLane = VecInit((0 until RenameWidth).map { i =>
-    if (i == 0) false.B else pairStatePrefix(i - 1)._2
+    if (i == 0) false.B else pairStatePrefix(i - 1)._2 && !ftqBoundaryBreak(i)
   })
   val tokenIsSecondAtStart = VecInit((0 until RenameWidth).map { i =>
     tokenStart(i) && !noCompressTypeVec(i) && openPairBeforeLane(i)
@@ -190,11 +208,16 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
   val flushMaskBits = Cat(io.in.zip(slotNeedsFlushVec).map { case (in, flush) => in.valid && flush }.reverse)
   val rvcMaskBits = Cat(io.in.map(in => in.valid && in.bits.isRVC).reverse)
 
-  // Work in physical lane order. A token spans adjacent simple lanes, or one
-  // complex/non-compressible lane. Invalid lanes can separate paired tokens.
+  // Work in physical lane order. A token spans adjacent simple lanes within one
+  // FTQ/predTaken segment, or one complex/non-compressible lane. Invalid lanes can separate paired tokens.
   def sameToken(i: Int, j: Int): Bool = {
     if (i == j) validVec(i)
-    else simpleVec.slice(i min j, (i max j) + 1).reduce(_ && _)
+    else {
+      val lo = i min j
+      val hi = i max j
+      simpleVec.slice(lo, hi + 1).reduce(_ && _) &&
+        !VecInit(ftqBoundaryBreak.slice(lo + 1, hi + 1)).asUInt.orR
+    }
   }
 
   // A continuation inherits its token start's pair phase.
@@ -202,7 +225,8 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
     PriorityMux((0 to i).reverse.map(j => tokenStart(j) -> tokenIsSecondAtStart(j)) :+ (true.B -> false.B))
   }
   // A later actual lane belongs to the same entry if no token starts
-  // between the lanes, or if the only such start opens the latter slot.
+  // between the lanes, or if the only such start opens the latter slot,
+  // without crossing an FTQ/predTaken boundary.
   val sameEntry = (0 until RenameWidth).map { i =>
     (0 until RenameWidth).map { j =>
       val lo = i min j
@@ -212,8 +236,9 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       else {
         val anyStart = VecInit(starts).asUInt.orR
         val anySolo = VecInit(noCompressTypeVec.slice(lo + 1, hi + 1)).asUInt.orR
+        val anyBoundaryBreak = VecInit(ftqBoundaryBreak.slice(lo + 1, hi + 1)).asUInt.orR
         val multiple = PopCount(starts) > 1.U
-        !anyStart || (pairStatePrefix(lo)._2 && !anySolo && !multiple)
+        !anyBoundaryBreak && (!anyStart || (pairStatePrefix(lo)._2 && !anySolo && !multiple))
       }
     }
   }
@@ -249,6 +274,20 @@ class CompressUnit(implicit p: Parameters) extends XSModule{
       io.out.complexSlotHasDest(i) := (Mux(formerComplex, former, latter) & complexVec.asUInt & hasDestFromStart.asUInt).orR
       io.out.noCompressReason(i) := Mux(hasLatter || PopCount(former) > 1.U, NoCompressReason.compressed,
         Mux(noCompressTypeVec(i), NoCompressReason.cannotCompress, NoCompressReason.noEnoughInstr))
+      for (j <- 0 until RenameWidth) {
+        when(actual(j)) {
+          assert(
+            io.in(j).bits.ftqPtr === io.in(i).bits.ftqPtr,
+            "compressed ROB entry must not merge emitted uops across FTQ blocks"
+          )
+          if (j < i) {
+            assert(
+              !io.in(j).bits.predTaken,
+              "compressed ROB entry must not merge emitted uops past a predicted-taken instruction"
+            )
+          }
+        }
+      }
     }
   }
 }
