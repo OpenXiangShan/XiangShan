@@ -117,7 +117,10 @@ class LoadPipe(id: Int)(implicit p: Parameters) extends DCacheModule with HasPer
   // ready can wait for valid
   io.lsu.req.ready := (!io.nack && not_nacked_ready) || (io.nack && nacked_ready)
   io.meta_read.valid := io.lsu.req.fire && !io.nack
-  io.tag_read.valid := io.lsu.req.fire && !io.nack
+  // S1 takes the entire line offset from paddr. Bit zero of the
+  // duplicate VA enables an early tag read. Only real requests advance.
+  val tagIntent = io.lsu.req.bits.vaddr_dup(0)
+  io.tag_read.valid := tagIntent && io.lsu.req.ready && !io.nack
 
   val s0_valid = io.lsu.req.fire
   val s0_req = WireInit(io.lsu.req.bits)

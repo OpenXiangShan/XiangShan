@@ -552,9 +552,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     }.reduce(_ || _)
   }
 
-  val (issueLda, loadPcS1, issueCrossesBank) = intIssue.filter(_.bits.params.hasLoadFu).map { in =>
+  private val loadInputs = intIssue.filter(_.bits.params.hasLoadFu).map { in =>
     val out = Wire(Decoupled(chiselTypeOf(in.bits)))
-    val base = in.bits.src.head
+    // Forward writebacks within the memory block, including the atomic mux.
+    val fromLoad = in.bits.imm(11 + writebackLda.size, 12)
+    val base = in.bits.src.head | Mux1H(fromLoad.asBools, writebackLda.map(_.toIntRf.get.bits.data))
     val offset = in.bits.imm(11, 0)
     // Only bypass when high bits alone guarantee no page change.
     val local = base(11) === offset(11) || !offset.orR || Seq(6, 9).map { i =>
@@ -602,8 +604,16 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     val bankBits = log2Ceil(VLEN / 8)
     val crossHeld = !fitsBank(payload.src.head(bankBits - 1, 0), LSUOpType.size(payload.fuOpType))
     val crossNew = !fitsBank(request.src.head(bankBits - 1, 0), LSUOpType.size(in.bits.fuOpType))
-    (out, finishLoadPc(RegNext(selectedPc)), Mux(held, crossHeld, crossNew))
-  }.unzip3
+    // A larger displacement can stay in-page on the fast path only
+    // if its sign agrees with the top bit of the page offset.
+    val small = offset(11, 9).andR || !offset(11, 9).orR
+    val possible = small || (base(11) === offset(11))
+    (out, finishLoadPc(RegNext(selectedPc)), Mux(held, crossHeld, crossNew), held || (in.valid && possible))
+  }
+  val issueLda = loadInputs.map(_._1)
+  val loadPcS1 = loadInputs.map(_._2)
+  val issueCrossesBank = loadInputs.map(_._3)
+  val issuePending = loadInputs.map(_._4)
 
   private val dcache = outer.dcache.module
   val uncache = outer.uncache.module
@@ -1037,6 +1047,10 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
     // dcache access
     dcache.io.lsu.load(i) <> newLoadUnits(i).io.dcache
+    // The duplicate address only supplies the line number in LoadPipe.
+    // Pass tag read intent in bit zero without waiting for page eligibility.
+    val dup = newLoadUnits(i).io.dcache.req.bits.vaddr_dup
+    dcache.io.lsu.load(i).req.bits.vaddr_dup := Cat(dup(dup.getWidth - 1, 1), dup(0) || issuePending(i))
     // forward & NC bypass
     lsq.io.forward(i) <> newLoadUnits(i).io.sqForward
     sbuffer.io.forward(i) <> newLoadUnits(i).io.sbufferForward

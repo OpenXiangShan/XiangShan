@@ -443,7 +443,9 @@ class LoadUnitS0(param: ExeUnitParams)(
   io.dcacheReq.valid := dcacheReqValid
   io.dcacheReq.bits.cmd := Mux(isPrefetch, MemoryOpConstants.M_PFR, MemoryOpConstants.M_XRD)
   io.dcacheReq.bits.vaddr := dcacheVAddr
-  io.dcacheReq.bits.vaddr_dup := dcacheVAddr
+  // MemBlock adds scalar issue to the other tag read candidates.
+  val otherRequest = unalignTail.valid || io.replay.valid || fastReplay.valid || io.prefetchReq.valid
+  io.dcacheReq.bits.vaddr_dup := Cat(dcacheVAddr(VAddrBits - 1, 1), otherRequest)
   io.dcacheReq.bits.data := DontCare
   io.dcacheReq.bits.mask := sink.bits.mask
   io.dcacheReq.bits.id := DontCare
@@ -1968,20 +1970,20 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
 
   val s2Data = mergeData(rawData, datas, masks)
   val s2RdataTypeOH = genRdataOH(fuOpType, fpWen)
-  val s2RdataSelByOffset = VecInit((0 until VLEN / 8).map(i => bankOffset === i.U))
+  // Decode both directions before the data mux. An injected tail
+  // always occupies the cycle immediately following its head.
+  val s2RdataSelByOffset = VecInit((0 until VLEN / 8).map(i => !isUnalignTail && bankOffset === i.U))
   // If the load is unaligned, its bank offset must reside in (8, 15]
   val unalignHeadBankOffsetUpperBound = VLEN / 8 - 1 // 15
   val unalignHeadBankOffsetLowerBound = 0
   val s2TailRdataSelByHeadOffset = VecInit(
     (unalignHeadBankOffsetUpperBound until unalignHeadBankOffsetLowerBound by -1).map(i =>
-      unalignHeadBankOffset === i.U
+      isUnalignTail && unalignHeadBankOffset === i.U
     )
   )
 
   // S3
-  val s3Valid = RegNext(s2Valid, false.B)
   val s3Data = RegEnable(s2Data, s2Valid)
-  val s3IsUnalignTail = RegEnable(isUnalignTail, s2Valid)
   val s3RdataTypeOH = RegEnable(s2RdataTypeOH, s2Valid)
   val s3RdataSelByOffset = RegEnable(s2RdataSelByOffset, s2Valid)
   val s3TailRdataSelByHeadOffset = RegEnable(s2TailRdataSelByHeadOffset, s2Valid)
@@ -1990,12 +1992,10 @@ class LoadUnitDataPath(val param: ExeUnitParams)(implicit p: Parameters) extends
   val s3ShiftTailList = (1*8 until VLEN by 8).map(i => Cat(s3Data.take(VLEN - i), 0.U(i.W)))
   val s3ShiftHead = Mux1H(s3RdataSelByOffset, s3ShiftHeadList)
   val s3ShiftTail = Mux1H(s3TailRdataSelByHeadOffset, s3ShiftTailList)
-  val s4ShiftHead = RegEnable(s3ShiftHead, s3Valid)
-  val s3ShiftData = Mux(
-    s3IsUnalignTail,
-    s4ShiftHead | s3ShiftTail,
-    s3ShiftHead
-  )
+  // The S2 tail flag qualifies the preceding head in S3. Capture zero
+  // on a standalone access so the result needs no late tail select.
+  val s4ShiftHead = RegEnable(Mux(isUnalignTail, s3ShiftHead, 0.U), s2Valid)
+  val s3ShiftData = s3ShiftHead | s3ShiftTail | s4ShiftHead
   // Sign / Zero extension
   val s3ShiftAndExtData = genRdata(s3RdataTypeOH, s3ShiftData.take(XLEN))
 

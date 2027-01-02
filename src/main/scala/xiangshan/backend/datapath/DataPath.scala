@@ -631,6 +631,11 @@ class DataPath(implicit p: Parameters, params: BackendParams, param: SchdBlockPa
       }
       s1_data.fromIssueBundle(s0.bits) // no src data here
       s1_data.fromIssueDeqOg1PayloadBundle(fromIQDeqOg1Payload(i)(j))
+      if (s1_data.packLoadSource) {
+        val imm = fromIQDeqOg1Payload(i)(j).imm.get
+        val mask = UIntToOH(s0.bits.exuSources.get.head.value)(s1_data.exuParams.numWakeupFromIQ, 1)
+        s1_data.imm.get := Mux(s0.bits.dataSources.head.readImm, imm, Cat(mask, imm(11, 0)))
+      }
       s1_data.rfRen.foreach(x => x.zipWithIndex.foreach{ case(xx, idx) => xx := s0.bits.rfBankRen.get(idx).asUInt.orR })
       // same name, need shift logic, not simple connection
       s1_data.loadDependency.foreach(_ := s0.bits.loadDependency.get.map(_ << 1))

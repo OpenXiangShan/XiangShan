@@ -92,7 +92,12 @@ class BypassNetwork()(implicit p: Parameters, params: BackendParams) extends XSM
   private val forwardOrBypassValidVec3: MixedVec[Vec[Vec[Bool]]] = MixedVecInit(
     fromDPs.map { (x: DecoupledIO[Og1InUop]) =>
       println(s"[BypassNetwork] ${x.bits.exuParams.name} numRegSrc: ${x.bits.exuParams.numRegSrc}")
-      VecInit(x.bits.exuSources.map(_.map(_.toExuOH(x.bits.exuParams))).getOrElse(
+      VecInit(x.bits.exuSources.map(_.zipWithIndex.map { case (src, i) =>
+        val mask = Option.when(i == 0 && x.bits.packLoadSource) {
+          x.bits.imm.get(11 + x.bits.exuParams.numWakeupFromIQ, 12)
+        }
+        src.toExuOH(x.bits.exuParams, mask)
+      }).getOrElse(
         // TODO: remove tmp max 1 for fake HYU1
         VecInit(Seq.fill(x.bits.exuParams.numRegSrc max 1)(VecInit(0.U(params.numExu.W).asBools)))
       ))
@@ -203,9 +208,17 @@ class BypassNetwork()(implicit p: Parameters, params: BackendParams) extends XSM
       println(s"[BypassNetWork] exuIdx = ${exuIdx}")
       println(s"[BypassNetWork] srcIdx = ${srcIdx}")
       val select = forwardOrBypassValidVec3(exuIdx)(srcIdx)
-      // Qualify load producers before reducing the live data bus.
       val direct = exuParm.hasLoadFu && srcIdx == 0
-      val forwardSelect = if (direct) select.map(_ && readForward) else select.toSeq
+      val forwardSelect = if (direct) {
+        // Send only the selector for a live load result. The displacement
+        // still occupies bits 11:0 and fused LUI data is selected above.
+        val loads = params.allExuParams.filter(_.hasLoadFu).map(_.exuIdx)
+        val local = VecInit(loads.map(i => readForward && select(i)))
+        exuInput.bits.imm := Cat(local.asUInt, fromDPs(exuIdx).bits.imm.get(11, 0))
+        select.zipWithIndex.map { case (hit, i) =>
+          if (loads.contains(i)) false.B else hit && readForward
+        }
+      } else select.toSeq
       val originSrc = Mux1H(
         Seq(
           (if (direct) true.B else readForward) -> Mux1H(forwardSelect, forwardDataVec),
@@ -217,7 +230,14 @@ class BypassNetwork()(implicit p: Parameters, params: BackendParams) extends XSM
           readImm        -> (if (exuParm.hasLoadExu && srcIdx == 0) immLoadSrc0.get  else imm)
         )
       )
-      src := originSrc
+      if (exuParm.hasJmpFu && srcIdx == 0) {
+        // A direct jump has no register source. Carry its FTQ PC in the
+        // existing operand so the low target adder starts at the BJU flop.
+        val directJump = FuType.isJump(fuType) && !JumpOpType.jumpUopisjr(fuOpType)
+        src := Mux(directJump, fromDPs(exuIdx).bits.pc.get, originSrc)
+      } else {
+        src := originSrc
+      }
     }
     exuInput.bits.vl.foreach { _ := fromDPs(exuIdx).bits.vl.get }
     exuInput.bits.v0.foreach { _ := fromDPs(exuIdx).bits.v0.get }

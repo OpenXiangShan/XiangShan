@@ -111,7 +111,10 @@ class SSIT(implicit p: Parameters) extends XSModule {
 
   val debug_valid = RegInit(VecInit(Seq.fill(SSITSize)(false.B)))
   val debug_ssid = Reg(Vec(SSITSize, UInt(SSIDWidth.W)))
-  val strictArray = RegInit(VecInit(Seq.fill(SSITSize)(false.B)))
+  // The full SSIT hit still qualifies this hint. Share the strict
+  // wait policy across folded PCs with the same low bits.
+  private def strictIndex(pc: UInt): UInt = pc(SSIDWidth - 1, 0)
+  val strictArray = RegInit(VecInit(Seq.fill(LFSTSize)(false.B)))
   if(!env.FPGAPlatform){
     dontTouch(debug_valid)
     dontTouch(debug_ssid)
@@ -137,7 +140,7 @@ class SSIT(implicit p: Parameters) extends XSModule {
     data_array.io.raddr(i) := io.raddr(i)
     strictReadAddr(i) := io.raddr(i)
     strictReadEnable(i) := io.ren(i)
-    strictReadData(i) := RegEnable(strictArray(strictReadAddr(i)), strictReadEnable(i))
+    strictReadData(i) := RegEnable(strictArray(strictIndex(strictReadAddr(i))), strictReadEnable(i))
 
     // gen result in rename stage
     io.rdata(i).valid := valid_array.io.rdata(i)
@@ -338,9 +341,10 @@ class SSIT(implicit p: Parameters) extends XSModule {
     data_array.io.wen(SSIT_UPDATE_STORE_WRITE_PORT) := false.B
   }
 
-  for (i <- 0 until SSIT_WRITE_PORT_NUM) {
+  // Prefer the load's training event on a strict hint collision.
+  for (i <- (0 until SSIT_WRITE_PORT_NUM).reverse) {
     val writeEnable = RegNext(data_array.io.wen(i), false.B)
-    val writeAddr = RegEnable(data_array.io.waddr(i), data_array.io.wen(i))
+    val writeAddr = RegEnable(strictIndex(data_array.io.waddr(i)), data_array.io.wen(i))
     val writeData = RegEnable(strictWriteData(i), data_array.io.wen(i))
     when(writeEnable && !strictClearTrigger) {
       strictArray(writeAddr) := writeData

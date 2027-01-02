@@ -943,6 +943,10 @@ object Bundles {
     val fuOpType       = FuOpType()
     val selImm         = Option.when(exuParams.needImm)(SelImm())
     val imm            = Option.when(exuParams.needImm)(UInt(exuParams.deqImmTypesMaxLen.W))
+    // The upper immediate is only consumed as the base of a fused LUI.
+    // With other bases, carry a decoded producer mask in the same bits.
+    def packLoadSource: Boolean = exuParams.hasLoadFu && exuParams.numWakeupFromIQ > 0 &&
+      exuParams.numWakeupFromIQ <= exuParams.deqImmTypesMaxLen - 12
     val frm            = Option.when(exuParams.needSrcFrm)(Frm())
     val vm       = Option.when(iqParams.inVfSchd)(Bool())
     val uopIdx   = Option.when(iqParams.inVfSchd)(UopIdx())
@@ -1747,9 +1751,9 @@ object Bundles {
 
     val allExuNum = p(XSCoreParamsKey).backendParams.numExu
 
-    def toExuOH(num: Int, filter: Seq[Int]): Vec[Bool] = {
+    def toExuOH(num: Int, filter: Seq[Int], mask: Option[UInt] = None): Vec[Bool] = {
       require(num == filter.size)
-      val encodedExuOH = UIntToOH(this.value)(num, 1)
+      val encodedExuOH = mask.getOrElse(UIntToOH(this.value)(num, 1))
       val ext = Module(new UIntExtractor(allExuNum, filter))
       ext.io.in := encodedExuOH
       VecInit(ext.io.out.asBools.zipWithIndex.map{ case(out, idx) =>
@@ -1758,8 +1762,11 @@ object Bundles {
       })
     }
 
-    def toExuOH(exuParams: ExeUnitParams): Vec[Bool] = {
-      toExuOH(exuParams.numWakeupFromIQ, exuParams.iqWakeUpSinkPairs.map(x => x.source.getExuParam(p(XSCoreParamsKey).backendParams.allExuParams).exuIdx))
+    def toExuOH(exuParams: ExeUnitParams): Vec[Bool] = toExuOH(exuParams, None)
+
+    def toExuOH(exuParams: ExeUnitParams, mask: Option[UInt]): Vec[Bool] = {
+      val sources = exuParams.iqWakeUpSinkPairs.map(x => x.source.getExuParam(p(XSCoreParamsKey).backendParams.allExuParams).exuIdx)
+      toExuOH(exuParams.numWakeupFromIQ, sources, mask)
     }
 
     def toExuOH(iqParams: IssueBlockParams): Vec[Bool] = {
