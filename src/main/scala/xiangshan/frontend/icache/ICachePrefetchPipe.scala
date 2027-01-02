@@ -266,20 +266,26 @@ class ICachePrefetchPipe(implicit p: Parameters) extends ICacheModule
     RegEnable(d, 0.U.asTypeOf(d), v || s1_mshrValid)
   })
 
-  // assign metaInfo wire to updated value ((sram or reg) + miss)
+  private val s1_readInfo = VecInit(s1_sramValid.zipWithIndex.map { case (valid, i) =>
+    Mux(valid, s1_sramMetaInfo(i), s1_metaInfoReg(i))
+  })
+
+  // Keep miss responses in the held state for later cycles.
   s1_metaInfo.zipWithIndex.foreach { case (info, i) =>
     val (_, newInfo) = updateMetaInfo(
       fromMiss,
       s1_readMetaSetIdx(i),
       s1_pTag,
-      Mux(s1_sramValid(i), s1_sramMetaInfo(i), s1_metaInfoReg(i))
+      s1_readInfo(i)
     )
     info := newInfo
   }
 
   private val s1_sramHits = VecInit(s1_metaInfo.map(_.waymask.orR))
 
-  private val s1_reqMetaInfo = s1_twoPrefetchCase.generateReqMetaInfo(s1_metaInfo)
+  // WayLookup cannot enqueue during a refill. Use the pre-update data
+  // to keep the refill match and invalidation off the tag read path.
+  private val s1_reqMetaInfo = s1_twoPrefetchCase.generateReqMetaInfo(s1_readInfo)
 
   dontTouch(s1_metaInfo)
   dontTouch(s1_reqMetaInfo)

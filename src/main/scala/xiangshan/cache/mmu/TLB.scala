@@ -317,12 +317,26 @@ class TLB(Width: Int, nRespDups: Int = 1, Block: Seq[Boolean], q: TLBParameters)
     val lastCycleRedirect = req_out(i).debug.robIdx.needFlush(RegNext(redirect))
 
     need_clear_need_gpa := false.B
+    def requestGpa: Bool =
+      req_out_v(i) && !p_hit && !(resp_gpa_refill && need_gpa_vpn_hit) && !isOnlys2xlate &&
+        hasGpf(i) && need_gpa === false.B && !io.requestor(i).req_kill &&
+        !isPrefetch && !currentRedirect && !lastCycleRedirect
+
+    // A nonblocking fetch can retry a skipped refill. Ignore the late
+    // flush here even when a cancelled guest fault coincides with a fill.
+    if (q.fetchi && !Block(i)) {
+      when (requestGpa && !need_clear_need_gpa) {
+        maybe_need_gpa_not_allow_refill := true.B
+      }
+    }
     when (!isitlb && need_gpa_robidx.needFlush(redirect) || isitlb && flush_pipe(i) || need_clear_need_gpa){
       need_gpa := false.B
       resp_gpa_refill := false.B
       need_gpa_vpn := 0.U
-    }.elsewhen (req_out_v(i) && !p_hit && !(resp_gpa_refill && need_gpa_vpn_hit) && !isOnlys2xlate && hasGpf(i) && need_gpa === false.B && !io.requestor(i).req_kill && !isPrefetch && !currentRedirect && !lastCycleRedirect) {
-      maybe_need_gpa_not_allow_refill := true.B
+    }.elsewhen (requestGpa) {
+      if (!q.fetchi || Block(i)) {
+        maybe_need_gpa_not_allow_refill := true.B
+      }
       need_gpa_wire := true.B
       need_gpa := true.B
       need_gpa_vpn := get_pn(req_out(i).vaddr)

@@ -200,7 +200,9 @@ class ICacheMainPipe(implicit p: Parameters) extends ICacheModule
     ******************************************************************************
     */
 
-  toData.valid := s0_valid && s1_ready && !s0_flush
+  // BP3 may discard a speculative SRAM read. Only s0_fire captures
+  // the corresponding controls and enables a response in S1.
+  toData.valid := s0_valid && s1_ready && !io.flush
   toData.bits.zipWithIndex.foreach { case (readReq, i) =>
     readReq.valid        := s0_req(i).valid
     readReq.bits.bankSel := s0_req(i).bankSel

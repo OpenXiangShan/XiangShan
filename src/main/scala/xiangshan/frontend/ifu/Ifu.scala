@@ -123,7 +123,9 @@ class Ifu(implicit p: Parameters) extends IfuModule
 
   s0_fire := s0_valid && s1_ready && !s0_flush
 
-  io.fromICache.req.ready := s1_ready || s0_flush
+  // A valid IFU request is already in MainPipe S1, past BP3.
+  // Only redirects that flush IFU S1 need to release backpressure.
+  io.fromICache.req.ready := s1_ready || s1_flush
 
   private val s0_fetchBlock = VecInit(io.fromICache.req.bits.info.map(req => Wire(new FetchBlock).fromICacheReq(req)))
 

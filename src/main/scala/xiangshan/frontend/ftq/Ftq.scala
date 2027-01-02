@@ -210,8 +210,11 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   // BP2/BP3 update the end of a block whose PC was written by BP1.
   private val newBlock = prediction.fire && !redirect.valid && !bpuS2Redirect && !bpuS3Redirect
+  // Separate the BP1 prefetch tap from the queue and backend write
+  // buses. Neither can write during a BP1 bubble.
+  private val writePc = Mux(prediction.valid, prediction.bits.startPc, 0.U.asTypeOf(prediction.bits.startPc))
   when(newBlock) {
-    entryQueue(bpuPtr(0).value).startPc := prediction.bits.startPc
+    entryQueue(bpuPtr(0).value).startPc := writePc
   }
   when((prediction.fire || bpuS2Redirect || bpuS3Redirect) && !redirect.valid) {
     entryQueue(predictionPtr.value).taken       := prediction.bits.taken
@@ -390,7 +393,7 @@ class Ftq(implicit p: Parameters) extends FtqModule
 
   io.toBackend.wen     := newBlock
   io.toBackend.ftqIdx  := bpuPtr(0).value
-  io.toBackend.startPc := prediction.bits.startPc
+  io.toBackend.startPc := writePc
 
   // --------------------------------------------------------------------------------
   // Redirect from backend and IFU
