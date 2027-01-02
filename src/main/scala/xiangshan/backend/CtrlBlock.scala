@@ -117,9 +117,10 @@ class CtrlBlockImp(
   val rename = Module(new Rename)
   val lsqEnqCtrl = Module(new LsqEnqCtrl)
   private def hasRen: Boolean = true
-  // An issued load belongs to an older, already fetched block. It cannot
-  // consume an FTQ entry first written on its PC read cycle.
-  private val pcBypass = Seq.tabulate(numPcMemRead)(i => !pcMemRdIndexes("load").contains(i))
+  // Both issue and replay read an already fetched load. An FTQ write
+  // allocating a new block cannot supply either PC in the same cycle.
+  private val loadReads = pcMemRdIndexes("load") ++ pcMemRdIndexes("redirect")
+  private val pcBypass = Seq.tabulate(numPcMemRead)(i => !loadReads.contains(i))
   private val pcMem = Module(new SyncDataModuleTemplate(
     GuardedPc(), FtqSize, numPcMemRead, 1, "BackendPC", perReadPortBypassEnable = Some(pcBypass), hasRen = hasRen
   ))

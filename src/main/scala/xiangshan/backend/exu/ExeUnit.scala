@@ -143,7 +143,12 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
   }
 
   def acceptCond(input: NewExuInput): Seq[Bool] = {
-    input.params.fuConfigs.map(_.fuSel(input))
+    // Dedicated branch units receive a one-hot jump or branch type.
+    // Decode the selected bit without comparing unrelated type bits.
+    val configs = input.params.fuConfigs
+    if (configs.forall(c => c.isBrh || c.isJmp)) {
+      configs.map(c => (input.ctrl.fuType & c.fuType.U).orR)
+    } else configs.map(_.fuSel(input))
   }
 
   val in1ToN = Module(new Dispatcher(new NewExuInput(exuParams), funcUnits.length, acceptCond))
@@ -441,6 +446,9 @@ class ExeUnitImp(implicit p: Parameters, val exuParams: ExeUnitParams) extends X
     if (bjus.size == funcUnits.size) {
       val ctrl = io.in.bits.ctrl
       io.out.bits.toRob.bits.robIdx := io.in.bits.robIdx
+      // The two zero-latency units already gate redirects with input valid.
+      io.out.bits.toRob.valid := io.in.valid
+      io.out.bits.redirect.get.valid := bjus.map(_.io.out.bits.res.redirect.get.valid).reduce(_ || _)
       val redirect = io.out.bits.redirect.get.bits
       redirect.robIdx := io.in.bits.robIdx
       redirect.ftqIdx := ctrl.ftqIdx.get

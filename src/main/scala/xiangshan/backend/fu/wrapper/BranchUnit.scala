@@ -23,10 +23,14 @@ class AddrAddModule(implicit p: Parameters) extends XSModule {
   })
   val immMinWidth = FuConfig.BrhCfg.immType.map(x => x.len).max
   print(s"[Branch]: immMinWidth = $immMinWidth\n")
-  io.target := SignExt(Mux(io.taken,
-    io.pcExtend + SignExt(io.imm(immMinWidth + 2, 0), VAddrBits + 2),
-    io.pcExtend + io.nextPcOffset
-  ), XLEN)
+  // Split the fall-through at the offset width so the branch decision
+  // selects completed addresses, without entering the carry chain.
+  private val n = io.nextPcOffset.getWidth
+  private val lo = io.pcExtend(n - 1, 0) +& io.nextPcOffset
+  private val high = io.pcExtend(io.pcExtend.getWidth - 1, n) + lo(n)
+  private val fallThrough = Cat(high, lo(n - 1, 0))
+  private val takenTarget = io.pcExtend + SignExt(io.imm(immMinWidth + 2, 0), VAddrBits + 2)
+  io.target := SignExt(Mux(io.taken, takenTarget, fallThrough), XLEN)
 }
 
 class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
