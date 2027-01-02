@@ -174,7 +174,14 @@ class TLB(Width: Int, nRespDups: Int = 1, q: TLBParameters)(implicit p: Paramete
   val entries = Module(new TlbStorageWrapper(Width, q, nRespDups))
   entries.io.base_connect(sfence, csr, csr.satp)
   if (q.outReplace) { io.replace <> entries.io.replace }
-  val pfClear = if (q.fetchi) Cat(flush_pipe).orR else Mux(need_gpa, need_gpa_robidx.needFlush(redirect), redirect.valid && !need_gpa_wire)
+  // Only a redirect at the ROB head may clear page-fault entries: a redirect
+  // from a younger instruction must not clear an entry an older load/store
+  // is still waiting for, or repeated younger redirects can livelock it.
+  val pfClear = if (q.fetchi) Cat(flush_pipe).orR else Mux(
+    need_gpa,
+    need_gpa_robidx.needFlush(redirect),
+    redirect.valid && !need_gpa_wire && redirect.bits.robIdx.isNotAfterSlot(io.robPendingPtr)
+  )
   entries.io.pfClear := pfClear
   entries.io.w_apply(refill, ptw.resp.bits)
   for (i <- 0 until Width) {
