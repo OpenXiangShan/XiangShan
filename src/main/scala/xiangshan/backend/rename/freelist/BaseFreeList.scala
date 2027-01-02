@@ -61,16 +61,19 @@ abstract class BaseFreeList(
     }
   }
 
-  val lastCycleRedirect = RegNext(RegNext(io.redirect))
-  val lastCycleSnpt = RegNext(RegNext(io.snpt, 0.U.asTypeOf(io.snpt)))
+  val prevCycleRedirect = RegNext(io.redirect, false.B)
+  val lastCycleRedirect = RegNext(prevCycleRedirect, false.B)
+  val prevCycleSnpt = RegNext(io.snpt, 0.U.asTypeOf(io.snpt))
+  val lastCycleSnpt = RegNext(prevCycleSnpt, 0.U.asTypeOf(io.snpt))
 
   val headPtr = RegInit(FreeListPtr(false, 0))
   val headPtrOH = RegInit(1.U(size.W))
   val archHeadPtr = RegInit(FreeListPtr(false, 0))
   XSError(headPtr.toOH =/= headPtrOH, p"wrong one-hot reg between $headPtr and $headPtrOH")
   val headPtrOHShift = CircularShift(headPtrOH)
-  // may shift [0, RenameWidth] steps
-  val headPtrOHVec = VecInit.tabulate(RenameWidth + 1)(headPtrOHShift.left)
+  val maxAllocWidth = RenameWidth max commitWidth
+  // may shift [0, max(RenameWidth, commitWidth)] steps (normal alloc or walk)
+  val headPtrOHVec = VecInit.tabulate(maxAllocWidth + 1)(headPtrOHShift.left)
 
   val snapshots = SnapshotGenerator(headPtr, io.snpt.snptEnq, io.snpt.snptDeq, io.redirect, io.snpt.flushVec)
 
