@@ -489,35 +489,30 @@ class VecIssueQueue(
     sink = out.toWbFuBusyTable.intWbFuBusyTableIn,
     wbPortIds = param.intWbPortIds,
     deqWbPortIds = param.exuParams.map(_.getGpWriteCfg.map(_.port)),
-    deqWen = out.deq.map(_.bits.gpWen),
     deq = out.deq,
   )
   connectWbFuBusyTableIn(
     sink = out.toWbFuBusyTable.fpWbFuBusyTableIn,
     wbPortIds = param.fpWbPortIds,
     deqWbPortIds = param.exuParams.map(_.getFpWriteCfg.map(_.port)),
-    deqWen = out.deq.map(_.bits.fpWen),
     deq = out.deq,
   )
   connectWbFuBusyTableIn(
     sink = out.toWbFuBusyTable.vpWbFuBusyTableIn,
     wbPortIds = param.vpWbPortIds,
     deqWbPortIds = param.exuParams.map(_.getVpWriteCfg.map(_.port)),
-    deqWen = out.deq.map(_.bits.vpWen),
     deq = out.deq,
   )
   connectWbFuBusyTableIn(
     sink = out.toWbFuBusyTable.v0WbFuBusyTableIn,
     wbPortIds = param.v0WbPortIds,
     deqWbPortIds = param.exuParams.map(_.getV0WriteCfg.map(_.port)),
-    deqWen = out.deq.map(_.bits.v0Wen),
     deq = out.deq,
   )
   connectWbFuBusyTableIn(
     sink = out.toWbFuBusyTable.vlWbFuBusyTableIn,
     wbPortIds = param.vlWbPortIds,
     deqWbPortIds = param.exuParams.map(_.getVlWriteCfg.map(_.port)),
-    deqWen = out.deq.map(_.bits.vlWen),
     deq = out.deq,
   )
   out.canAccept := PopCount(fastEntries.map(!_.valid)) >= 2.U
@@ -826,11 +821,16 @@ object VecIssueQueue {
     val validNum: UInt = UInt(log2Ceil(param.numEntry + 1).W)
   }
 
+  // An Exu has a single output, so a uop occupies its write-back slot whatever
+  // register files it writes. Reserve the slot in every busy table the Exu
+  // writes, not only the one selected by the uop's wen, so that uops writing
+  // different register files (e.g. vfmv.f.s after vfmin.vv on VFEX0) cannot
+  // write back in the same cycle. Each write-back port has at most one vector
+  // Exu (checked in VecRegionModule), so this only constrains the issuing Exu.
   def connectWbFuBusyTableIn(
     sink: Option[WbFuBusyTable.In],
     wbPortIds: Seq[Int],
     deqWbPortIds: Seq[Option[Int]],
-    deqWen: Seq[Bool],
     deq: Seq[ValidIO[Deq]],
   ): Unit = {
     final case class WbIssueMatch(valid: Bool, slot: UInt)
@@ -842,9 +842,9 @@ object VecIssueQueue {
 
     sink.foreach { in =>
       in.fromIssueQueue.zip(wbPortIds).foreach { case (portIn, portId) =>
-        val matches = matchedDeqOps(portId).map { case (deqPort, deqIdx) =>
+        val matches = matchedDeqOps(portId).map { case (deqPort, _) =>
           val isNonFixedLatFu = FuType.FuTypeOrR(deqPort.bits.fuType, FuType.vidiv, FuType.vfdiv)
-          val valid = deqPort.valid && deqWen(deqIdx) && !isNonFixedLatFu
+          val valid = deqPort.valid && !isNonFixedLatFu
           val slot = WbFuBusyTable.writebackSlot(deqPort.bits.latency, busyTableInsertLatencyOffset)
           WbIssueMatch(valid, slot)
         }
@@ -867,9 +867,9 @@ object VecIssueQueue {
       }
 
       in.fromIssueQueueNonFixedLatFu.zip(wbPortIds).foreach { case (portIn, portId) =>
-        val matches = matchedDeqOps(portId).map { case (deqPort, deqIdx) =>
+        val matches = matchedDeqOps(portId).map { case (deqPort, _) =>
           val isNonFixedLatFu = FuType.FuTypeOrR(deqPort.bits.fuType, FuType.vidiv, FuType.vfdiv)
-          deqPort.valid && deqWen(deqIdx) && isNonFixedLatFu
+          deqPort.valid && isNonFixedLatFu
         }
 
         portIn := false.B
