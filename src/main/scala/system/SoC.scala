@@ -35,7 +35,7 @@ import freechips.rocketchip.diplomacy.{AddressSet, IdRange, InModuleBody, LazyMo
 import freechips.rocketchip.interrupts.{IntSourceNode, IntSourcePortSimple}
 import freechips.rocketchip.regmapper.{RegField, RegFieldDesc, RegFieldGroup}
 import freechips.rocketchip.tilelink._
-import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSource, AsyncBundle}
+import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSink, AsyncQueueSource, AsyncBundle}
 import top.BusPerfMonitor
 import xiangshan.backend.fu.{MemoryRange, PMAConfigEntry, PMAConst}
 import xiangshan.{DebugOptionsKey, PMParameKey, XSTileKey}
@@ -590,7 +590,10 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
 
   // instance timer
   val timer = LazyModule(new TIMER(TIMERParams(IsSelfTest = true, soc.TIMERRange.base), 8))
-  val debugModule = LazyModule(new DebugModule(NumCores)(p))
+  // A hart cannot reset independently while its CHI async bridge is active.
+  val debugModule = LazyModule(new DebugModule(NumCores)(p.alter((site, _, up) => {
+    case DebugModuleKey if site(top.XSTopAsyncSoCKey) => up(DebugModuleKey).map(_.copy(hasHartResets = false))
+  })))
   private val hasSeperateBus = SeperateBus != top.SeperatedBusType.NONE
   val SepTLXbarOpt = Option.when(hasSeperateBus)(TLXbar())
   if (enableCHI) {
@@ -647,10 +650,12 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
     val pll0_lock = IO(Input(Bool()))
     val pll0_ctrl = IO(Output(Vec(6, UInt(32.W))))
     val cacheable_check = IO(new TLPMAIO)
-    val clintTime = IO(EnableClintAsyncBridge match {
+    private val asyncSoC = p(top.XSTopAsyncSoCKey)
+    val clintTime = Option.unless(asyncSoC)(IO(EnableClintAsyncBridge match {
       case Some(param) => new AsyncBundle(UInt(64.W), param)
-      case None => (ValidIO(UInt(64.W)))
-    })
+      case None => ValidIO(UInt(64.W))
+    }))
+    val socClintTime = Option.when(asyncSoC)(IO(ValidIO(UInt(64.W))))
     val scntIO = IO(new Bundle {
       val update_en = Input(Bool())
       val update_value = Input(UInt(timeWidth.W))
@@ -686,18 +691,28 @@ class MemMisc()(implicit p: Parameters) extends BaseSoC
     val pll_lock = RegNext(next = pll0_lock, init = false.B)
 
     // timer instance
-    EnableClintAsyncBridge match {
-      case Some(param) =>
-        withClockAndReset(rtc_clock, rtc_reset) {
-          val time_source = Module(new AsyncQueueSource(UInt(64.W), param))
-          time_source.io.enq.valid := syscnt.module.io.time.valid
-          time_source.io.enq.bits := syscnt.module.io.time.bits
-          clintTime <> time_source.io.async
-        }
-      case None =>
-        clintTime <> syscnt.module.io.time
+    if (EnableClintAsyncBridge.isDefined) {
+      val param = EnableClintAsyncBridge.get
+      val time_source = withClockAndReset(rtc_clock, rtc_reset) {
+        Module(new AsyncQueueSource(UInt(64.W), param))
+      }
+      time_source.io.enq.valid := syscnt.module.io.time.valid
+      time_source.io.enq.bits := syscnt.module.io.time.bits
+      if (asyncSoC) {
+        // Terminate the RTC crossing here; XSTop forwards SoC time to the cores.
+        time_source.suggestName("timer_time_source")
+        val timer_time_sink = Module(new AsyncQueueSink(UInt(64.W), param))
+        timer_time_sink.io.async <> time_source.io.async
+        timer_time_sink.io.deq.ready := true.B
+        socClintTime.get.valid := timer_time_sink.io.deq.valid
+        socClintTime.get.bits := timer_time_sink.io.deq.bits
+      } else {
+        clintTime.get <> time_source.io.async
+      }
+    } else {
+      clintTime.get <> syscnt.module.io.time
     }
-    timer.module.io.time <> syscnt.module.io.time
+    timer.module.io.time := socClintTime.getOrElse(syscnt.module.io.time)
     timer.module.io.hartId := 0.U
 
     // instance syscnt

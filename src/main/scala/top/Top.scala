@@ -26,8 +26,8 @@ import utils._
 import utility._
 import utility.sram.SramBroadcastBundle
 import huancun.{HCCacheParameters, HCCacheParamsKey, HuanCun, PrefetchRecv, TPmetaResp}
-import coupledL2.EnableCHI
-import coupledL2.tl2chi.CHILogger
+import coupledL2.{EnableCHI, L2ParamKey}
+import coupledL2.tl2chi.{CHIAsyncBridgeSink, CHIAsyncBridgeSource, CHILogger, PortIO}
 import openLLC.{OpenLLC, OpenLLCParamKey, OpenNCB}
 import openLLC.TargetBinder._
 import cc.xiangshan.openncb._
@@ -42,12 +42,14 @@ import freechips.rocketchip.tilelink._
 import freechips.rocketchip.interrupts._
 import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.jtag.JTAGIO
-import freechips.rocketchip.util.{AsyncQueueParams, AsyncQueueSink}
-import chisel3.experimental.annotate
+import freechips.rocketchip.util.{AsyncQueueSink, AsyncQueueSource, AsyncResetSynchronizerShiftReg}
+import chisel3.experimental.{annotate, noPrefix}
 import sifive.enterprise.firrtl.NestedPrefixModulesAnnotation
 
 import scala.collection.mutable.Map
 import difftest.gateway.Gateway
+
+case object XSTopAsyncSoCKey extends Field[Boolean](false)
 
 abstract class BaseXSSoc()(implicit p: Parameters) extends LazyModule
   with HasSoCParameter
@@ -90,6 +92,14 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
   require(!p(SoCParamsKey).EnableColdReset,
     "EnableColdReset requires XSNoCTop or XSNoCDiffTop; XSTop/XSTileDiffTop simulation is not supported")
   private val useExternalLLC = p(UseExternalLLCKey)
+  private val useCHIAsyncBridge = p(XSTopAsyncSoCKey)
+  if (useCHIAsyncBridge) {
+    require(EnableCHIAsyncBridge.isDefined, "--async-soc requires CHI and the CHI async bridge")
+    require(EnableClintAsyncBridge.isDefined, "--async-soc requires the CLINT async bridge")
+    require(soc.IMSICParams.EnableImsicAsyncBridge, "--async-soc requires the IMSIC async bridge")
+    require(soc.L3CacheParamsOpt.isEmpty, "--async-soc does not support HuanCun L3")
+    require(SeperateBus == SeperatedBusType.NONE, "--async-soc does not support a separate TileLink bus")
+  }
   require(!useExternalLLC || enableCHI, "External LLC requires CHI")
 
   val nocMisc = if (enableCHI) Some(LazyModule(new MemMisc())) else None
@@ -103,12 +113,17 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 
   println(s"FPGASoC cores: $NumCores banks: $L3NBanks block size: $L3BlockSize bus size: $L3OuterBusWidth")
 
-  val core_with_l2 = tiles.map(coreParams =>
+  val core_with_l2 = tiles.map { coreParams =>
+    // Copy once per tile: CDE lookups must share the mutable backend parameters.
+    val tileParams = if (useCHIAsyncBridge) {
+      coreParams.copy(L2CacheParamsOpt = coreParams.L2CacheParamsOpt.map(_.copy(txSourceReady = true)))
+    } else coreParams
     LazyModule(new XSTile()(p.alter((site, here, up) => {
-      case XSCoreParamsKey => coreParams
+      case XSCoreParamsKey => tileParams
+      case L2ParamKey if useCHIAsyncBridge => up(L2ParamKey).copy(txSourceReady = true)
       case PerfCounterOptionsKey => up(PerfCounterOptionsKey).copy(perfDBHartID = coreParams.HartId)
     })))
-  )
+  }
 
   val l3cacheOpt = soc.L3CacheParamsOpt.map(l3param =>
     LazyModule(new HuanCun()(new Config((_, _, _) => {
@@ -225,12 +240,41 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     }
   }
 
+  // Register combinational interrupts before crossing: shared PLIC, per-hart TIMER and BEU.
+  val socPlicIntLaunch = Option.when(useCHIAsyncBridge)(LazyModule(new IntBuffer(1, cdc = false)))
+  socPlicIntLaunch.foreach(_.node :*= misc.plic.intnode)
+
+  val coreAsyncIntBuffers: Seq[Seq[IntBuffer]] = core_with_l2.zipWithIndex.map { case (core, i) =>
+    if (useCHIAsyncBridge) {
+      def coreCdc(name: String) =
+        LazyModule(new IntBuffer(3, cdc = true)).suggestName(s"core_int_cdc_${i}_$name")
+
+      val timerLaunch = LazyModule(new IntBuffer(1, cdc = false))
+      val clint = coreCdc("clint")
+      val plic = coreCdc("plic")
+      val debug = coreCdc("debug")
+      val nmi = coreCdc("nmi")
+      core.clint_int_node := clint.node := timerLaunch.node := misc.timer.intnode
+      core.plic_int_node :*= plic.node :*= socPlicIntLaunch.get.node
+      core.debug_int_node := debug.node := misc.debugModule.debug.dmOuter.dmOuter.intnode
+      core.nmi_int_node := nmi.node := nmiIntNode
+
+      // BEU crosses in the opposite direction: launch on the tile clock, receive on socClock.
+      val beuLaunch = LazyModule(new IntBuffer(1, cdc = false)).suggestName(s"core_int_cdc_${i}_beu_launch")
+      val beu = LazyModule(new IntBuffer(3, cdc = true)).suggestName(s"soc_beu_cdc_$i")
+      misc.plic.intnode := beu.node := beuLaunch.node := core.beu_int_source
+      Seq(clint, plic, debug, nmi, beuLaunch)
+    } else {
+      core.clint_int_node := misc.timer.intnode
+      core.plic_int_node :*= misc.plic.intnode
+      core.debug_int_node := misc.debugModule.debug.dmOuter.dmOuter.intnode
+      core.nmi_int_node := nmiIntNode
+      misc.plic.intnode := IntBuffer() := core.beu_int_source
+      Seq.empty
+    }
+  }
+
   for (i <- 0 until NumCores) {
-    core_with_l2(i).clint_int_node := misc.timer.intnode
-    core_with_l2(i).plic_int_node :*= misc.plic.intnode
-    core_with_l2(i).debug_int_node := misc.debugModule.debug.dmOuter.dmOuter.intnode
-    core_with_l2(i).nmi_int_node := nmiIntNode
-    misc.plic.intnode := IntBuffer() := core_with_l2(i).beu_int_source
     if (!enableCHI) {
       misc.peripheral_ports.get(i) := core_with_l2(i).tl_uncache
     }
@@ -331,6 +375,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
 
     val io = IO(new Bundle {
       val clock = Input(Clock())
+      val soc_async_clock = Option.when(useCHIAsyncBridge)(Input(Clock()))
       val reset = Input(AsyncReset())
       val sram_config = Input(UInt(16.W))
       val extIntrs = Input(UInt(NrExtIntr.W))
@@ -369,10 +414,16 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       })
     })
 
+    val socClock = io.soc_async_clock.getOrElse(io.clock)
     val reset_sync = withClockAndReset(io.clock, io.reset) { ResetGen() }
+    val socResetSync = io.soc_async_clock.fold(reset_sync) { clk =>
+      withClockAndReset(clk, io.reset) { ResetGen() }
+    }
+    // Synchronous LLC and bus interfaces still use the raw reset.
+    val socReset: Reset = if (useCHIAsyncBridge) socResetSync else io.reset
     val jtag_reset_sync = withClockAndReset(io.systemjtag.jtag.TCK, io.systemjtag.reset) { ResetGen() }
     val chi_openllc_opt = Option.when(enableCHI && !useExternalLLC) {
-      withClockAndReset(io.clock, io.reset) {
+      withClockAndReset(socClock, socReset) {
         Module(new OpenLLC()(p.alter((site, here, up) => {
           case OpenLLCParamKey => soc.OpenLLCParamsOpt.get.copy(
             hartIds = tiles.map(_.HartId),
@@ -382,14 +433,20 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       }
     }
     chi_extllc_opt.foreach { externalLLC =>
-      externalLLC.module.io.clock := io.clock
-      externalLLC.module.io.reset := io.reset.asBool
+      externalLLC.module.io.clock := socClock
+      externalLLC.module.io.reset := socReset.asBool
     }
     memory.viewAs[AXI4Bundle] <> misc.memory.elements.head._2
 
     // override LazyRawModuleImp's clock and reset
-    childClock := io.clock
-    childReset := reset_sync
+    childClock := socClock
+    childReset := socResetSync
+
+    // Each tile and its interrupt buffers share a clock and a single reset stage.
+    val coreDomains = core_with_l2.zip(coreAsyncIntBuffers).map { case (core, buffers) =>
+      core.module +: buffers.map(_.module)
+    }
+    coreDomains.flatten.foreach(_.clock := io.clock)
 
     // output
     io.debug_reset := misc.module.debug_module_io.debugIO.ndreset
@@ -447,29 +504,50 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
     misc.module.scntIO.stop_en := false.B
     misc.module.rtc_clock := io.rtc_clock // syscnt clock
     misc.module.rtc_reset := ref_reset_sync.asAsyncReset
-    misc.module.bus_clock := io.clock
-    misc.module.bus_reset := io.reset
+    misc.module.bus_clock := socClock
+    misc.module.bus_reset := socReset.asAsyncReset
 
     val clintTime = WireInit(0.U.asTypeOf(ValidIO(UInt(64.W))))
     EnableClintAsyncBridge match {
       case Some(param) =>
         val time_sink = withClockAndReset(core_with_l2.head.module.clock, core_with_l2.head.module.reset)(Module(new AsyncQueueSink(UInt(64.W), param)))
-        time_sink.io.async <> misc.module.clintTime
+        if (useCHIAsyncBridge) {
+          val clint_time_source = withClockAndReset(socClock, socResetSync) {
+            Module(new AsyncQueueSource(UInt(64.W), param))
+          }
+          clint_time_source.io.enq.valid := misc.module.socClintTime.get.valid
+          clint_time_source.io.enq.bits := misc.module.socClintTime.get.bits
+          time_sink.io.async <> clint_time_source.io.async
+        } else {
+          time_sink.io.async <> misc.module.clintTime.get
+        }
         time_sink.io.deq.ready := true.B
         clintTime.valid := time_sink.io.deq.valid
         clintTime.bits  := time_sink.io.deq.bits
       case None =>
-       clintTime := misc.module.clintTime
+        clintTime := misc.module.clintTime.get
     }
 
     for ((core, i) <- core_with_l2.zipWithIndex) {
+      def syncImsic(src: aia.MSITransBundle, dst: ValidIO[UInt], name: String): Unit = {
+        if (useCHIAsyncBridge) withClockAndReset(core.module.clock, core.module.reset) {
+          // Partition constraints refer to the synchronizer without a vldSync_ prefix.
+          val vldSync = noPrefix {
+            AsyncResetSynchronizerShiftReg(src.vld_req, 3, 0, Some(s"core_imsic_cdc_${i}_$name"))
+          }
+          dst.valid := RegNext(vldSync, false.B)
+          dst.bits := RegEnable(src.data, vldSync)
+        } else {
+          dst.valid := src.vld_req
+          dst.bits := src.data
+        }
+      }
+
       core.module.io.hartId := i.U
-      core.module.io.msiInfo.valid := imsic_bus_tops(i).module.msiio.vld_req
-      core.module.io.msiInfo.bits := imsic_bus_tops(i).module.msiio.data
+      syncImsic(imsic_bus_tops(i).module.msiio, core.module.io.msiInfo, "msi")
       imsic_bus_tops(i).module.msiio.vld_ack := core.module.io.msiAck
       imsic_bus_tops(i).module.teemsiio zip core.module.io.teemsiInfo foreach { case (teemsiio, teemsiInfo) =>
-        teemsiInfo.valid := teemsiio.vld_req
-        teemsiInfo.bits := teemsiio.data
+        syncImsic(teemsiio, teemsiInfo, "teemsi")
       }
       imsic_bus_tops(i).module.teemsiio zip core.module.io.teemsiAck foreach { case (teemsiio, teemsiAck) =>
         teemsiio.vld_ack := teemsiAck
@@ -494,7 +572,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       core.module.io.dft_reset.foreach(dontTouch(_) := DontCare)
       core.module.io.reset_vector := io.riscv_rst_vec(i)
       core.module.io.reset_mtvec.foreach(_ := io.riscv_rst_mtvec.get(i))
-      core.module.io.lcrdy.foreach { lcrdy =>
+      if (!useCHIAsyncBridge) core.module.io.lcrdy.foreach { lcrdy =>
         lcrdy.req.rdy := true.B
         lcrdy.dat.rdy := true.B
         lcrdy.rsp.rdy := true.B
@@ -502,10 +580,32 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       }
     }
 
-    withClockAndReset(io.clock, io.reset) {
+    val downstreamCHI: Seq[PortIO] = if (enableCHI) {
+      core_with_l2.zipWithIndex.map { case (core, i) =>
+        val coreCHI = core.module.io.chi.get
+        if (useCHIAsyncBridge) {
+          val param = EnableCHIAsyncBridge.get
+          val source = withClockAndReset(io.clock, reset_sync)(Module(new CHIAsyncBridgeSource(param)))
+          val sink = withClockAndReset(socClock, socResetSync)(Module(new CHIAsyncBridgeSink(param)))
+          source.suggestName(s"chi_async_source_$i")
+          sink.suggestName(s"chi_async_sink_$i")
+
+          val coreLcrdy = core.module.io.lcrdy.getOrElse {
+            throw new IllegalStateException(s"--async-soc requires core_$i to expose io.lcrdy (txSourceReady=true)")
+          }
+          source.io.enq <> coreCHI
+          sink.io.async <> source.io.async
+          coreLcrdy <> source.io.lcrdy
+          sink.io.powerAck.QREQ := false.B
+          sink.io.deq
+        } else coreCHI
+      }
+    } else Seq.empty
+
+    withClockAndReset(socClock, socReset) {
       if (enableCHI && useExternalLLC) {
         for ((core, i) <- core_with_l2.zipWithIndex) {
-          val coreCHI = core.module.io.chi.get
+          val coreCHI = downstreamCHI(i)
           val extLLCLogger = CHILogger(s"L2[${i}]_ExtLLC", true)
           val extLLCRN = chi_extllc_opt.get.module.io.rn(i)
           dontTouch(coreCHI)
@@ -516,7 +616,7 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       } else if (enableCHI) {
         val llcRouteId = NumCores * 2
         for ((core, i) <- core_with_l2.zipWithIndex) {
-          val coreCHI = core.module.io.chi.get
+          val coreCHI = downstreamCHI(i)
           val mmioLogger = CHILogger(s"L2[${i}]_MMIO", true)
           val llcLogger = CHILogger(s"L2[${i}]_LLC", true)
           val mmioRouteId = NumCores + i
@@ -540,11 +640,17 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
           openLLC.io.sn.connect(memLogger.io.up)
           chi_llcBridge_opt.get.module.io.chi.connect(memLogger.io.down)
           openLLC.io.nodeID := llcRouteId.U
-          openLLC.io.debugTopDown.robHeadPaddr := core_with_l2.map(_.module.io.debugTopDown.robHeadPaddr)
-          core_with_l2.zip(openLLC.io.debugTopDown.addrMatch).foreach { case (tile, l3Match) =>
-            tile.module.io.debugTopDown.l3MissMatch := l3Match
+          // The address-based TopDown monitor requires a shared clock.
+          val topDown = openLLC.io.debugTopDown
+          if (useCHIAsyncBridge) {
+            topDown.robHeadPaddr := 0.U.asTypeOf(topDown.robHeadPaddr)
+          } else {
+            topDown.robHeadPaddr := core_with_l2.map(_.module.io.debugTopDown.robHeadPaddr)
           }
-          core_with_l2.foreach(_.module.io.l3Miss := openLLC.io.l3Miss)
+          core_with_l2.zip(topDown.addrMatch).foreach { case (tile, l3Match) =>
+            tile.module.io.debugTopDown.l3MissMatch := (if (useCHIAsyncBridge) false.B else l3Match)
+            tile.module.io.l3Miss := (if (useCHIAsyncBridge) false.B else openLLC.io.l3Miss)
+          }
         }
       }
     }
@@ -593,12 +699,17 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       }
     }
 
-    misc.module.debug_module_io.resetCtrl.hartIsInReset := core_with_l2.map(_.module.io.hartIsInReset)
-    misc.module.debug_module_io.clock := io.clock
-    misc.module.debug_module_io.reset := reset_sync
+    misc.module.debug_module_io.resetCtrl.hartIsInReset := core_with_l2.zipWithIndex.map { case (core, i) =>
+      val inReset = core.module.io.hartIsInReset
+      if (!useCHIAsyncBridge) inReset else withClockAndReset(socClock, socResetSync) {
+        AsyncResetSynchronizerShiftReg(inReset, 3, 1, Some(s"soc_hart_reset_cdc_$i"))
+      }
+    }
+    misc.module.debug_module_io.clock := socClock
+    misc.module.debug_module_io.reset := socResetSync
 
     misc.module.debug_module_io.debugIO.reset := misc.module.reset
-    misc.module.debug_module_io.debugIO.clock := io.clock
+    misc.module.debug_module_io.debugIO.clock := socClock
     // TODO: delay 3 cycles?
     misc.module.debug_module_io.debugIO.dmactiveAck := misc.module.debug_module_io.debugIO.dmactive
     // jtag connector
@@ -610,16 +721,20 @@ class XSTop()(implicit p: Parameters) extends BaseXSSoc()
       x.version     := io.systemjtag.version
     }
 
-    withClockAndReset(io.clock, reset_sync) {
+    withClockAndReset(socClock, socResetSync) {
       // Modules are reset one by one
-      // reset ----> SYNC --> {SoCMisc, L3 Cache, Cores}
+      // reset ----> SYNC --> {SoCMisc, L3 Cache}
       val resetChain = Seq(Seq(misc.module) ++ l3cacheOpt.map(_.module))
-      ResetGen(resetChain, reset_sync, !debugOpts.ResetGen)
-      // Ensure that cores could be reset when DM disable `hartReset` or l3cacheOpt.isEmpty.
-      val dmResetReqVec = misc.module.debug_module_io.resetCtrl.hartResetReq.getOrElse(0.U.asTypeOf(Vec(core_with_l2.map(_.module).length, Bool())))
+      ResetGen(resetChain, socResetSync, !debugOpts.ResetGen)
+    }
+    withClockAndReset(io.clock, reset_sync) {
+      val hartResetReq = misc.module.debug_module_io.resetCtrl.hartResetReq
+      require(!useCHIAsyncBridge || hartResetReq.isEmpty, "--async-soc requires per-hart debug reset to be disabled")
+      val dmResetReqVec = hartResetReq.getOrElse(0.U.asTypeOf(Vec(NumCores, Bool())))
       val syncResetCores = if(l3cacheOpt.nonEmpty) l3cacheOpt.map(_.module).get.reset.asBool else misc.module.reset.asBool
-      (core_with_l2.map(_.module)).zip(dmResetReqVec).map { case(core, dmResetReq) =>
-        ResetGen(Seq(Seq(core)), (syncResetCores || dmResetReq).asAsyncReset, !debugOpts.ResetGen)
+      // Reset release from socClock must be synchronized even in simulation.
+      coreDomains.zip(dmResetReqVec).foreach { case (domain, dmResetReq) =>
+        ResetGen(Seq(domain), (syncResetCores || dmResetReq).asAsyncReset, !debugOpts.ResetGen && !useCHIAsyncBridge)
       }
     }
 
@@ -636,7 +751,7 @@ class XSTileDiffTop(implicit p: Parameters) extends XSTop {
     override def cpuName: Option[String] = Some("XIANGSHAN_KMHV2")
     override protected def implicitClock: Clock = io.clock
     override protected def implicitReset: Reset = io.reset
-    override def difftestMemIO: Option[DifftestMemIO] = Some(DifftestMemIO(memory))
+    override def difftestMemIO: Option[DifftestMemIO] = Some(DifftestMemIO(memory, socClock = io.soc_async_clock))
   }
   override lazy val module = new XSTileDiffTopImp(this)
 }
