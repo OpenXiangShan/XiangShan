@@ -42,7 +42,13 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   val taken = TraceRTLChoose(dataModule.io.taken, io.in.bits.ctrl.tracertlInfo.get.isTaken)
   val mispredict = TraceRTLChoose(dataModule.io.mispredict, dataModule.io.predTaken =/= taken)
 
-  val pcExtend = io.instrAddrTransType.get.extend(io.in.bits.data.pc.get, VAddrBits + 2)
+  // TraceRTL frontend sign-guards predicted targets (traceGuardedPc) and does not model
+  // translation mode, so sign-extend the PC there too; otherwise a bare/guest zero-extension
+  // would mismatch the predicted guard bit and spuriously redirect upper-half branches.
+  val pcExtend = TraceRTLChoose(
+    io.instrAddrTransType.get.extend(io.in.bits.data.pc.get, VAddrBits + 2),
+    SignExt(io.in.bits.data.pc.get, VAddrBits + 2)
+  )
   addModule.io.pcExtend := pcExtend
   addModule.io.imm := io.in.bits.data.imm // imm
   addModule.io.taken := taken
@@ -53,7 +59,7 @@ class BranchUnit(cfg: FuConfig)(implicit p: Parameters) extends FuncUnit(cfg) {
   io.in.ready := io.out.ready
 
   val brhPredictTarget = io.in.bits.ctrl.predictInfo.get.target
-  val brhRealTarget = addModule.io.target(VAddrData().dataWidth - 1, 0)
+  val brhRealTarget = addModule.io.target(GuardedVAddrBits - 1, 0)
   val targetWrong = dataModule.io.predTaken && taken && (brhRealTarget =/= brhPredictTarget)
   val isMisPred = mispredict || targetWrong
   io.out.bits.res.data := 0.U

@@ -68,7 +68,7 @@ class PcToDataPathIO(params: BackendParams)(implicit p: Parameters) extends XSBu
   val fromDataPathFtqPtr = Input(Vec(params.numPcMemReadPort, new FtqPtr))
   val fromDataPathFtqOffset = Input(Vec(params.numPcMemReadPort, UInt(FetchBlockInstOffsetWidth.W)))
   //Target PC
-  val toDataPathTargetPC = Output(Vec(params.numTargetReadPort, UInt(VAddrData().dataWidth.W)))
+  val toDataPathTargetPC = Output(Vec(params.numTargetReadPort, UInt(GuardedVAddrBits.W)))
   //PC
   val toDataPathPC = Output(Vec(params.numPcMemReadPort, UInt(VAddrData().dataWidth.W)))
 }
