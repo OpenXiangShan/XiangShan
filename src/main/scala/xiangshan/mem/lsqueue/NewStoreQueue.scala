@@ -1072,7 +1072,9 @@ abstract class PhysicalStoreQueueBase(implicit p: Parameters) extends LSQModule 
         }
       }
       is(UncacheState.waitResp) {
-        when(io.toUncacheBuffer.resp.fire){
+        // Only device stores wait here; ignore responses of older NC stores
+        // that are still outstanding, they do not complete this store.
+        when(io.toUncacheBuffer.resp.fire && !io.toUncacheBuffer.resp.bits.nc){
           uncacheStateNext := UncacheState.writeback
         }
       }
