@@ -317,6 +317,7 @@ case class L2CacheConfig
   tp: Boolean = true,
   nl: Boolean = false,
   cdp: Boolean = true,
+  fpopExperiment: Int = 0,
   enablePC: Boolean = false, // Enable PC field for L1Param
   enableFlush: Boolean = false
 ) extends Config((site, here, up) => {
@@ -331,6 +332,7 @@ case class L2CacheConfig
     upParams.map(p => p.copy(
       L2CacheParamsOpt = Some(L2Param(
         name = "L2",
+        fpopExperiment = fpopExperiment,
         ways = ways,
         sets = l2sets,
         clientCaches = Seq(L1Param(
@@ -574,7 +576,7 @@ class FuzzConfig(dummy: Int = 0) extends Config(
 class DefaultConfig(n: Int = 1) extends Config(
   OpenLLCConfig("32MB", ways = 16, banks = 4)
     ++ ZhuJiangConfig("32MB", ways = 16)
-    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false)
+    ++ L2CacheConfig("2MB", inclusive = true, banks = 4, tp = false, fpopExperiment = 3)
     ++ WithNKBL1D(64, ways = 4, numMemChannels = 2)
     ++ new BaseConfig(n)
 )
