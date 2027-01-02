@@ -277,7 +277,6 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   }
 
   // Non-bypass path: deqEntries → outputEntriesFromDeqNext
-  // VTypeGen is fed from this path to keep bypass out of the vtype timing path.
   private val outputEntriesFromDeqNext = Wire(outputEntriesNext.cloneType)
   (outputEntriesFromDeqNext lazyZip outputEntries lazyZip deqEntries).zipWithIndex.foreach {
     case ((outFromDeq, outReg, deq), i) =>
@@ -340,28 +339,22 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   vtypeGen.in.vsetvlVType     := io.fromBackend.vsetvlVType
   vtypeGen.in.commitVType     := io.fromBackend.commitVType
   for (i <- 0 until DecodeWidth) {
-    // Bypass requires an empty queue. Only buffered lanes update VType,
-    // so their validity depends on occupancy, independent of IFU decode.
-    val fillsSlot = i.U >= outputEntriesValidNum && (i.U - outputEntriesValidNum) < numValid
-    vtypeGen.in.insts(i).valid := !resumingVType &&
-      Mux(decodeCanAccept, i.U < numValid, outputEntriesIsNotFull && fillsSlot)
-    vtypeGen.in.insts(i).bits := outputEntriesFromDeqNext(i).bits.inst
+    // Decode the buffered instructions in dequeue order. A partial
+    // refill consumes only the prefix that fits after retained entries.
+    val room = decodeCanAccept || (outputEntriesIsNotFull && outputEntriesValidNum < (DecodeWidth - i).U)
+    vtypeGen.in.insts(i).valid := !resumingVType && room && i.U < numValid
+    vtypeGen.in.insts(i).bits := deqEntries(i).bits.inst
   }
 
-  // update vtype field, overwrite the assignment of outputEntriesNext above
   for (i <- outputEntriesNext.indices) {
+    val next = outputEntriesNext(i).bits
     when(decodeCanAccept && !resumingVType) {
-      // vtype can not be from bypass
-      outputEntriesNext(i).bits.vtype     := vtypeGen.out.vtype(i)
-      outputEntriesNext(i).bits.specvtype := vtypeGen.out.specvtype(i)
-    }.elsewhen(outputEntriesIsNotFull && !resumingVType) {
-      when(i.U < outputEntriesValidNum) {
-        outputEntriesNext(i).bits.vtype     := outputEntries(i).bits.vtype
-        outputEntriesNext(i).bits.specvtype := outputEntries(i).bits.specvtype
-      }.otherwise {
-        outputEntriesNext(i).bits.vtype     := vtypeGen.out.vtype(i)
-        outputEntriesNext(i).bits.specvtype := vtypeGen.out.specvtype(i)
-      }
+      next.vtype     := vtypeGen.out.vtype(i)
+      next.specvtype := vtypeGen.out.specvtype(i)
+    }.elsewhen(outputEntriesIsNotFull && !resumingVType && i.U >= outputEntriesValidNum) {
+      val shift = (0 to i).map(j => outputEntriesValidNum === (i - j).U)
+      next.vtype     := Mux1H(shift, vtypeGen.out.vtype.take(i + 1))
+      next.specvtype := Mux1H(shift, vtypeGen.out.specvtype.take(i + 1))
     }
   }
 

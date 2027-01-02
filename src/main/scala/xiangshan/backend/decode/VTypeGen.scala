@@ -39,8 +39,11 @@ class VTypeGen(implicit p: Parameters) extends XSModule {
   private val oldVTypeVec = Wire(Vec(DecodeWidth, chiselTypeOf(vsetModuleVec.head.in.oldVType.bits)))
   for ((vsetModule, i) <- vsetModuleVec.zipWithIndex) {
     vsetModule.in.vsetvlVType.valid := false.B // don't handle vsetvl in VTypeGen
-    vsetModule.in.vsetvliVType.valid := isVsetvli(i)
-    vsetModule.in.vsetivliVType.valid := isVsetivli(i)
+    // Only isVsetiVec can select a candidate. Bit 31 distinguishes
+    // VSETIVLI from VSETVLI before the full opcode match is available.
+    val immediateAvl = in.insts(i).bits(31)
+    vsetModule.in.vsetvliVType.valid := !immediateAvl
+    vsetModule.in.vsetivliVType.valid := immediateAvl
     vsetModule.in.vsetvlVType.bits := DontCare
     vsetModule.in.vsetvliVType.bits := instFieldVec(i).ZIMM_VSETVLI
     vsetModule.in.vsetivliVType.bits := instFieldVec(i).ZIMM_VSETIVLI
@@ -54,7 +57,7 @@ class VTypeGen(implicit p: Parameters) extends XSModule {
     vsetModule.in.oldVType.bits := oldVTypeVec(i)
     vsetModule.in.vlFromGp.valid := false.B
     vsetModule.in.vlFromGp.bits := DontCare
-    vsetModule.in.vlFromImm.valid := isVsetivli(i)
+    vsetModule.in.vlFromImm.valid := immediateAvl
     vsetModule.in.vlFromImm.bits := instFieldVec(i).UIMM_VSETIVLI
     vsetModule.in.vlFromVl.valid := false.B
     vsetModule.in.vlFromVl.bits := DontCare
