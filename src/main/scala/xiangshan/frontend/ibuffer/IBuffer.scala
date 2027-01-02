@@ -340,16 +340,11 @@ class IBuffer(implicit p: Parameters) extends IBufferModule with HasCircularQueu
   vtypeGen.in.vsetvlVType     := io.fromBackend.vsetvlVType
   vtypeGen.in.commitVType     := io.fromBackend.commitVType
   for (i <- 0 until DecodeWidth) {
-    when(resumingVType) {
-      vtypeGen.in.insts(i).valid := false.B
-    }.elsewhen(decodeCanAccept) {
-      vtypeGen.in.insts(i).valid := outputEntriesFromDeqNext(i).valid
-    }.elsewhen(outputEntriesIsNotFull) {
-      // Only lanes carrying a genuinely new deq entry (within numDeq) are fed to VTypeGen.
-      vtypeGen.in.insts(i).valid := Mux(i.U < outputEntriesValidNum, false.B, (i.U - outputEntriesValidNum) < numDeq)
-    }.otherwise {
-      vtypeGen.in.insts(i).valid := false.B
-    }
+    // Bypass requires an empty queue. Only buffered lanes update VType,
+    // so their validity depends on occupancy, independent of IFU decode.
+    val fillsSlot = i.U >= outputEntriesValidNum && (i.U - outputEntriesValidNum) < numValid
+    vtypeGen.in.insts(i).valid := !resumingVType &&
+      Mux(decodeCanAccept, i.U < numValid, outputEntriesIsNotFull && fillsSlot)
     vtypeGen.in.insts(i).bits := outputEntriesFromDeqNext(i).bits.inst
   }
 
